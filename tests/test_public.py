@@ -93,7 +93,7 @@ class Integration(unittest.TestCase):
     def test_discovery(self):
         tools = self.rpc("tools/list", {})["result"]["tools"]
         self.assertEqual({t["name"] for t in tools}, start.HEALTH)
-        self.assertEqual(len(self.core.EXTRA), 33)
+        self.assertEqual(len(self.core.EXTRA), 30)
         self.assertEqual(len(self.core.TOOLS), len(self.core.EXTRA))
 
     def test_health(self):

@@ -1,4 +1,4 @@
-﻿# Shared by the legacy agent and current installer. Never infer the output by
+# Shared by the legacy agent and current installer. Never infer the output by
 # monitor number, size, layout, or a generic monitor name.
 function Get-KvmEdidHash([string]$DevicePath) {
     if ($DevicePath -notmatch 'DISPLAY#([A-Z0-9]{7})#([A-Z0-9&_.-]+)#') {return ''}

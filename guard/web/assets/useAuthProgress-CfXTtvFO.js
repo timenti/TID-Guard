@@ -1,0 +1,1 @@
+import{r as e}from"./rolldown-runtime-hePW80VL.js";import{Tn as t,n}from"./useSession-BZ166Wm9.js";var r=e(t(),1);function i(){return(0,r.useSyncExternalStore)(n.subscribe,n.getAuthProgress,n.getAuthProgress)}export{i as t};

@@ -1,0 +1,120 @@
+"""Candidate-only tests. No input events or production databases."""
+import sys,sqlite3,tempfile,time,types,importlib.util
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import patch
+from PIL import Image,ImageFont
+def module(path,name):
+    spec=importlib.util.spec_from_file_location(name,str(path))
+    m=importlib.util.module_from_spec(spec)
+    sys.modules[name]=m
+    spec.loader.exec_module(m)
+    return m
+def check(root,device=True):
+    sys.path[:0]=[str(root),str(root/'apps/Guard')]
+    if not device:sys.modules['fcntl']=NS()
+    import hardware,panel,editor
+    from touch_ui import Timeline,swipe
+    from controls import Controls
+    from panel import Gesture
+    main=module(root/'main.py','tid_home')
+    import desk,home_loop
+    sys.modules['main']=NS(lock_app=None,check_only=None)
+    guest=module(root/'apps/Guests/main.py','tid_guest_test')
+    if not device:
+        hardware.FONT_PATH='C:/Windows/Fonts/segoeui.ttf'
+        panel.Screen.face=lambda self,size,bold=False:ImageFont.truetype('C:/Windows/Fonts/'+('segoeuib' if bold else 'segoeui')+'.ttf',size)
+    ui=panel.Screen()
+    def stroke(xs):
+        g=Gesture(1.)
+        for i,x in enumerate(xs):
+            t=1+i*.11
+            a=swipe(g,('down' if i==0 else 'up' if i==len(xs)-1 else 'move',x,101,t),t)
+        return a
+    assert stroke([48,135,257,290])=='slide'
+    for xs in ([120,120],[52,52],[41,285],[44,155,190],[245,188,47],[33,133,260,150]):
+        assert stroke(xs)=='back'
+    c=Controls()
+    c.read=lambda *a:([],['click'])
+    display=NS(show=lambda i:None)
+    assert c.action(display,None,Gesture(),[('slide',())],ui,'confirm',None)=='back'
+    d=desk.Desk()
+    d.log=True
+    d.update(None,None,dict(at=99,ip='192.0.2.1'),100)
+    assert d.card and d.card[0]==1
+    d.pick('dismiss')
+    d.update(None,dict(id=4,user='test',ip='192.0.2.1'),None,101)
+    assert d.card and d.card[0]==2
+    frames={}
+    class Peer:
+        def __init__(self):self.actions=[]
+        def call(self,op,**args):
+            if op=='directory':
+                return dict(rows=[dict(name='alex@example.org',version=1,id=2,auto=False,enabled=True,tools=list(editor.STANDARD))])
+            if op not in ('listen','pause'):self.actions.append(op)
+            return dict(ok=True,busy=False,blocked=False)
+    def walk(actions):
+        peer=Peer()
+        steps=iter(actions)
+        def click(self,display,touch,gesture,buttons,face,view,image,*a):
+            if image is not None:frames[view[0]]=image.copy()
+            k=next(steps)
+            assert k in dict(buttons),(view,k,buttons)
+            return k
+        def step(editor,*a):
+            while True:
+                k=next(steps)
+                assert k in [item[0] for item in editor.items]
+                action=editor.choose(k)
+                if action:return action
+        with patch.object(Controls,'open',lambda self:None),patch.object(Controls,'action',click),patch.object(guest.Editor,'step',step),patch.object(time,'sleep',lambda t:None):
+            guest.run(peer,ui,NS(rearm=lambda:None),display)
+        return peer.actions
+    assert walk(['list','settings','erase','back','back','back','exit'])==[]
+    assert walk(['list','settings','erase','slide','back','exit'])==['erase']
+    assert walk(['list','settings','monitors','auto','tools','back','all','tools','slide','back','back','exit'])==['tools']
+    ed=guest.Editor(Peer().call('directory')['rows'][0])
+    frames['settings']=ed.paint(ui,1)
+    assert not ed.changed
+    ed.touch(('down',23,150,1),.98,1)
+    ed.touch(('move',23,66,1.1),.98,1.1)
+    ed.touch(('up',23,66,1.2),.98,1.2)
+    assert not ed.changed and ed.offset==84
+    ed.touch(('down',23,65,2),1,2)
+    ed.touch(('up',23,65,2.1),1,2.1)
+    assert ed.changed and 'monitors' not in ed.draft
+    frames['rights']=ed.paint(ui,1)
+    ed.turn(-1)
+    assert ed.turn('click')=='erase'
+    frames['manage']=ed.paint(ui,1)
+    ed.choose('none')
+    assert not ed.draft
+    ed.choose('all')
+    ed.offset=0
+    frames['presets']=ed.paint(ui,1)
+    with tempfile.TemporaryDirectory() as tmp:
+        path=Path(tmp)/'events.db'
+        db=sqlite3.connect(path)
+        db.execute('CREATE TABLE events(id INTEGER PRIMARY KEY,stamp,kind,who,role,ip,note)')
+        db.executemany("INSERT INTO events VALUES(?, '12.12.2026 18:02:55','Вход','alex@example.org','Гость','192.0.2.1','—')",((i*3,) for i in range(1,55001)))
+        db.commit()
+        db.close()
+        journal=Timeline(path)
+        assert journal.row[0]==165000
+        def drag(x,y,u,v,t):
+            journal.touch(('down',x,y,t),t)
+            journal.touch(('up',u,v,t+.3),t+.3)
+        drag(12,145,310,145,2)
+        assert journal.row[0]==3
+        drag(150,145,137,90,3)
+        assert journal.row[0]==6
+        drag(31,146,31,146,4)
+        assert journal.row[0]==9
+        frames['journal']=journal.paint(ui,panel.wrap)
+    if not device:
+        out=Image.new('RGB',(968,348),'#444')
+        for j,k in enumerate(['settings','rights','manage','presets','erase','journal']):
+            out.paste(frames[k],(324*(j%3),176*(j//3)))
+        out.save(Path(__file__).with_name('Panel.png'))
+    print('Panel OK: 55,000 events, notifications, swipe, guest controls')
+if __name__=='__main__':check(Path(sys.argv[1]).resolve())

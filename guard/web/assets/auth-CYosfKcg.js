@@ -1,0 +1,1 @@
+import{h as e,s as t,t as n,u as r}from"./useSession-BZ166Wm9.js";import{t as i}from"./navigation-Bx1-Y9vP.js";var a=t(),o=({children:t,ownerOnly:o=!1})=>{let s=n(),c=e();return s.state===`authorized`?o&&s.role!==`owner`?(0,a.jsx)(r,{to:`/`,replace:!0}):t:(0,a.jsx)(r,{to:`/auth/login`,replace:!0,state:{returnTo:i(c.pathname+c.search)}})};export{o as t};

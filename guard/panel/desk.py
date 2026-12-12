@@ -1,0 +1,139 @@
+import time,ipaddress,sqlite3
+from PIL import Image,ImageDraw
+from tid_home import draw,font,RECT
+from approval import ApprovalClient,ApprovalError
+from loop import read_session
+from panel import wrap
+from guard_history import page,FILE
+
+MINT='#75e6c6'
+GRAY='#b1bac4'
+TITLE=(200,1,318,44)
+L=(5,119,155,168)
+R=(162,119,315,168)
+def text(d,x,y,s,w,size=17,tone='white',bold=False):
+    while size>13 and font(size,bold).getlength(s)>w:size-=1
+    f=font(size,bold)
+    if f.getlength(s)>w:
+        while s and f.getlength(s+'…')>w:s=s[:-1]
+        s+='…'
+    d.text((x,y),s,font=f,anchor='lm',fill=tone)
+def key(d,r,s,focus):
+    x,y,u,v=r
+    d.rounded_rectangle(r,radius=13,fill='#1d2024',outline=MINT if focus else '#333942',width=2)
+    d.text(((x+u)//2,(y+v)//2),s,anchor='mm',font=font(16,True),fill='white')
+class Desk:
+    def __init__(self):
+        self.client=ApprovalClient()
+        self.seen={}
+        self.card=None
+        self.log=False
+        self.pos=self.sub=0
+        self.rows=[]
+        self.live=False
+        self.offline=False
+        self.err=False
+    def poll(self):
+        try:
+            request=self.client.current(now=time.time())
+            s,state=read_session(self.client)
+            notice=self.client._rpc({'op':'desk_notice'}).get('notice')
+            self.offline=False
+            self.update(request,s,notice,time.monotonic())
+        except (OSError,ValueError,TypeError,KeyError,AttributeError,ApprovalError):
+            self.card=None
+            self.live=False
+            self.offline=True
+    def update(self,request,s,notice,now):
+        self.live=bool(s)
+        active={}
+        if request:
+            active[0]=(request.id,'Нужна проверка','Откройте Guard','Сверьте запрос на экране')
+        if s:
+            active[2]=(s['id'],'Новый сеанс',s['user'],s['ip'])
+        if notice and 0<=now-notice['at']<60:
+            active[1]=(notice['at'],'Гостевой запрос',str(ipaddress.ip_address(notice['ip'])),'Отклонён · сеанс занят' if s else 'Отказано · нужен новый запрос')
+        if self.card:
+            i,info,end=self.card
+            if active.get(i)!=info or end<=now:self.card=None
+        for i,info in active.items():
+            if self.seen.get(i)==info[0]:continue
+            if self.card and self.card[0]==0:break
+            if i==1 and self.card and self.card[0]==2 and now<self.card[2]-10:break
+            self.seen[i]=info[0]
+            self.card=(i,info,now+(14 if i==2 else 22))
+            break
+    def view(self):
+        return self.card,self.log,self.pos,self.sub,self.live,self.offline
+    def buttons(self):
+        if self.card:return [('dismiss',TITLE),('show',(0,46,319,171))]
+        if self.log:return [('home',TITLE),('prev',L),('next',R),('detail',(0,45,319,117))]
+        return [(str(i),r) for i,r in enumerate(RECT)]
+    def load(self,older=False):
+        self.err=False
+        try:
+            if older:
+                data=page(FILE,self.rows[-1][0],limit=64)
+                self.rows.extend(data)
+            else:self.rows=page(FILE,limit=64)
+        except (sqlite3.Error,OSError):
+            self.err=True
+    def lines(self):
+        if not self.rows:return []
+        n,stamp,kind,who,role,ip,note=self.rows[self.pos]
+        details=[kind,who+' · '+role if who!='—' else '',ip if ip!='—' else '',note if note!='—' else '']
+        return [s for item in details if item for s in wrap(item,font(16),295)]
+    def pick(self,a):
+        if self.card:
+            dest=self.card[0]
+            self.card=None
+            return dest if a=='show' else None
+        if self.log:
+            if a=='home':self.log=False
+            elif a=='detail':self.sub=(self.sub+1)%max(1,(len(self.lines())+2)//3)
+            else:
+                self.sub=0
+                if a=='next' and self.rows:
+                    if self.pos==len(self.rows)-1:self.load(True)
+                    self.pos=min(len(self.rows)-1,self.pos+1)
+                elif a=='prev' and self.pos:self.pos-=1
+                else:self.load()
+            return
+        if a=='3':
+            self.log=True
+            self.pos=self.sub=0
+            self.rows=[]
+            self.load()
+            return
+        return int(a)
+    def paint(self,f):
+        if not self.log and not self.card:
+            im=draw(f).copy()
+            d=ImageDraw.Draw(im)
+            d.ellipse((122,17,130,25),fill='#ff7979' if self.offline else MINT if self.live else '#67717c')
+            text(d,137,21,'нет связи' if self.offline else 'сеанс' if self.live else 'готов',70,14,GRAY)
+            return im
+        im=Image.new('RGB',(320,172),'#07080a')
+        d=ImageDraw.Draw(im)
+        if self.card:
+            i,(_,title,who,desc),end=self.card
+            text(d,9,23,title,188,19,MINT if i!=1 else 'white',True)
+            key(d,TITLE,'Скрыть',f==0)
+            text(d,11,65,who,298,21,'white',True)
+            text(d,11,95,desc,298,17,'#ff918b' if i==1 else GRAY)
+            key(d,(5,117,315,168),'Открыть '+['Guard','Guests','Sessions'][i],f==1)
+        else:
+            lines=self.lines()
+            if lines:
+                text(d,10,23,self.rows[self.pos][1],184,16,GRAY)
+                for j,line in enumerate(lines[self.sub*3:self.sub*3+3]):
+                    text(d,11,55+23*j,line,296,16,MINT if not self.sub and j==0 else 'white')
+                if len(lines)>3:text(d,282,50,f'{self.sub+1}/{(len(lines)+2)//3}',34,13,GRAY)
+            else:
+                text(d,10,23,'Журнал',180,19,'white',True)
+                text(d,12,78,'Журнал недоступен' if self.err else 'Событий пока нет',290,19,GRAY)
+            key(d,TITLE,'Назад',f==0)
+            key(d,L,'Новее' if self.pos else 'Обновить',f==1)
+            key(d,R,'Старее',f==2)
+            if f==3:d.rounded_rectangle((3,43,316,115),radius=10,outline=MINT,width=2)
+        return im

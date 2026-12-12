@@ -1,4 +1,7 @@
 """Render the embedded UI with fictitious data, never open the framebuffer."""
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent / "apps" / "Guard"))
 from clockface import clock
 from editor import Editor, STANDARD
 from panel import Screen

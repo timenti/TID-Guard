@@ -31,13 +31,13 @@ flowchart LR
 | --files | Каталог обмена на самой KVM | `file_list`, `file_read`, `file_read_chunk`, `file_write`, `file_assemble`, `file_archive`, `file_restore` |
 | --iso | Проверка образов | `iso_status`, `iso_download`, `iso_verify` |
 | --atx | Состояние питания, запуск, завершение, Reset, длинное нажатие | `host_power_status`, `host_power_on`, `host_shutdown`, `host_hard_reset`, `host_force_power_off` |
-| Код | USB-сеть с отдельным HTTPS-сервисом | `file_transfer_ticket` |
-| Код | Низкоуровневый HID и восстановление USB | `hid_drag`, `hid_release`, `hid_status`, `hid_reset_status`, `reset_hid` |
-| Код | Подключение и извлечение ISO | `iso_attach`, `iso_eject` |
+| --files --usb-interface | Передача через HTTPS на выделенной USB-сети | `file_transfer_ticket` |
+| --hid | Низкоуровневый HID и восстановление USB | `hid_drag`, `hid_release`, `hid_status`, `hid_reset_status`, `reset_hid` |
+| --iso --media | Подключение и извлечение одобренного ISO | `iso_attach`, `iso_eject` |
 | Частная | Профили доступа ПК | `pc_status`, `pc_unlock`, `pc_unlock_result` |
 | Частная | Отдельная интеграция с Windows | `windows_job_prepare`, `windows_job_result`, `windows_job_screenshot`, `windows_open_run`, `windows_stage_command`, `windows_execute_command` |
 
-`view` включает `health`. Профиль `desktop` включает `view`. Дополнительные флаги включаются независимо, кроме ATX, которому нужен `desktop` и отдельный локальный процесс. **Код** означает, что модуль сохранён в дереве исходников, но мастер не запускает требуемые аппаратные службы. **Частная** означает, что команды есть только в авторской системе.
+`view` включает `health`. Профиль `desktop` включает `view`. Для ATX, HID и подключения ISO нужны `desktop` и отдельный локальный процесс. [Параметры запуска](SETUP.md). В сумме доступны 36 имён. Девять команд с пометкой **Частная** отсутствуют в этой сборке.
 
 ## Что важно при разработке
 

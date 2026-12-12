@@ -1,10 +1,9 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
     [ipaddress]$ListenAddress,
     [ipaddress]$KvmAddress,
     [ValidateRange(1024, 65535)][int]$Port = 8765,
     [string]$OutputDevicePath = $env:NANOKVM_OUTPUT_DEVICE_PATH,
-    [switch]$AllowExtend,
     [switch]$VerifyCapture
 )
 $ErrorActionPreference = 'Stop'
@@ -99,7 +98,7 @@ function Update-ProjectionInventory {
     $preferred = Get-KvmPreferredPath $OutputDevicePath
     $clone = Get-KvmVerifiedClone $displays $preferred
     $key = if ($clone) { $clone.Key } else { '' }
-    if ($AllowExtend -and (Test-KvmExtendOnce $script:cloneCheck $key $script:plugClock.ElapsedMilliseconds)) {
+    if (Test-KvmExtendOnce $script:cloneCheck $key $script:plugClock.ElapsedMilliseconds) {
         if (Get-NetIPAddress -IPAddress $ListenAddress.IPAddressToString -AddressState Preferred -ErrorAction SilentlyContinue) {
             # Use only the current hardware, never restore an old PC's saved layout.
             try {
