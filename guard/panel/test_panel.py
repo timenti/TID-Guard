@@ -14,6 +14,21 @@ def check(root,device=True):
     sys.path[:0]=[str(root),str(root/'apps/Guard')]
     if not device:sys.modules['fcntl']=NS()
     import hardware,panel,editor
+    with tempfile.TemporaryDirectory() as tmp:
+        root_input = Path(tmp)
+        name = root_input / 'event17/device/name'
+        name.parent.mkdir(parents=True)
+        name.write_text(hardware.TOUCH_NAME + '\n')
+        assert hardware.sensor_path(root_input) == '/dev/input/event17'
+        second = root_input / 'event19/device/name'
+        second.parent.mkdir(parents=True)
+        second.write_text(hardware.TOUCH_NAME)
+        try:
+            hardware.sensor_path(root_input)
+        except hardware.ApprovalError:
+            pass
+        else:
+            raise AssertionError("ambiguous sensor")
     from touch_ui import Timeline,swipe
     from controls import Controls
     from panel import Gesture

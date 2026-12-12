@@ -24,9 +24,14 @@ JOBS = Path('/var/lib/timenti-kvm-job-state')
 
 @contextmanager
 def _file_lock(name, exclusive):
-    fd = os.open(RUNTIME / name, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+    suite = Path('/etc/tid-suite')
+    shared = name == 'usb.lock' and suite.is_dir()
+    path = suite / name if shared else RUNTIME / name
+    fd = os.open(path, (os.O_RDONLY if shared else os.O_RDWR) | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         info = os.fstat(fd)
+        if shared and (info.st_uid or info.st_mode & 0o022):
+            raise ValueError('Unsafe shared USB lock')
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ValueError('Control lock is not a regular exclusive file')
         try:

@@ -1,7 +1,11 @@
 #!/bin/sh
-# Local installation only. Does not flash the device, modify Windows or start a daemon.
+# Local installation. The explicit --suite mode also installs system services.
 set -eu
 cd "$(dirname "$0")"
+if test "${1:-}" = --suite; then
+    shift
+    exec python3 -EBs tools/suite.py "$@"
+fi
 test "$(id -u)" = 0 || { echo "Run the installer as the device administrator."; exit 1; }
 for name in python3 useradd runuser install getent; do
     command -v "$name" >/dev/null || { echo "Missing: $name"; exit 1; }

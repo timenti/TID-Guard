@@ -39,6 +39,25 @@ def _check_descriptor(fd):
 
 @contextmanager
 def usb_activity():
+    # The integrated installer supplies the same local inode to MCP and Storage.
+    # Existing stand-alone deployments keep their original descriptor broker.
+    if os.environ.get("TID_SUITE_STORAGE") == "1":
+        try:
+            fd = os.open('/etc/tid-suite/usb.lock', os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except OSError:
+            _unavailable()
+        try:
+            _check_descriptor(fd)
+            if os.fstat(fd).st_mode & 0o022:
+                _unavailable()
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                fail("hardware_busy", "USB занят")
+            yield
+        finally:
+            os.close(fd)
+        return
     received = []
     try:
         try:

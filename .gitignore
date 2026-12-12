@@ -67,4 +67,6 @@
 !/windows/Setup-README.txt
 !/tools/
 !/tools/bundle.py
+!/tools/suite.py
+!/tools/smoke.py
 !/release-files.sha256

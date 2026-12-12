@@ -19,7 +19,17 @@ import time
 from approval import ApprovalError
 
 
-TOUCH_PATH = '/dev/input/event2'
+def sensor_path(root=Path('/sys/class/input')):
+    found = []
+    for event in root.glob('event[0-9]*'):
+        try:
+            if event.name[5:].isdigit() and (event/'device/name').read_text().strip() == TOUCH_NAME:
+                found.append('/dev/input/' + event.name)
+        except OSError:
+            continue
+    if len(found) != 1:
+        raise ApprovalError('touch_missing_or_ambiguous')
+    return found[0]
 TOUCH_NAME = 'hyn_ts'
 FRAMEBUFFER_PATH = '/dev/fb0'
 FONT_PATH = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'
@@ -158,11 +168,11 @@ class TouchParser:
 
 
 class TouchDevice:
-    def __init__(self, path=TOUCH_PATH, *, probe_only=False):
+    def __init__(self, path=None, *, probe_only=False):
         self.fd = None
         self.parser = None
         self.metadata = {}
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        fd = os.open(sensor_path() if path is None else path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         try:
             info = os.fstat(fd)
             if not stat.S_ISCHR(info.st_mode) or os.major(info.st_rdev) != 13:

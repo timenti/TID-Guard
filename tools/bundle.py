@@ -58,9 +58,7 @@ def parameters(host, kvm, pc):
             b"__USB_WINDOWS__": pc.encode()}
 
 
-def build(data, cfg, out):
-    if out.resolve().is_relative_to(ROOT):
-        raise ValueError("Choose a new directory outside the checkout")
+def components(data, cfg):
     pc = cfg[b"__USB_WINDOWS__"].decode("ascii")
     network = IPv4Network((pc, 24), strict=False)
     device = {"guard/monitor-network.conf": (
@@ -81,6 +79,13 @@ def build(data, cfg, out):
             windows[name[8:]] = raw
         else:
             device[name] = raw
+    return device, windows
+
+
+def build(data, cfg, out):
+    if out.resolve().is_relative_to(ROOT):
+        raise ValueError("Choose a new directory outside the checkout")
+    device, windows = components(data, cfg)
     out.mkdir(parents=True, exist_ok=False)
     with tarfile.open(out / "NanoKVM-components.tar.xz", "x:xz") as tar:
         for name, raw in sorted(device.items()):

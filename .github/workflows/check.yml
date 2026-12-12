@@ -21,6 +21,7 @@ jobs:
           python3 -B guard/check.py
           python3 -B guard/panel/check.py
           python3 -B guard/panel/test_panel.py guard/panel
+          python3 -B tools/smoke.py
           PYTHONPATH=storage python3 -B -c "import exchange_server, exchange_windows, exchange_tree"
           PYTHONPATH=guard python3 -B -c "import guard_launch"
           python3 -B -c "from PIL import Image; assert all(Image.open('assets/'+x+'.gif').n_frames>60 for x in ('login','guard'))"

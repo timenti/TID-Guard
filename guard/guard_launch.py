@@ -11,6 +11,7 @@ from guard_auth import AuthStore
 from guard_gateway import GuardConfig, create_app, GATEWAY
 import guard_history
 from guard_mail import MailClient
+from guard_smtp import SmtpDelivery
 
 
 def read_private_credential(name, maximum=8192):
@@ -39,13 +40,18 @@ def load_config(path):
     host = raw.pop('bind_host', '127.0.0.1')
     port = raw.pop('bind_port', 28700)
     database = raw.pop('auth_db', '/var/lib/timenti-session-guard/auth.sqlite3')
-    device_id = raw.pop('mail_device_id')
+    smtp = raw.pop('smtp', None)
     if host != '127.0.0.1' or type(port) is not int or not 1024 <= port <= 65535:
         raise ValueError('Guard binds a loopback high port only')
-    key_path, key = read_private_credential('mail-bridge')
-    if b'PRIVATE KEY' not in key:
-        raise ValueError('RSA private-key credential missing')
-    key = b''
+    if smtp is not None:
+        path, _ = read_private_credential('smtp-password')
+        mail = SmtpDelivery(password_file=path, **smtp)
+    else:
+        device_id = raw.pop('mail_device_id')
+        key_path, key = read_private_credential('mail-bridge')
+        if b'PRIVATE KEY' not in key:
+            raise ValueError('RSA private-key credential missing')
+        mail = MailClient(device_id, key_path)
     if raw.get('exchange_base'):
         _, credential = read_private_credential('exchange-owner', 4096)
         token = json.loads(credential)['token']
@@ -53,7 +59,7 @@ def load_config(path):
             raise ValueError('Invalid machine credential')
         raw['exchange_headers'] = {'Host': urlsplit(raw['origin']).netloc, 'Authorization': 'Bearer ' + token}
     raw.setdefault('approval_socket', '/run/timenti-session-guard/approval.sock')
-    return host, port, AuthStore(database), GuardConfig(**raw), MailClient(device_id, key_path)
+    return host, port, AuthStore(database), GuardConfig(**raw), mail
 
 
 def main():
@@ -62,7 +68,7 @@ def main():
     args = parser.parse_args()
     host, port, auth, config, mail = load_config(args.config)
     application = create_app(config, auth, mail)
-    application[GATEWAY].history = guard_history.History()
+    application[GATEWAY].history = guard_history.History(auth.path.parent / "tid-events.sqlite")
     web.run_app(application, host=host, port=port,
                 access_log=None, print=lambda _: None, shutdown_timeout=10)
 
