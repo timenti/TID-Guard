@@ -1,0 +1,17 @@
+name: Test on Linux
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          sh -n install.sh
+          sh -n tid
+          node --check demo/device.js
+          PYTHONPATH=server python3 -B -m unittest discover -v -s tests

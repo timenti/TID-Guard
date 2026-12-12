@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>TID Guard · NanoKVM Pro</title>
+<style>
+*{box-sizing:border-box} body{margin:0;background:#0b0c0e;color:#fafafa;font:16px/1.5 system-ui,sans-serif;text-align:center}
+main{min-height:100svh;display:flex;flex-direction:column;justify-content:center;align-items:center;padding:24px}
+h1{font-size:clamp(26px,4vw,48px);letter-spacing:-.05em;line-height:1;margin:0} small{letter-spacing:.24em;font-weight:600;color:#aaaeb5;margin:0 0 16px}
+.tid-cinema{margin:18px auto;width:min(94vw,68svh,840px);aspect-ratio:1;cursor:grab;touch-action:none;user-select:none;border-radius:20px;overflow:hidden}
+.tid-cinema:active{cursor:grabbing} canvas{width:100%;height:100%;display:block}
+nav{display:flex;gap:12px}button{border:1px solid #44474b;padding:12px 24px;font:inherit;background:#16171a;color:white;border-radius:40px;cursor:pointer}
+button:first-child{background:white;color:black}button:hover{border-color:white} :focus-visible{outline:2px solid #99bbef;outline-offset:3px}
+p{font-size:14px;color:#a6a8ad;max-width:540px;margin:18px auto 0}
+</style>
+<main>
+<small>NANOKVM PRO</small><h1>TID Guard</h1>
+<canvas></canvas>
+<nav><button id="next">Режим</button><button id="center">По центру</button></nav>
+<p>Потяните корпус, чтобы повернуть его. Колесо мыши и пробел меняют режим экрана. Демонстрация работает без подключения к ПК.</p>
+</main>
+<script src="device.js"></script>
+</html>

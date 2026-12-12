@@ -1,0 +1,33 @@
+#!/bin/sh
+# Local installation only. Does not flash the device, modify Windows or start a daemon.
+set -eu
+cd "$(dirname "$0")"
+test "$(id -u)" = 0 || { echo "Run the installer as the device administrator."; exit 1; }
+for name in python3 useradd runuser install getent; do
+    command -v "$name" >/dev/null || { echo "Missing: $name"; exit 1; }
+done
+python3 -I -c 'import ssl,sys,platform; sys.exit(0 if sys.version_info >= (3,10) and platform.machine() in ("aarch64","x86_64") else "Linux ARM64 or x86_64 with Python 3.10+ required")'
+test -r /etc/kvm/server.crt || { echo "No NanoKVM public certificate. See docs/SETUP.md."; exit 1; }
+python3 -I -c 'import ssl,pathlib; ssl.PEM_cert_to_DER_cert(pathlib.Path("/etc/kvm/server.crt").read_text())'
+app=/opt/tid-guard
+home=/var/lib/tid-guard
+if test -e "$app" || test -e "$home" || getent passwd tid-guard >/dev/null || getent group tid-guard >/dev/null; then
+    echo "Existing installation or account. Nothing overwritten."
+    exit 1
+fi
+echo "Install TID Guard into $app with a dedicated non-login account?"
+printf 'Type TID to continue: '
+read -r answer
+test "$answer" = TID || exit 1
+umask 022
+mkdir "$app"
+trap 'echo "Installation interrupted. See docs/SETUP.md."' EXIT
+for module in start atx mcp_extra nanokvm_control nanokvm_hid nanokvm_hid_reset nanokvm_media nanokvm_observer nanokvm_observer_capture nanokvm_transfer; do
+    install -m 0644 "server/$module.py" "$app/$module.py"
+done
+install -m 0755 tid "$app/tid"
+useradd --system --user-group --home-dir "$home" --no-create-home --shell /usr/sbin/nologin tid-guard
+install -d -m 0700 -o tid-guard -g tid-guard "$home"
+python3 -I -c 'import ssl,pathlib; der=ssl.PEM_cert_to_DER_cert(pathlib.Path("/etc/kvm/server.crt").read_text()); pathlib.Path("/opt/tid-guard/device.crt").write_text(ssl.DER_cert_to_PEM_cert(der))'
+trap - EXIT
+exec "$app/tid" "$@"
