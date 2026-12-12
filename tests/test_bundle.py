@@ -81,5 +81,5 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(b''.join(store.iter_download(object_id=obj)), body)
             store.manage('delete', obj, request_id='trash')
             self.assertEqual(store.list_files(), [])
-            store.manage('restore', obj, request_id='restore')
+            store.manage('restore', obj, request_id='restore', new_name='test.txt')
             self.assertEqual(b''.join(store.iter_download(object_id=obj)), body)
