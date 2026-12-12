@@ -107,8 +107,8 @@ class Integration(unittest.TestCase):
 
     def test_storage(self):
         self.server.allowed = start.FILES
-        def call(name, **args):
-            return self.rpc("tools/call", {"name": name, "arguments": args})["result"]
+        def call(tool, **args):
+            return self.rpc("tools/call", {"name": tool, "arguments": args})["result"]
         sample = dict(name="sample.txt", encoding="utf8")
         self.assertFalse(call("file_write", **sample, data="Кадр").get("isError"))
         self.assertTrue(call("file_write", **sample, data="Б").get("isError"))

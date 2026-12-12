@@ -144,7 +144,7 @@ def command(executable, tunnel, address):
         raise ValueError("Invalid tunnel ID")
     return [str(executable), "run", "--control-plane.tunnel-id", tunnel,
             "--health.listen-addr", "127.0.0.1:0", "--admin-ui.enabled=false",
-            "--mcp.oauth-discovery", "disabled", "--log.level", "warn",
+            "--mcp.oauth-discovery", "disabled", "--log.format", "json", "--log.level", "warn",
             "--mcp.server-url", "url=http://localhost/api/mcp,channel=main,unix-socket=" + address,
             "--mcp.extra-headers", "Authorization: env:TID_LOCAL_HEADER"]
 
