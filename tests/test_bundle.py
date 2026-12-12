@@ -26,6 +26,8 @@ class ReleaseTests(unittest.TestCase):
                         self.assertEqual(read(name), data[name])
                 self.assertIn(b'storage.example.org', read('storage/exchange_windows.py'))
                 self.assertIn(b'192.168.56.2', read('storage/exchange_windows.py'))
+                self.assertEqual(read('guard/monitor-network.conf'),
+                                 b'NANOKVM_MONITOR_AGENT_IP=192.168.56.2\nTID_MONITOR_USB_CIDR=192.168.56.0/24\n')
                 for name in ('guard/panel/main.py', 'guard/panel/apps/Guests/main.py',
                              'guard/panel/apps/Sessions/main.py', 'guard/panel/apps/Guard/main.py'):
                     self.assertTrue(read(name))
@@ -58,3 +60,26 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn(root + "tid-shell.js", data)
         self.assertTrue(any("login-" in n and b"tid-shell.js" in b for n, b in data.items()))
         self.assertEqual(data['guard/guard_history.py'], data['guard/panel/guard_history.py'])
+
+    @unittest.skipUnless(sys.platform == "linux", "Storage runs on Linux")
+    def test_storage_roundtrip(self):
+        from io import BytesIO
+        sys.path.insert(0, str(bundle.ROOT / 'storage'))
+        from exchange_tree import TreeExchange
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / 'storage'
+            store = TreeExchange(root, reserve_bytes=0)
+            body = b"TID Guard\n" * 2048
+            checksum = hashlib.sha256(body).hexdigest()
+            obj = store.begin('test', 'one', 'test.txt', len(body), checksum)['id']
+            store.append('test', obj, 0, BytesIO(body[:512]), 512)
+            store = TreeExchange(root, reserve_bytes=0)
+            offset = store.status('test', obj)['offset']
+            self.assertEqual(offset, 512)
+            store.append('test', obj, offset, BytesIO(body[offset:]), len(body) - offset)
+            self.assertEqual(store.commit('test', obj)['state'], 'committed')
+            self.assertEqual(b''.join(store.iter_download(object_id=obj)), body)
+            store.manage('delete', obj, request_id='trash')
+            self.assertEqual(store.list_files(), [])
+            store.manage('restore', obj, request_id='restore')
+            self.assertEqual(b''.join(store.iter_download(object_id=obj)), body)

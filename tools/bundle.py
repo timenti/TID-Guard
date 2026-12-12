@@ -61,7 +61,12 @@ def parameters(host, kvm, pc):
 def build(data, cfg, out):
     if out.resolve().is_relative_to(ROOT):
         raise ValueError("Choose a new directory outside the checkout")
-    device, windows = {}, {}
+    pc = cfg[b"__USB_WINDOWS__"].decode("ascii")
+    network = IPv4Network((pc, 24), strict=False)
+    device = {"guard/monitor-network.conf": (
+        f"NANOKVM_MONITOR_AGENT_IP={pc}\nTID_MONITOR_USB_CIDR={network}\n"
+    ).encode("ascii")}
+    windows = {}
     for name, raw in data.items():
         if name.startswith(("demo/", "firmware/")) or name == "windows/Check.cmd":
             continue
