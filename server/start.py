@@ -18,6 +18,7 @@ import threading
 import urllib.request
 import warnings
 import zipfile
+from contextlib import ExitStack
 
 VERSION = "v0.0.23"
 SHA256 = {
@@ -35,6 +36,46 @@ ISO = {"iso_status", "iso_download", "iso_verify"}
 ATX = {"host_power_status", "host_power_on", "host_shutdown", "host_hard_reset",
        "host_force_power_off"}
 ATX_SOCKET = "/run/tid-guard-atx/power.sock"
+HID = {"hid_drag", "hid_release", "hid_status", "hid_reset_status", "reset_hid"}
+MEDIA = {"iso_attach", "iso_eject"}
+USB = {"file_transfer_ticket"}
+
+
+def hardware(core, enabled):
+    base = Path(ATX_SOCKET).parent
+    if not Path(ATX_SOCKET).is_socket() or base.stat().st_uid or base.stat().st_mode & 0o022:
+        raise ValueError("Hardware service unavailable")
+    if not enabled.issubset(set((base / "capabilities").read_text().split())):
+        raise ValueError("Enable the requested hardware modules locally")
+    core.POWER_SOCKET = ATX_SOCKET
+    core.nanokvm_control.RUNTIME = base
+    core.nanokvm_control.STATE = Path("/var/lib/tid-guard-hardware")
+
+
+def start_usb(stack, transfer, interface):
+    import fcntl
+    import ipaddress
+    import socket
+    import struct
+    if not re.fullmatch(r"usb[0-9]+", interface):
+        raise ValueError("Select the dedicated USB gadget interface")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        record = struct.pack("256s", interface.encode("ascii"))
+        addr = ipaddress.IPv4Address(fcntl.ioctl(sock, 0x8915, record)[20:24])
+        mask = socket.inet_ntoa(fcntl.ioctl(sock, 0x891b, record)[20:24])
+    subnet = ipaddress.ip_network(f"{addr}/{mask}", strict=False)
+    if not 24 <= subnet.prefixlen <= 30 or not any(subnet.subnet_of(ipaddress.ip_network(n))
+            for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+        raise ValueError("Private USB subnet required")
+    transfer.USB_ADDRESS, transfer.USB_SUBNET = str(addr), subnet
+    transfer.TICKETS = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="tid-usb-")))
+    cert = transfer.TICKETS / "usb.crt"
+    subprocess.run(["openssl", "req", "-new", "-x509", "-nodes", "-newkey", "rsa:2048",
+                    "-subj", "/CN=TID-USB", "-days", "1", "-keyout", str(cert.with_suffix(".key")),
+                    "-out", str(cert)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    server = stack.enter_context(transfer.listener(cert))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    stack.callback(server.shutdown)
 
 
 def client(root):
@@ -153,6 +194,9 @@ def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=PROFILES, default="health")
     parser.add_argument("--files", action="store_true", help="Enable private transfer directory")
+    parser.add_argument("--usb-interface", metavar="usb0", help="Enable USB transfer tickets with --files")
+    parser.add_argument("--hid", action="store_true", help="Enable the local HID module with desktop")
+    parser.add_argument("--media", action="store_true", help="Enable owner-approved virtual media with --iso")
     parser.add_argument("--atx", action="store_true", help="Require a separate ATX broker and desktop profile")
     parser.add_argument("--iso", action="store_true", help="Enable ISO catalogue, download and verification")
     parser.add_argument("--check", action="store_true", help="Check locally without starting a tunnel")
@@ -172,11 +216,16 @@ def run():
     prepare(core, root)
     core.UnixHTTPConnection = local_connection(args.cert)
     allowed = PROFILES[args.profile] | (FILES if args.files else set()) | (ISO if args.iso else set())
-    if args.atx:
-        if args.profile != "desktop" or not Path(ATX_SOCKET).is_socket():
-            raise SystemExit("Нужен профиль desktop и локальный модуль ATX.")
-        core.POWER_SOCKET = ATX_SOCKET
-        allowed = allowed | ATX
+    if args.usb_interface and not args.files:
+        parser.error("--usb-interface requires --files")
+    if args.usb_interface:
+        allowed = allowed | USB
+    extra = (ATX if args.atx else set()) | (HID if args.hid else set()) | (MEDIA if args.media else set())
+    if extra:
+        if args.profile != "desktop" or (args.media and not args.iso):
+            parser.error("Use --profile desktop for hardware and --iso with --media")
+        hardware(core, extra)
+        allowed = allowed | extra
     print("TID Guard   /   " + ", ".join(sorted(allowed)))
     key = getpass.getpass("Ключ MCP этой NanoKVM (ввод скрыт) → ").strip()
     if not re.fullmatch(r"nap_mcp_[!-~]{8,512}", key):
@@ -196,7 +245,11 @@ def run():
             raise ValueError("Missing runtime key")
         env = {"HOME": str(root), "PATH": "/usr/bin:/bin", "CONTROL_PLANE_API_KEY": runtime_key,
                "TID_LOCAL_HEADER": auth}
-        with core.HTTPUnixServer(address, core.MCPHandler) as server:
+        with ExitStack() as stack, core.HTTPUnixServer(address, core.MCPHandler) as server:
+            if args.usb_interface:
+                # Keep the USB link stable until the HTTPS listener has stopped.
+                stack.enter_context(core.nanokvm_control.usb_activity())
+                start_usb(stack, core.nanokvm_transfer, args.usb_interface)
             Path(address).chmod(0o600)
             server.authorization, server.allowed = auth, allowed
             threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -213,7 +266,7 @@ if __name__ == "__main__":
         sys.exit(run())
     except KeyboardInterrupt:
         print("\nСеанс остановлен.")
-    except (OSError, ValueError, EOFError, http.client.HTTPException, zipfile.BadZipFile,
+    except (OSError, ValueError, EOFError, subprocess.SubprocessError, http.client.HTTPException, zipfile.BadZipFile,
             KeyError, getpass.GetPassWarning) as exc:
         print(f"Запуск прерван ({type(exc).__name__}). Откройте docs/SETUP.md → Диагностика.")
         sys.exit(1)

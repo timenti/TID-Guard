@@ -1,0 +1,122 @@
+"""One scrollable guest card, changes kept local until confirmed."""
+import time
+from functools import lru_cache
+from PIL import Image,ImageDraw
+LABELS={'monitors':'Мониторы','video':'Видео','volume':'Громкость','keyboard':'Клавиатура','mouse':'Мышь',
+        'fullscreen':'Весь экран','collapse':'Свернуть','microphone':'Микрофон','power':'Питание',
+        'wol':'Wake-on-LAN','image':'Образы','storage':'Хранилище'}
+STANDARD=tuple(LABELS)[:7]
+@lru_cache(maxsize=2)
+def switch(on):
+    im=Image.new('RGB',(144,88),'#1a1a1d')
+    d=ImageDraw.Draw(im)
+    d.rounded_rectangle((4,4,139,83),40,fill='#f3f3f5' if on else '#444448')
+    x=99 if on else 44
+    d.ellipse((x-29,14,x+29,72),fill='#101012' if on else '#e4e4e8')
+    return im.resize((36,22),Image.Resampling.LANCZOS)
+
+class Editor:
+    def __init__(self,row):
+        self.row=row
+        self.auto=row['auto']
+        self.draft=set(row['tools'])
+        self.offset=0
+        self.focus=-1
+        self.stroke=None
+        self.last=None
+        self.items=[('back','Назад',4,80,-1)]
+        def line(i,*cells):
+            for j,(k,s) in enumerate(cells):
+                self.items.append((k,s,4+j*315//len(cells),(j+1)*315//len(cells),i))
+        if row['enabled']:
+            self.items.append(('tools','Сохранить',200,316,-1))
+            line(0,('auto','Вход без свайпа'))
+            line(1,('standard','Стандарт'),('all','Все'),('none','Просмотр'))
+            ordered=list(LABELS.items())
+            for i in range(0,len(ordered),2):line(2+i//2,*ordered[i:i+2])
+            line(8,('block','Заблокировать вход'))
+            line(9,('erase','Удалить аккаунт'))
+        else:
+            line(0,('restore','Разблокировать вход'))
+            line(1,('erase','Удалить аккаунт'))
+        self.limit=max(0,(self.items[-1][-1]-2)*42)
+    @property
+    def changed(self):
+        return self.auto!=self.row['auto'] or self.draft!=set(self.row['tools'])
+    def choose(self,k):
+        if k=='auto':self.auto=not self.auto
+        elif k in LABELS:self.draft.symmetric_difference_update([k])
+        elif k in ('standard','all','none'):self.draft=set(STANDARD if k=='standard' else LABELS if k=='all' else ())
+        elif k!='tools' or self.changed:return k
+    def paint(self,ui,number):
+        im=Image.new('RGB',(320,172),'black')
+        d=ImageDraw.Draw(im)
+        def label(x,y,s,w=140,col='white',bold=False,size=16):
+            while size>11 and ui.face(size,bold).getlength(s)>w:size-=1
+            d.text((x,y),s,font=ui.face(size,bold),fill=col,anchor='mm')
+        for idx,(k,s,l,r,i) in enumerate(self.items):
+            if i<0:continue
+            y=67+42*i-self.offset
+            if y<24 or y>191:continue
+            d.rounded_rectangle((l,y-19,r,y+18),12,fill='#1a1a1d',outline='#fff' if idx==self.focus else '#28282b')
+            if k in LABELS or k=='auto':
+                on=self.auto if k=='auto' else k in self.draft
+                label((l+r-39)//2,y,s,r-l-45,'#fafafa' if on else '#b3b3b9',on,16 if k=='auto' else 15)
+                im.paste(switch(on),(r-41,y-11))
+            else:
+                col='#ff8984' if k=='erase' else '#ffd4cf' if k=='block' else 'white'
+                label((l+r)//2,y,s,r-l-8,col,False,15 if i==1 and self.limit else 16)
+        d.rectangle((0,0,319,45),fill='black')
+        name=self.row['name'].split('@',1)[0] or 'Гость '+str(number)
+        label(140 if self.row['enabled'] else 197,22,name if len(name)<=12 else name[:11]+'…',109,'white',True)
+        for idx,(k,s,l,r,i) in enumerate(self.items):
+            if i>=0:continue
+            hot=k=='tools' and self.changed
+            d.rounded_rectangle((l,3,r,41),13,fill='white' if hot else '#1c1c1f',outline='#fff' if self.focus==idx else '#353539')
+            label((l+r)//2,22,s,r-l-8,'#111' if hot else 'white' if k=='back' else '#97979d',hot)
+        return im
+    def touch(self,event,armed,now):
+        kind,x,y,at=event
+        if at<armed or not -.05<=now-at<=.8:
+            self.stroke=None
+            return
+        if kind=='down':
+            self.focus=-1
+            self.stroke=[x,y,self.offset,False]
+            return
+        if not self.stroke:return
+        sx,sy,old,drag=self.stroke
+        if kind=='up':self.stroke=None
+        elif kind!='move':
+            self.stroke=None
+            return
+        if drag or abs(y-sy)>8 or abs(x-sx)>15:
+            if self.stroke:self.stroke[3]=True
+            if sy>=46:self.offset=max(0,min(self.limit,old+sy-y))
+            return
+        if kind=='up':
+            for k,_,l,r,i in self.items:
+                center=22 if i<0 else 67+42*i-self.offset
+                if (sy<46)==(y<46)==(i<0) and l<=sx<=r and l<=x<=r and max(abs(y-center),abs(sy-center))<=21:
+                    return self.choose(k)
+    def turn(self,ev):
+        self.stroke=None
+        if ev=='click':
+            if self.focus>=0:return self.choose(self.items[self.focus][0])
+            self.focus=0
+        else:self.focus=(self.focus+ev)%len(self.items) if self.focus>=0 else (0 if ev==1 else len(self.items)-1)
+        i=self.items[self.focus][-1]
+        if i>=0:self.offset=max(0,min(self.limit,max(42*(i-2),min(i*42,self.offset))))
+    def step(self,nav,ui,number,display,touch,armed,wait):
+        state=(self.offset,self.focus,self.auto,frozenset(self.draft))
+        if state!=self.last:
+            display.show(self.paint(ui,number))
+            self.last=state
+        if time.monotonic()-nav.last>120:raise SystemExit(24)
+        events,turns=nav.read(touch,wait)
+        for event in events:
+            a=self.touch(event,armed,time.monotonic())
+            if a:return a
+        for turn in turns:
+            a=self.turn(turn)
+            if a:return a

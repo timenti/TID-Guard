@@ -332,10 +332,9 @@ class TransferServer(ThreadingHTTPServer):
         return
 
 
-def main():
+def listener(cert):
     if not USB_SUBNET or USB_SUBNET.version != 4 or not USB_SUBNET.is_private:
         raise ValueError("Dedicated private USB IPv4 required")
-    cert = Path("/var/lib/timenti-kvm-transfer/tls.crt")
     key = cert.with_suffix(".key")
     pem = subprocess.check_output(["openssl", "x509", "-in", cert, "-pubkey", "-noout"])
     der = subprocess.check_output(["openssl", "pkey", "-pubin", "-outform", "DER"], input=pem)
@@ -343,9 +342,18 @@ def main():
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(cert, key)
-    with TransferServer((USB_ADDRESS, PORT), Handler) as server:
+    server = TransferServer((USB_ADDRESS, PORT), Handler)
+    try:
         server.tls_context = context
         (TICKETS / "public-key-pin").write_text(pin, encoding="ascii")
+        return server
+    except BaseException:
+        server.server_close()
+        raise
+
+
+def main():
+    with listener(Path("/var/lib/timenti-kvm-transfer/tls.crt")) as server:
         server.serve_forever()
 
 
