@@ -39,6 +39,7 @@ ATX_SOCKET = "/run/tid-guard-atx/power.sock"
 HID = {"hid_drag", "hid_release", "hid_status", "hid_reset_status", "reset_hid"}
 MEDIA = {"iso_attach", "iso_eject"}
 USB = {"file_transfer_ticket"}
+REPORTS = {"windows_job_prepare", "windows_job_result", "windows_job_screenshot"}
 
 
 def hardware(core, enabled):
@@ -194,6 +195,7 @@ def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=PROFILES, default="health")
     parser.add_argument("--files", action="store_true", help="Enable private transfer directory")
+    parser.add_argument("--reports", action="store_true", help="Enable locally approved Windows reports over USB")
     parser.add_argument("--usb-interface", metavar="usb0", help="Enable USB transfer tickets with --files")
     parser.add_argument("--hid", action="store_true", help="Enable the local HID module with desktop")
     parser.add_argument("--media", action="store_true", help="Enable owner-approved virtual media with --iso")
@@ -220,6 +222,10 @@ def run():
         parser.error("--usb-interface requires --files")
     if args.usb_interface:
         allowed = allowed | USB
+    if args.reports:
+        if not args.usb_interface or args.profile not in ("view", "desktop") or not sys.stdout.isatty():
+            parser.error("Reports require local terminal, view or desktop, --files and --usb-interface")
+        allowed = allowed | REPORTS
     extra = (ATX if args.atx else set()) | (HID if args.hid else set()) | (MEDIA if args.media else set())
     if extra:
         if args.profile != "desktop" or (args.media and not args.iso):

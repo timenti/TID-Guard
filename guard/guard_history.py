@@ -41,7 +41,10 @@ class History:
             who=clean(getattr(pr,'username','—'))
             role={'owner':'Владелец','guest':'Гость'}.get(getattr(pr,'role',None),'—')
             if kind=='Выход':
-                note=END.get(note,'Завершён')+' · '+str(max(0,int(now-ch.authorized_at)))+' с'
+                started = getattr(ch, 'authorized_at', None)
+                note = END.get(note, 'Завершён')
+                if isinstance(started, (float, int)):
+                    note += ' · ' + str(max(0, int(now-started))) + ' с'
             stamp=datetime.now(MSK).strftime('%d.%m.%Y %H:%M:%S')
             main=int(not minor)
             with closing(sqlite3.connect(self.file,timeout=.3)) as db,db:

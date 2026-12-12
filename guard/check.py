@@ -21,7 +21,8 @@ async def check():
         events = History(root / "events.db")
         events.write("Вход", source="192.0.2.1", note="Demo")
         events.write("Выход", source="192.0.2.1", note="Demo")
-        assert len(page(root / "events.db")) == 3
+        rows = page(root / "events.db")
+        assert [row[2] for row in rows] == ["Выход", "Вход", "Запуск"]
         config = GuardConfig("https://guard.example.org", "https://127.0.0.1", root)
         app = create_app(config, store)
         assert any(r.canonical == "/guard/channel" for r in app.router.resources())

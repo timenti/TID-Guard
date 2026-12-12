@@ -23,6 +23,7 @@ import time
 import nanokvm_hid
 import nanokvm_media
 import nanokvm_transfer
+import windows_reports
 import nanokvm_control
 import nanokvm_hid_reset
 import nanokvm_observer
@@ -69,6 +70,13 @@ CONFIRM = {
 NAME = {"type": "string", "description": "A single filename within the private NanoKVM folder."}
 ENCODING = {"type": "string", "enum": ["utf8", "base64"]}
 TOOLS = [
+    tool("windows_job_prepare", "Request a locally approved Windows monitor inventory or one JPEG. "
+         "Owner opens Report.cmd and enters the private ticket shown on the KVM terminal.",
+         schema({"kind": {"type": "string", "enum": ["monitors", "monitor_capture"]}}, ["kind"])),
+    tool("windows_job_result", "Read report status or inventory. Do not retry pending jobs.",
+         schema({"job_id": {"type": "string"}}, ["job_id"]), read_only=True),
+    tool("windows_job_screenshot", "Read one owner-approved JPEG from a completed Windows report.",
+         schema({"job_id": {"type": "string"}}, ["job_id"]), read_only=True),
     tool("hid_key_sequence", "Send a bounded sequence of keyboard shortcuts. Each shortcut is pressed and released before the next. "
          "Use only after checking the target screen and focus. Maximum 12 shortcuts.",
          schema({"steps": {"type": "array", "minItems": 1, "maxItems": 12, "items": schema({
@@ -473,6 +481,14 @@ class MCPHandler(BaseHTTPRequestHandler):
             elif name in HID_ROOT:
                 with DESKTOP_LOCK:
                     result = power_rpc(name, params)
+            elif name == "windows_job_prepare":
+                result = windows_reports.prepare(params)
+            elif name == "windows_job_result":
+                result = windows_reports.result(params)
+            elif name == "windows_job_screenshot":
+                result = windows_reports.result(params, image=True)
+                self.reply(200, {"jsonrpc": "2.0", "id": message["id"], "result": result})
+                return
             elif name == "device_health":
                 result = device_health()
             elif name in POWER or name in MEDIA_ROOT or name in nanokvm_hid_reset.NAMES:
