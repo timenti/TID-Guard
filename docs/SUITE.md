@@ -13,11 +13,11 @@
 
 ## 1　Проверьте релиз
 
-Скачайте **tid-guard-0.4.0.tar.gz** и **SHA256SUMS** со [страницы выпуска](https://github.com/timenti/TID-Guard/releases/tag/v0.4.0) в отдельный каталог на KVM. Дальше работайте в локальном терминале на устройстве.
+Скачайте **tid-guard-0.4.1.tar.gz** и **SHA256SUMS** со [страницы выпуска](https://github.com/timenti/TID-Guard/releases/tag/v0.4.1) в отдельный каталог на KVM. Дальше работайте в локальном терминале на устройстве.
 
 ```sh
-sha256sum -c SHA256SUMS && tar -xzf tid-guard-0.4.0.tar.gz
-cd TID-Guard-0.4.0
+sha256sum -c SHA256SUMS && tar -xzf tid-guard-0.4.1.tar.gz
+cd TID-Guard-0.4.1
 python3 tools/bundle.py --check
 ```
 

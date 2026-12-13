@@ -71,7 +71,7 @@ def paint(ui,mode,row,progress,info,idx,count,lines,part,minutes=15,section=0,ma
         img=ui.base('Срок  ·  '+duration(minutes),True)
         for (_,rect),text in zip(DURATION,('−1 ч','−1 м','+1 м','+1 ч')):
             ui.button(rect,text)
-        ui.button(BAR,'Далее',WHITE)
+        ui.button(BAR,'Выбрать права',WHITE)
     elif mode=='mail':
         img=ui.base(('Вход' if request.get('member') else 'Аккаунт')+f' · {section+1}/{len(mail)}',True)
         for n,line in enumerate(mail[section]):
@@ -99,7 +99,7 @@ def paint(ui,mode,row,progress,info,idx,count,lines,part,minutes=15,section=0,ma
 
 from controls import Controls
 from touch_ui import slide_frame
-from editor import Editor
+from editor import Editor,LABELS,STANDARD
 
 def run(peer,ui,touch,display):
     with Controls() as nav:
@@ -133,6 +133,7 @@ def run(peer,ui,touch,display):
                     mode='request'
                     section=0
                     minutes=15
+                    editor=None if req.get('email') else Editor.visit()
                     pieces=wrap(req.get('email') or '',ui.face(17,True),296)
                     mail=[pieces[i:i+2] for i in range(0,len(pieces),2)]
             row=rows[idx] if rows else None
@@ -146,16 +147,17 @@ def run(peer,ui,touch,display):
                 gesture=Gesture(time.monotonic()+ARM_DELAY)
                 action_at=now
                 last=view
-                if mode=='settings':
+                if mode in ('settings','visit_rights'):
                     nav.reset(view,now)
                     nav.last=now
                     editor.last=None
+                    editor.stroke=None
             if mode in confirms and now-action_at>19:
                 mode=back
                 continue
             stamp=(view,req.get('seconds'),minutes,gesture.x,int(now<wait_until))
             image=None
-            if mode=='settings':
+            if mode in ('settings','visit_rights'):
                 frame=None
             elif stamp!=frame:
                 frame=stamp
@@ -167,6 +169,12 @@ def run(peer,ui,touch,display):
                         if mode=='allow':
                             title='Разрешить вход' if req.get('member') else 'Только регистрация' if req.get('email') else 'Доступ · '+duration(minutes)
                         detail='Код  '+req['code'][:3]+' '+req['code'][3:]+'    ·    '+str(req['seconds'])+' с'
+                        if mode=='allow' and not req.get('email'):
+                            choice=('Все права' if len(editor.draft)==len(LABELS) else
+                                    'Стандарт' if editor.draft==set(STANDARD) else
+                                    f'Прав · {len(editor.draft)}' if editor.draft else 'Просмотр')
+                            title=choice+'  /  '+duration(minutes)
+                            if 'storage' in editor.draft:detail+='  ·  Файлы'
                     elif mode=='erase':detail='Без возврата · '+row['name']
                     elif mode=='tools':
                         positive=not editor.auto
@@ -187,16 +195,17 @@ def run(peer,ui,touch,display):
                     elif mode=='accounts':
                         buttons+=[('next',LEFT),('settings',RIGHT)] if row else [('list',BAR)]
                     elif mode=='request':buttons=[('exit',EXIT),('deny',LEFT),('mail' if req.get('email') else 'duration',RIGHT)]
-                    elif mode=='duration':buttons+=[('allow',BAR)]+DURATION
+                    elif mode=='duration':buttons+=[('visit_rights',BAR)]+DURATION
                     elif mode=='mail':buttons+=[('more' if section+1<len(mail) else 'allow',BAR)]
-            if mode=='settings':
+            if mode in ('settings','visit_rights'):
+                if mode=='visit_rights':editor.seconds=req['seconds']
                 action=editor.step(nav,ui,idx+1,display,touch,gesture.armed,poll-time.monotonic())
             else:action=nav.action(display,touch,gesture,buttons,ui,view,image,poll-time.monotonic(),
                               mode not in ('request','duration','allow','mail','deny') and now>=wait_until)
             if not action:continue
             if action=='exit':return
             if action=='back':
-                mode=back if mode in confirms else {'accounts':'listen','settings':'accounts','duration':'request','mail':'request'}[mode]
+                mode=back if mode in confirms else {'accounts':'listen','settings':'accounts','duration':'request','visit_rights':'duration','mail':'request'}[mode]
                 section=0
             elif action in confirms:
                 back,mode=mode,action
@@ -216,7 +225,7 @@ def run(peer,ui,touch,display):
                 mode='settings'
             elif action=='slide':
                 if mode in ('allow','deny'):
-                    extra={'minutes':minutes} if mode=='allow' and not req.get('email') else {}
+                    extra={'minutes':minutes,'tools':sorted(editor.draft)} if mode=='allow' and not req.get('email') else {}
                     ok=peer.call(mode,id=req['id'],**extra)['ok']
                     if ok and mode=='allow' and req.get('email') and not req.get('member'):
                         wait_until=time.monotonic()+180

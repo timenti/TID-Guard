@@ -68,8 +68,17 @@ def check(root,device=True):
                 return dict(rows=[dict(name='alex@example.org',version=1,id=2,auto=False,enabled=True,tools=list(editor.STANDARD))])
             if op not in ('listen','pause'):self.actions.append(op)
             return dict(ok=True,busy=False,blocked=False)
-    def walk(actions):
+    def walk(actions,visit=False):
         peer=Peer()
+        if visit:
+            def visit_call(op,**args):
+                if op=='listen':
+                    return dict(ok=True,busy=False,blocked=False,request=dict(
+                        id='test',ip='192.0.2.1',code='123456',email=None,member=False,seconds=43))
+                assert op in ('allow','deny')
+                peer.actions.append((op,args))
+                return dict(ok=True)
+            peer.call=visit_call
         steps=iter(actions)
         def click(self,display,touch,gesture,buttons,face,view,image,*a):
             if image is not None:frames[view[0]]=image.copy()
@@ -88,6 +97,19 @@ def check(root,device=True):
     assert walk(['list','settings','erase','back','back','back','exit'])==[]
     assert walk(['list','settings','erase','slide','back','exit'])==['erase']
     assert walk(['list','settings','monitors','auto','tools','back','all','tools','slide','back','back','exit'])==['tools']
+    start=['duration','visit_rights']
+    assert walk(start+['allow','slide'],True)==[('allow',dict(id='test',minutes=15,tools=sorted(editor.STANDARD)))]
+    assert walk(start+['all','allow','slide'],True)==[('allow',dict(id='test',minutes=15,tools=sorted(editor.LABELS)))]
+    assert walk(start+['none','allow','slide'],True)==[('allow',dict(id='test',minutes=15,tools=[]))]
+    assert walk(start+['none','storage','allow','back','back','m+','visit_rights','allow','slide'],True)==[
+        ('allow',dict(id='test',minutes=16,tools=['storage']))]
+    assert walk(start+['all','back','back','deny','slide'],True)==[('deny',dict(id='test'))]
+    visit=editor.Editor.visit()
+    assert not {'block','auto','erase','restore','tools'} & {k for k,*_ in visit.items}
+    visit.turn(-1)
+    assert visit.items[visit.focus][0]=='storage' and visit.offset==visit.limit
+    visit.turn('click')
+    assert 'storage' in visit.draft and 'storage' not in editor.Editor.visit().draft
     ed=guest.Editor(Peer().call('directory')['rows'][0])
     frames['settings']=ed.paint(ui,1)
     assert not ed.changed

@@ -170,12 +170,18 @@ class Visitors:
                    time.monotonic()>=ch.deadline or ch not in self.gateway.channels):
             self.reject()
 
-    async def decide(self,key,allow,minutes=None):
+    async def decide(self,key,allow,minutes=None,*,tools=...):
         async with self.gateway.control_lock:
             self.prune()
             ch=self.pending
             if ch is None or key!=ch.visit_key or ch.principal or not ch.nonce:
                 return False
+            rights=policy.STANDARD
+            if tools is not ...:
+                if not allow or ch.waiting_guest is not None or ch.ask_email:
+                    return False
+                try:rights=policy.selected(tools)
+                except ValueError:return False
             from guard_history import record
             if not allow:
                 record(self.gateway,'Отказ',ch,minor=True)
@@ -222,9 +228,9 @@ class Visitors:
             ch.nonce=''
             ch.authorized_at=ch.last_activity=time.monotonic()
             ch.display_id=secrets.token_hex(16)
-            ch.tid_tools=policy.STANDARD
+            ch.tid_tools=rights
             self.gateway.attach(ch)
-            record(self.gateway,'Вход',ch,'Разовый · '+str(minutes)+' мин')
+            record(self.gateway,'Вход',ch,'Разовый · '+str(minutes)+' мин · '+(','.join(rights) or 'Просмотр'))
             expiry=time.time()+minutes*60
             try:
                 await ch.send(dict(type='authorized',username='visitor',role='guest',email=None,
@@ -260,6 +266,8 @@ class Visitors:
                         result['request']=dict(id=ch.visit_key,ip=ch.source,code=ch.visit_code,email=ch.ask_email,
                                                member=ch.waiting_guest is not None,
                                                seconds=max(0,int(ch.deadline-time.monotonic())))
+                elif p.get('op')=='allow' and set(p)=={'op','id','minutes','tools'}:
+                    result={'ok':await self.decide(p['id'],True,p['minutes'],tools=p['tools'])}
                 elif set(p) in ({'op','id'},{'op','id','minutes'}) and p['op'] in ('allow','deny'):
                     result={'ok':await self.decide(p['id'],p['op']=='allow',p.get('minutes'))}
                 elif p=={'op':'directory'} and not self.ready and self.gateway.physical._active() is None:

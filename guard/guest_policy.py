@@ -4,6 +4,14 @@ STANDARD=('monitors','video','volume','keyboard','mouse','fullscreen','collapse'
 OPTIONAL=('microphone','power','wol','image','storage')
 TOOLS=STANDARD+OPTIONAL
 
+def selected(values):
+    """Canonical allowlist. An empty selection is an intentional view-only grant."""
+    if (type(values)!=list or len(values)>len(TOOLS)
+            or any(type(t)!=str or t not in TOOLS for t in values)
+            or len(set(values))!=len(values)):
+        raise ValueError('Invalid guest permissions')
+    return tuple(t for t in TOOLS if t in values)
+
 def listed(db,name):
     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(name,)).fetchone())
 def tools_for(db,key,revision):
@@ -39,8 +47,8 @@ def change(store,p,previous):
     k,v=p['id'],p['version']
     if not previous or previous['id']!=k or previous['version']!=v or k<1:return False
     if op=='tools':
-        values=p['tools']
-        if type(values)!=list or len(values)>len(TOOLS) or any(type(t)!=str or t not in TOOLS for t in values) or len(set(values))!=len(values):return False
+        try:values=selected(p['tools'])
+        except ValueError:return False
     with store._db() as db:
         db.execute('BEGIN IMMEDIATE')
         row=db.execute("SELECT subject,email,username,enabled FROM users WHERE id=? AND revision=? AND role='guest'",(k,v)).fetchone()
@@ -51,7 +59,6 @@ def change(store,p,previous):
         current=tools_for(db,k,v)
         if tuple(previous['tools'])!=current:return False
         if op=='tools':
-            values=tuple(t for t in TOOLS if t in values)
             if values==current:return False
         else:values=current
         auto=False

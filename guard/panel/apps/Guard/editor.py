@@ -16,7 +16,12 @@ def switch(on):
     return im.resize((36,22),Image.Resampling.LANCZOS)
 
 class Editor:
-    def __init__(self,row):
+    @classmethod
+    def visit(cls):
+        return cls(dict(name='Разовый',enabled=True,auto=False,tools=STANDARD),temporary=True)
+    def __init__(self,row,temporary=False):
+        self.temporary=temporary
+        self.seconds=None
         self.row=row
         self.auto=row['auto']
         self.draft=set(row['tools'])
@@ -29,13 +34,15 @@ class Editor:
             for j,(k,s) in enumerate(cells):
                 self.items.append((k,s,4+j*315//len(cells),(j+1)*315//len(cells),i))
         if row['enabled']:
-            self.items.append(('tools','Сохранить',200,316,-1))
-            line(0,('auto','Вход без свайпа'))
-            line(1,('standard','Стандарт'),('all','Все'),('none','Просмотр'))
+            self.items.append(('allow','Далее',200,316,-1) if temporary else ('tools','Сохранить',200,316,-1))
+            first=0 if temporary else 1
+            if not temporary:line(0,('auto','Вход без свайпа'))
+            line(first,('standard','Стандарт'),('all','Все'),('none','Просмотр'))
             ordered=list(LABELS.items())
-            for i in range(0,len(ordered),2):line(2+i//2,*ordered[i:i+2])
-            line(8,('block','Заблокировать вход'))
-            line(9,('erase','Удалить аккаунт'))
+            for i in range(0,len(ordered),2):line(first+1+i//2,*ordered[i:i+2])
+            if not temporary:
+                line(8,('block','Заблокировать вход'))
+                line(9,('erase','Удалить аккаунт'))
         else:
             line(0,('restore','Разблокировать вход'))
             line(1,('erase','Удалить аккаунт'))
@@ -67,11 +74,12 @@ class Editor:
                 col='#ff8984' if k=='erase' else '#ffd4cf' if k=='block' else 'white'
                 label((l+r)//2,y,s,r-l-8,col,False,15 if i==1 and self.limit else 16)
         d.rectangle((0,0,319,45),fill='black')
-        name=self.row['name'].split('@',1)[0] or 'Гость '+str(number)
+        name=(f'Права {len(self.draft)}/{len(LABELS)}' if self.temporary else self.row['name'].split('@',1)[0] or 'Гость '+str(number))
+        if self.temporary and self.seconds is not None:name=f'{len(self.draft)}/{len(LABELS)} · {self.seconds} с'
         label(140 if self.row['enabled'] else 197,22,name if len(name)<=12 else name[:11]+'…',109,'white',True)
         for idx,(k,s,l,r,i) in enumerate(self.items):
             if i>=0:continue
-            hot=k=='tools' and self.changed
+            hot=k=='allow' or k=='tools' and self.changed
             d.rounded_rectangle((l,3,r,41),13,fill='white' if hot else '#1c1c1f',outline='#fff' if self.focus==idx else '#353539')
             label((l+r)//2,22,s,r-l-8,'#111' if hot else 'white' if k=='back' else '#97979d',hot)
         return im
@@ -108,7 +116,7 @@ class Editor:
         i=self.items[self.focus][-1]
         if i>=0:self.offset=max(0,min(self.limit,max(42*(i-2),min(i*42,self.offset))))
     def step(self,nav,ui,number,display,touch,armed,wait):
-        state=(self.offset,self.focus,self.auto,frozenset(self.draft))
+        state=(self.offset,self.focus,self.auto,frozenset(self.draft),self.seconds)
         if state!=self.last:
             display.show(self.paint(ui,number))
             self.last=state

@@ -50,6 +50,38 @@ async def check_reader():
                 raise AssertionError("Reader must not forward input")
 
 
+async def check_visits(gateway):
+    from guard_visits import Visitors
+    from unittest.mock import AsyncMock
+    import json
+    vis=Visitors(gateway)
+    for selection in (list(guest_policy.TOOLS), [], ['storage'], ['mouse'], None):
+        now=time.monotonic()
+        ch=SimpleNamespace(principal=None,closing=False,deadline=now+50,
+            socket=SimpleNamespace(closed=False),visit_key='fixture',nonce='fixture',
+            visit_code='123456',source='192.0.2.1',ask_email=None,waiting_guest=None,send=AsyncMock())
+        wire=asyncio.StreamReader()
+        responses=[]
+        def receive(data):
+            if not responses:vis.pending=ch
+            responses.append(json.loads(data))
+        writer=SimpleNamespace(is_closing=lambda:False,write=receive,drain=AsyncMock())
+        packet=dict(op='allow',id='fixture',minutes=17)
+        if selection is not None:packet['tools']=selection
+        invalid=[dict(packet,tools=x) for x in (None,{},['storage','storage'],['invalid'],[1])]
+        invalid.extend([dict(packet,id='expired'),dict(packet,minutes=721)])
+        for data in [dict(op='listen'),*invalid,packet,packet]:
+            wire.feed_data(json.dumps(data).encode()+b'\n')
+        wire.feed_eof()
+        with patch.object(gateway,'channels',[ch]):
+            await vis.panel(wire,writer,0)
+        assert [r['ok'] for r in responses]==[True]+[False]*len(invalid)+[True,False]
+        assert ch.tid_tools==tuple(selection if selection is not None else guest_policy.STANDARD)
+        assert gateway.owns(ch) and now+17*60<=ch.visit_end<now+17*60+5
+        assert guest_policy.enabled(ch,'storage')==('storage' in ch.tid_tools)
+        assert gateway.detach(ch)
+
+
 async def check():
     await check_reader()
     with tempfile.TemporaryDirectory() as work:
@@ -77,6 +109,7 @@ async def check():
         app = create_app(config, store)
         gateway = app[GATEWAY]
         gateway.physical.gateway = gateway
+        await check_visits(gateway)
         users = []
         for uid, role in [(1, "owner"), (2, "guest"), (3, "guest"), (-1, "guest")]:
             principal = SimpleNamespace(user_id=uid, role=role, email="", username="test",
