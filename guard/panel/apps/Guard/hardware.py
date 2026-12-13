@@ -417,7 +417,8 @@ class Renderer:
 
     def request(self, model, pages, remaining, now=None):
         from approval import REJECT, NEXT
-        purpose = 'Первый владелец' if model.request.purpose == 'owner_enroll' else 'Новый TOTP'
+        purpose = {'owner_enroll':'Первый владелец','password_reset':'Сброс пароля',
+                   'owner_recover':'Сброс 2FA','guest_recover':'2FA гостя'}[model.request.purpose]
         image, draw = self._base(purpose)
         if model.stage == 'identity':
             label, lines = pages[model.page]

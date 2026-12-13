@@ -78,7 +78,7 @@ class PhysicalBroker:
         return self.pending
 
     def request(self, owner, identity, purpose, binding, ttl=300):
-        if purpose not in ('owner_enroll', 'owner_recover'):
+        if purpose not in ('owner_enroll', 'owner_recover', 'guest_recover', 'password_reset'):
             raise AuthError('forbidden')
         if self._active() is not None:
             raise AuthError('physical_busy')

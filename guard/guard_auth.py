@@ -912,6 +912,21 @@ class AuthStore:
         # Reset requests do not enumerate account membership through the protocol.
         return challenge, code if identity is not None else None
 
+    def recovery_identity(self,challenge,binding):
+        """Only an already verified account may request a local recovery decision."""
+        with self._pending_lock:
+            pending=self._mail_pending.get(challenge.challenge_id)
+            if (not pending or pending.challenge is not challenge or pending.proof is not None
+                    or not pending.actor or not pending.identity or challenge.expires_at<=time.time()
+                    or challenge.purpose not in ('owner_recover','guest_recover','password_reset')
+                    or not hmac.compare_digest(pending.binding_hash,self._mail_binding(binding))):
+                raise AuthError('setup_expired')
+            with self._db() as db:
+                self._require_current(db,pending.actor)
+                if challenge.purpose=='guest_recover':
+                    self._valid_invitation(db,pending.invitation_hash,time.time(),pending.identity)
+            return pending.identity
+
     def confirm_mail(self,challenge,binding,code,now=None):
         with self._pending_lock:
             now=_now(now)

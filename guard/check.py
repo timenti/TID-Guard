@@ -82,10 +82,134 @@ async def check_visits(gateway):
         assert gateway.detach(ch)
 
 
+async def check_parallel(root):
+    """Run the actual authorization paths, including panel and per-user replacement."""
+    import secrets
+    from guard_gateway import Channel
+    from guard_auth import generate_totp_secret
+    from guard_visits import set_automatic
+    from unittest.mock import AsyncMock
+    store=AuthStore(root/'parallel.db',scrypt_n=16384,scrypt_p=1)
+    owner,manual,auto=[store.create_user(name,secrets.token_urlsafe(24),generate_totp_secret(),role)
+                       for name,role in [('primary','owner'),('alpha','guest'),('bravo','guest')]]
+    assert set_automatic(store,auto.user_id,auto.revision,True)
+    g=create_app(GuardConfig('https://guard.example.org','https://127.0.0.1',root),store)[GATEWAY]
+    g.physical.gateway=g
+    v=g.visitors
+    v.reader=asyncio.StreamReader()
+    v.writer=SimpleNamespace(is_closing=lambda:False)
+    def connect():
+        socket=SimpleNamespace(send_json=AsyncMock(),close=AsyncMock(),closed=False)
+        ch=Channel(g,socket,'192.0.2.1')
+        g.channels.add(ch)
+        return ch
+    def listen():
+        v.ready=True
+        v.next_allowed=0
+        v.until=time.monotonic()+15
+    a,b,c,d=[connect() for _ in range(4)]
+    await g.authorize(a,owner)
+    await g.authorize(c,auto)
+    listen()
+    await v.request(d)
+    assert await v.decide(d.visit_key,True,17,tools=['monitors'])
+    listen()
+    await g.authorize(b,manual)
+    assert v.pending is b and not b.principal
+    assert await v.decide(b.visit_key,True)
+    assert len(g.controllers)==4 and d.tid_tools==('monitors',)
+    listen()
+    try:
+        await v.request(connect())
+    except AuthError as exc:
+        assert exc.code=='visit_denied'
+    else:
+        raise AssertionError('second one-time visitor')
+    new=connect()
+    await g.authorize(new,auto)
+    assert c.closing and len(g.controllers)==4 and not g.detach(c)
+    assert (await g.physical.local_session(dict(op='disconnect',id=b.display_id),0))['ok']
+    assert b.closing and len(g.controllers)==3
+    for ch in [a,new,d]:
+        ch.require_authorized()
+        await ch.close('expired')
+    assert not g.controllers
+    print('Parallel owner, two named guests, visit, replacement and disconnect OK')
+
+
+async def check_recovery(root):
+    """Exercise both recovery paths with disposable accounts and no external delivery."""
+    import secrets
+    from unittest.mock import AsyncMock
+    from guard_auth import totp_code
+    from guard_gateway import Channel
+    for purpose,decision in [('password_reset','approve'),('owner_recover','approve'),
+                             ('owner_recover','reject'),('password_reset','cancel'),
+                             ('password_reset','expire'),('owner_recover','close')]:
+        store=AuthStore(root/(purpose+decision+'.sqlite'),scrypt_n=16384,scrypt_p=1,account_burst=30)
+        email='local@example.org'
+        password=secrets.token_urlsafe(28)
+        start=time.time()-90
+        binding=secrets.token_urlsafe(32)
+        challenge,code=store.start_mail(email,password,'signup','owner_enroll',binding,now=start)
+        proof=store.confirm_mail(challenge,binding,code,now=start)
+        setup=store.begin_local_enrollment(proof,now=start)
+        store.confirm_local_enrollment(setup,totp_code(setup.secret,start),now=start)
+        app=create_app(GuardConfig('https://guard.example.org','https://127.0.0.1',root),store)
+        gw=app[GATEWAY]
+        gw.mail=SimpleNamespace(send_code=AsyncMock())
+        sock=SimpleNamespace(send_json=AsyncMock(),close=AsyncMock(),closed=False)
+        channel=Channel(gw,sock,'192.0.2.1')
+        gw.channels.add(channel)
+        send=channel.authentication_request
+        reset=purpose=='password_reset'
+        if reset:
+            await send('password_reset_start',dict(email=email,code=totp_code(setup.secret)))
+        else:
+            await send('enroll_start',dict(email=email,password=password,intent='recovery',mode='existing'))
+        local=gw.physical.decide({'op':'current'},0)['request']
+        first=sock.send_json.call_args.args[0]
+        assert local['purpose']==purpose and first['step']=='physical' and 'matchCode' not in first
+        gw.mail.send_code.assert_not_awaited()
+        task=channel.physical_task
+        packet=dict(op='decision',id=local['id'],version=local['version'],decision='approve')
+        if decision=='cancel':
+            await send('auth_cancel',{})
+        elif decision=='close':
+            await channel.close('disconnected')
+        else:
+            if decision=='expire':
+                gw.physical.pending.expires_at=time.time()-1
+                assert not gw.physical.decide(packet,0)['ok']
+            else:
+                packet['decision']=decision
+                assert gw.physical.decide(packet,0)['accepted']
+            await asyncio.wait_for(task,5)
+        assert not gw.physical.decide(packet,0)['ok']
+        if decision!='approve':
+            gw.mail.send_code.assert_not_awaited()
+            assert channel.flow is None
+            continue
+        gw.mail.send_code.assert_awaited_once()
+        data=gw.mail.send_code.call_args.args
+        assert data[:3]==(channel.session_binding,purpose,email)
+        assert channel.flow.phase==('reset_mail' if reset else 'mail')
+        if reset:
+            await send('password_reset_confirm',dict(code=data[3],newPassword=secrets.token_urlsafe(28)))
+            assert channel.principal is None and sock.send_json.call_args.args[0]['action']=='password_reset'
+        else:
+            await send('enroll_mail',dict(code=data[3]))
+            assert channel.flow.phase=='totp' and gw.physical.pending is None
+            await channel.cancel_flow()
+    print('Local recovery checks passed, delivery mocked')
+
+
 async def check():
     await check_reader()
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
+        await check_recovery(root)
+        await check_parallel(root)
         store = AuthStore(root / "accounts.db")
         mail_file = root / "mail-fixture"
         mail_file.write_bytes(b"fixture")

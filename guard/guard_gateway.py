@@ -721,16 +721,38 @@ class Channel:
         flow.expires_at=enrollment.expires_at
         await self.step('totp',flow,secret=enrollment.secret,uri=enrollment.provisioning_uri())
 
-    async def wait_physical(self,flow,request):
+    async def wait_physical(self,flow,request,delivery_code=None):
         try:
             approved=await asyncio.wait_for(asyncio.shield(request.result),max(0,request.expires_at-time.time()))
             if self.closing or self.flow is not flow:
                 return
             if not approved:
                 raise AuthError('physical_expired' if time.time()>=request.expires_at else 'physical_rejected')
-            if request.identity!=flow.identity or request.binding!=self.session_binding:
+            if (request.identity!=flow.identity or request.binding!=self.session_binding
+                    or request.purpose!=flow.purpose or flow.phase!='physical'):
                 raise AuthError('forbidden')
-            await self.begin_totp(flow)
+            if time.time()>=request.expires_at:
+                raise AuthError('physical_expired')
+            if flow.purpose=='owner_enroll':
+                await self.begin_totp(flow)
+                return
+            identity=await asyncio.to_thread(self.gateway.auth.recovery_identity,flow.challenge,self.session_binding)
+            if self.closing or self.flow is not flow:
+                return
+            if identity!=request.identity or not delivery_code or time.time()>=request.expires_at:
+                raise AuthError('physical_expired')
+            if self.gateway.mail is None:
+                raise AuthError('mail_unavailable')
+            flow.phase='sending'
+            try:
+                await self.gateway.mail.send_code(self.session_binding,flow.purpose,flow.email,
+                                                  delivery_code,flow.challenge.challenge_id)
+            except Exception as exc:
+                raise AuthError('mail_unavailable') from exc
+            if self.closing or self.flow is not flow:
+                return
+            flow.expires_at=flow.challenge.expires_at
+            await self.step('reset_mail' if flow.purpose=='password_reset' else 'mail',flow)
         except asyncio.TimeoutError:
             await self.cancel_flow()
             self.auth_restart_required=True
@@ -739,6 +761,8 @@ class Channel:
             await self.cancel_flow()
             self.auth_restart_required=True
             await self.error(error.code)
+        finally:
+            delivery_code=None
 
     async def authentication_request(self,kind,packet):
         if kind=='auth_cancel':
@@ -794,6 +818,16 @@ class Channel:
                 delivery_code=None
                 return
             try:
+                if purpose in ('password_reset','owner_recover','guest_recover'):
+                    flow.identity=await asyncio.to_thread(self.gateway.auth.recovery_identity,challenge,self.session_binding)
+                    if self.closing or self.flow is not flow:
+                        return
+                    request=self.gateway.physical.request(self,flow.identity,purpose,self.session_binding,
+                        ttl=min(300,max(0,challenge.expires_at-time.time())))
+                    flow.expires_at=request.expires_at
+                    await self.step('physical',flow,purpose=purpose)
+                    self.physical_task=asyncio.create_task(self.wait_physical(flow,request,delivery_code))
+                    return
                 if delivery_code is not None:
                     if self.gateway.mail is None:
                         raise AuthError('mail_unavailable')
@@ -814,7 +848,7 @@ class Channel:
                 return
             flow.proof=proof
             flow.identity=proof.identity
-            if flow.purpose.startswith('owner_'):
+            if flow.purpose=='owner_enroll':
                 request=self.gateway.physical.request(self,proof.identity,flow.purpose,self.session_binding,
                     ttl=min(300,max(0,proof.expires_at-time.time())))
                 flow.expires_at=request.expires_at

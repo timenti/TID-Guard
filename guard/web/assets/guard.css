@@ -337,4 +337,7 @@
  background:none;border:0;justify-content:center;line-height:1.25;color:#ffaba8
 }
 .nk-entry .nk-inner:has(.tid-options).tid-guest-space{padding-bottom:34px}
-
+.nk-entry .tid-decision{padding:20px 16px;margin:12px 0 4px;background:#1a1b1e;border-radius:16px;text-align:center;overflow-wrap:anywhere;color:#f5f5f6}
+.nk-entry .tid-decision strong{display:block;font:600 clamp(28px,5vh,40px)/1.2 ui-monospace,monospace;letter-spacing:.14em;padding-left:.14em;margin:16px auto;font-variant-numeric:tabular-nums}
+.nk-entry .tid-decision p{color:#c8c9cd;font-size:15px;line-height:1.45;margin:0 auto;max-width:36ch}
+@media(max-height:640px){.nk-entry .tid-decision{padding:12px}.nk-entry .tid-decision strong{margin:8px auto}}

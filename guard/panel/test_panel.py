@@ -40,6 +40,15 @@ def check(root,device=True):
         hardware.FONT_PATH='C:/Windows/Fonts/segoeui.ttf'
         panel.Screen.face=lambda self,size,bold=False:ImageFont.truetype('C:/Windows/Fonts/'+('segoeuib' if bold else 'segoeui')+'.ttf',size)
     ui=panel.Screen()
+    from approval import Request
+    for purpose in ('password_reset','owner_recover','guest_recover'):
+        request=Request.parse(dict(id='x'*32,version='1'*32,email='demo@example.org',
+            subject='00000000-0000-4000-8000-000000000001',match_code='123456',
+            expires_at=time.time()+180,purpose=purpose))
+        pages=ui.identity_pages(request)
+        for mode in ('identity','approve','reject'):
+            assert ui.guard(request,pages,0,mode,170,0).size==(320,172)
+        assert request.email in str(pages)
     def stroke(xs):
         g=Gesture(1.)
         for i,x in enumerate(xs):

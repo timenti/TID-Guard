@@ -57,7 +57,7 @@ class Request:
         if (not isinstance(raw['id'], str) or
                 re.fullmatch(r'[A-Za-z0-9_-]{16,128}', raw['id']) is None or
                 not isinstance(raw['purpose'], str) or
-                raw['purpose'] not in {'owner_enroll', 'owner_recover'} or
+                raw['purpose'] not in {'owner_enroll', 'owner_recover', 'guest_recover', 'password_reset'} or
                 not isinstance(raw['version'], str) or
                 re.fullmatch(r'[0-9a-f]{32}', raw['version']) is None or
                 not isinstance(raw['match_code'], str) or

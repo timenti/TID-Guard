@@ -186,7 +186,8 @@ class Screen(Renderer):
         return img
 
     def guard(self, request, pages, page, mode, remaining, progress):
-        purpose = 'Владелец' if request.purpose=='owner_enroll' else 'Сброс TOTP'
+        purpose = {'owner_enroll':'Владелец','password_reset':'Сброс пароля',
+                   'owner_recover':'Сброс 2FA','guest_recover':'2FA гостя'}[request.purpose]
         if mode=='identity':
             img = self.base(f'{purpose} · {remaining} с')
             label,lines = pages[page]
@@ -198,6 +199,10 @@ class Screen(Renderer):
         else:
             ok = mode=='approve'
             img = self.base('Подтвердить?' if ok else 'Отклонить?',True,GREEN if ok else RED)
+            if request.purpose!='owner_enroll':
+                self._title=('Разрешить' if ok else 'Отклонить')+' · '+purpose
+                self.slider(progress,ok,request.email+' · '+str(remaining)+' с')
+                return img
             self.label((160,63),f'{purpose} · Сверьте код · {remaining} с',15,MUTED,center=True)
             code = request.match_code
             self.label((160,91),code[:3]+' '+code[3:],29,WHITE,True,center=True)
