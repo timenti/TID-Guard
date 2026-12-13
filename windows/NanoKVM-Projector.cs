@@ -33,7 +33,7 @@ public static class TidConsole
         }
         IntPtr data;
         uint size;
-        const int SessionInfoEx = 25;
+        const int SessionInfoEx = 25; // WTS_INFO_CLASS.WTSSessionInfoEx
         if (!WTSQuerySessionInformationW(IntPtr.Zero, session, SessionInfoEx, out data, out size))
             return "unknown";
         try {

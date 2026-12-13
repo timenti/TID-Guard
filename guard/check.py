@@ -1,5 +1,8 @@
 """Guard offline assembly test. No ports, real accounts, secrets or input devices."""
 import asyncio
+import os
+import sys
+import uuid
 from pathlib import Path
 import tempfile
 
@@ -15,9 +18,40 @@ import guard_storage
 import guard_monitors
 import guard_projection
 import guest_policy
+import guard_reader
+
+
+async def check_reader():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+    import windows_read
+    address = "\0tid.test." + uuid.uuid4().hex
+
+    async def accept(reader, writer):
+        await guard_reader.serve(None, reader, writer)
+
+    async def monitor(_http, target):
+        assert target[0] in ("/console", "/list")
+        if target[0] == "/console":
+            return 200, {"state": "unlocked"}
+        return 200, {"monitors": [{"id": 2, "width": 1920, "height": 1080}]}
+
+    listener = await asyncio.start_unix_server(accept, path=address, limit=256)
+    with patch.object(windows_read, "ADDRESS", address), patch.object(guard_reader, "monitor_response", monitor), \
+            patch("pwd.getpwnam", return_value=SimpleNamespace(pw_uid=os.geteuid())):
+        async with listener:
+            assert (await asyncio.to_thread(windows_read.status))["verified"]
+            info, image = await asyncio.to_thread(windows_read.run, {"kind": "monitors"})
+            assert info["monitors"][0]["id"] == 2 and image is None
+            try:
+                await asyncio.to_thread(windows_read.fetch, {"kind":"input"})
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Reader must not forward input")
 
 
 async def check():
+    await check_reader()
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         store = AuthStore(root / "accounts.db")

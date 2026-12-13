@@ -38,3 +38,11 @@ jobs:
           persist-credentials: false
       - run: windows\Check.cmd --build-only
         shell: cmd
+      - name: Validate Windows agent and console status
+        shell: powershell
+        run: |
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path windows/windows-monitor-agent.ps1),[ref]$null,[ref]$errors)
+          if ($errors) { throw 'Failed parsing Windows agent' }
+          Add-Type -Path (Resolve-Path windows/build/TID-Projection.dll)
+          if ([TidConsole]::State() -notin 'unlocked','locked','inactive','unknown') { throw 'Unexpected console status' }

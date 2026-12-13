@@ -10,7 +10,9 @@ flowchart LR
     D <-->|HTTPS| E[Драйверы Sipeed]
     D --- F[Наблюдатель и файлы]
     D --- G[Модуль ATX]
+    D <-->|Unix socket| R[tid-web]
   end
+  R <-->|USB-сеть| W[Windows-агент]
   C <-->|Исходящее соединение| B
   E -->|USB HID| P[ПК]
   P -->|HDMI| E
@@ -34,10 +36,24 @@ flowchart LR
 | --files --usb-interface | Передача через HTTPS на выделенной USB-сети | `file_transfer_ticket` |
 | --hid | Низкоуровневый HID и восстановление USB | `hid_drag`, `hid_release`, `hid_status`, `hid_reset_status`, `reset_hid` |
 | --iso --media | Подключение и извлечение одобренного ISO | `iso_attach`, `iso_eject` |
-| Частная | Профили доступа ПК | `pc_status`, `pc_unlock`, `pc_unlock_result` |
-| Частная | Отдельная интеграция с Windows | `windows_job_prepare`, `windows_job_result`, `windows_job_screenshot`, `windows_open_run`, `windows_stage_command`, `windows_execute_command` |
+| desktop | Открыть «Выполнить» и вернуть кадр без ввода текста | `windows_open_run` |
+| --windows-read | Состояние физической консоли Windows | `pc_status` |
+| --windows-read | Отчёты и снимок выбранного монитора | `windows_job_prepare`, `windows_job_result`, `windows_job_screenshot` |
+| Частная | Разблокировка ПК | `pc_unlock`, `pc_unlock_result` |
+| Частная | Подготовка и исполнение произвольной команды | `windows_stage_command`, `windows_execute_command` |
 
-`view` включает `health`. Профиль `desktop` включает `view`. Для ATX, HID и подключения ISO нужны `desktop` и отдельный локальный процесс. [Параметры запуска](SETUP.md). В сумме доступны 36 имён. Девять команд с пометкой **Частная** отсутствуют в этой сборке.
+`view` включает `health`. Профиль `desktop` включает `view`. Для ATX, HID и подключения ISO нужны `desktop` и отдельный локальный процесс. [Параметры запуска](SETUP.md). В публичном каталоге 41 имя. Четыре команд с пометкой **Частная** отсутствуют в этой сборке.
+
+## Операции Windows в публичной версии
+
+`pc_status` без аргументов возвращает `agent_online`, `console_state`, `verified` и `unlock_available: false`. Отсутствие связи не означает блокировку. Профили входа недоступны.
+
+1. Вызовите `windows_job_prepare` с `{"kind":"monitors"}`. Сохраните `job_id`.
+2. Передайте этот идентификатор в `windows_job_result` в том же сеансе MCP. Состояние меняется с `pending` на `completed` или `failed`. При успехе прочитайте `report.monitors`.
+3. Для снимка вызовите `windows_job_prepare` с `{"kind":"monitor_capture","monitor":2}`, подставив реальный `id` дисплея из отчёта. Номер в меню может отличаться. Дождитесь `artifact_ready: true` в результате нового задания.
+4. Вызовите `windows_job_screenshot` с новым `job_id`. Повторное чтение возвращает тот же JPEG. Для нового кадра создайте задание заново.
+
+Третий допустимый отчёт `{"kind":"recovery_readiness"}` показывает связь с агентом и состояние консоли. Поле `exit_code` относится к сбору отчёта. Срок хранения задания в памяти составляет 90 секунд с момента создания. Без заголовка `Mcp-Session-Id` клиенты с одной авторизацией моста разделяют область видимости заданий. Запуск скриптов, архивация каталогов и ввод паролей в этот интерфейс не входят.
 
 ## Что важно при разработке
 
