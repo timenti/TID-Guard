@@ -1459,7 +1459,7 @@ async def static_file(request):
     else:
         root = Path(config.static_root).resolve()
         relative = path.lstrip("/") or "index.html"
-        allowed = relative in {"index.html", "sipeed.ico"} or (
+        allowed = relative in {"index.html", "sipeed.ico", "assets/tid-opening.mp4"} or (
             relative.startswith("assets/") and re.fullmatch(r"[A-Za-z0-9_./-]+", relative)
             and Path(relative).suffix.lower() in {".js", ".css", ".png", ".svg", ".ico", ".webp", ".woff", ".woff2", ".wasm"}
         )

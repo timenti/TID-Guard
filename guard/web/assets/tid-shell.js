@@ -509,10 +509,60 @@ function motion(canvas){
    paint(a,e);
    if(t>=6.14){az=0;tilt=.078;finish(true)}
  }
+ // A decoded frame replaces the vector intro only when both clocks agree.
+ // Keep the live canvas under it for immediate interaction and offline fallback.
+ let film=null,playing=false,progressAt=0,lastMediaTime=-1,aligned=false,priming=0;
+ function dropFilm(){
+   const v=film;film=null;playing=false;
+   if(!v)return;
+   v.pause();v.removeAttribute('src');v.load();v.remove()
+ }
+ function startFilm(){
+   const v=document.createElement('video');
+   if(!v.canPlayType('video/mp4; codecs="avc1.640020"')||navigator.connection?.saveData)return;
+   film=v;v.muted=true;v.defaultMuted=true;v.playsInline=true;v.preload='auto';
+   v.setAttribute('aria-hidden','true');v.disablePictureInPicture=true;
+   v.style.cssText='display:block;position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%);width:100%;height:auto;max-width:none;aspect-ratio:1;pointer-events:none;opacity:0;transition:none;object-fit:contain';
+   if(getComputedStyle(box).position==='static')box.style.position='relative';
+   box.append(v);
+   v.addEventListener('error',()=>{if(v===film)dropFilm()});
+   v.addEventListener('ended',()=>{if(v===film&&intro)opening(6.14)});
+   v.src=new URL('./tid-opening.mp4',import.meta.url).href;
+   // Let the first housing frame reach the compositor before starting playback.
+   priming=performance.now();
+   requestAnimationFrame(()=>requestAnimationFrame(()=>{
+     if(v===film&&show())v.play().catch(()=>{if(v===film)dropFilm()})
+   }))
+ }
+ function filmTick(ts,dt){
+   const v=film;
+   if(v&&!playing&&!filmTime&&v.currentTime===0&&ts-priming<135)return;
+   if(v&&!playing&&!v.seeking&&v.readyState>=2&&v.currentTime>0){
+     if(!aligned&&filmTime-v.currentTime>.045){
+       aligned=true;v.currentTime=Math.min(6.12,filmTime+.035)
+     }else if(v.currentTime>=filmTime-.04){
+       playing=true;progressAt=ts;v.className='front';v.style.opacity='1';
+       releaseIntro()
+     }
+   }
+   if(v&&playing){
+     if(v.currentTime!==lastMediaTime){lastMediaTime=v.currentTime;progressAt=ts}
+     if(v.ended||v.currentTime>=6.14){opening(6.14);return}
+     if(ts-progressAt<400){
+       elapsed=filmTime=v.currentTime;
+       const shot=filmTime<filmHold?'cables':'turn';
+       if(box.dataset.shot!==shot)box.dataset.shot=shot;
+       return
+     }
+     dropFilm()
+   }
+   opening(Math.min(6.14,filmTime+dt))
+ }
+
  function start(){
    started=true;
    if(reduce.matches){finish();return}
-   opening(0);wake()
+   opening(0);startFilm();wake()
  }
 
  const light='#f2f6ff';
@@ -520,7 +570,7 @@ function motion(canvas){
  function home(t){
      for(let i=-8;i<=8;i++){
        d.beginPath();
-       for(let x=0;x<=720;x+=4){
+       for(let x=0;x<=720;x+=8){
          const y=180+8*i+25*Math.sin(x/86+t*1.6+i*.16)+13*Math.cos(x/49-t*.95-i*.08);
          d.lineTo(x,y)
        }
@@ -630,11 +680,14 @@ function motion(canvas){
    steps.push({sign,direct:held?.kind==='wheel'&&held.moved});
    wake()
  }
+ let paintDue=0;
  function tick(ts){
    raf=0;if(!show())return;
-   if(!intro&&!reduce.matches&&stamp&&ts-stamp<((held||elapsed-anim<1.6)?14:30)){raf=requestAnimationFrame(tick);return}
+   // Independent 60 Hz canvas clock, including on 120/144/180 Hz displays.
+   if(!reduce.matches&&stamp&&ts+.65<paintDue){wake();return}
+   paintDue=(!stamp||ts>paintDue+17?ts:paintDue)+1000/60;
    const dt=stamp?Math.min(.075,(ts-stamp)/1000):0;stamp=ts;
-   if(intro){opening(filmTime+Math.min(dt,.0334));wake();return}
+   if(intro){filmTick(ts,dt);wake();return}
    if(!reduce.matches)elapsed+=dt;
    if(phase===1&&steps.length){
      const step=steps.shift();
@@ -673,7 +726,7 @@ function motion(canvas){
  function wake(){if(show()&&!raf)raf=requestAnimationFrame(tick)}
  function finish(natural=false){
    if(done||!intro)return;
-   intro=false;releaseIntro();stamp=0;boot=natural?filmLight:elapsed-.6;
+   intro=false;dropFilm();releaseIntro();stamp=natural?stamp:0;boot=natural?filmLight:elapsed-.6;
    box.dataset.shot=fields[stage];wake()
  }
  function point(e){
@@ -910,7 +963,8 @@ function motion(canvas){
  function submit(e){pending(e.target.closest?.('.nk-entry .nk-inner'))}
  function reset(){tracked=null;if(!intro)center();queueMicrotask(syncStatus)}
  function resize(){
-   if(!show()){tracked=null;syncStatus();cancelAnimationFrame(raf);raf=stamp=0;return}
+   if(!show()){if(film)film.pause();tracked=null;syncStatus();cancelAnimationFrame(raf);raf=stamp=0;return}
+   if(film&&film.paused&&!film.ended)film.play().catch(dropFilm);
    if(!started){if(stage||notice){started=true;finish();wake()}else start()}
    else if(reduce.matches){finish();wake()}
    else wake();
@@ -926,7 +980,7 @@ function motion(canvas){
  for(const [target,event,fn] of listeners)target.addEventListener(event,fn,true);
  resize();
  return ()=>{
-   done=true;ro.disconnect();watch.disconnect();clearStatus();cancelAnimationFrame(raf);
+   done=true;dropFilm();ro.disconnect();watch.disconnect();clearStatus();cancelAnimationFrame(raf);
    for(const [target,event,fn] of listeners)target.removeEventListener(event,fn,true);
    liveNote()?.classList.remove('tid-lcd-only');box.remove()
  }

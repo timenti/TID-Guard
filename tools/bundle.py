@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "release-files.sha256"
 PATH = re.compile(r"(?:tid|install\.sh|(?:server|guard|storage|windows|firmware|demo)/"
                   r"(?:[a-zA-Z0-9_-]+/)*(?:UPSTREAM_LICENSE|[a-zA-Z0-9_.-]+\."
-                  r"(?:py|js|css|html|ico|cs|ps1|cmd|txt)))")
+                  r"(?:py|js|css|html|ico|cs|ps1|cmd|txt|mp4)))")
 NETWORKS = [IPv4Network(c) for c in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
 
 

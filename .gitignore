@@ -51,6 +51,7 @@
 !/guard/web/assets/
 !/guard/web/assets/*.css
 !/guard/web/assets/*.js
+!/guard/web/assets/tid-opening.mp4
 !/guard/exchange/
 !/guard/exchange/*.js
 !/guard/exchange/*.css
