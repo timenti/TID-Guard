@@ -332,7 +332,10 @@ try {
                 continue
             }
             $screens = @([Windows.Forms.Screen]::AllScreens | Sort-Object DeviceName)
-            if ($request.Url.AbsolutePath -eq '/list') {
+            if ($request.Url.AbsolutePath -eq '/console' -and !$request.Url.Query) {
+                $response.ContentType = 'application/json'
+                $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -Compress -InputObject @{state=[TidConsole]::State()}))
+            } elseif ($request.Url.AbsolutePath -eq '/list') {
                 $monitors = @(
                     foreach ($screen in $screens) {
                         $number = [regex]::Match($screen.DeviceName, '\d+$').Value
@@ -343,6 +346,7 @@ try {
                 $response.ContentType = 'application/json'
                 $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -Compress -InputObject $monitors))
             } elseif ($request.Url.AbsolutePath -eq '/frame') {
+                if ([TidConsole]::State() -ne 'unlocked') { $response.StatusCode = 409; continue }
                 $index = 0
                 $screen = $null
                 if ([int]::TryParse($request.QueryString['monitor'], [ref]$index) -and $index -gt 0) {
@@ -350,6 +354,7 @@ try {
                 }
                 if (!$screen) { $response.StatusCode = 404; continue }
                 $bytes = Get-ScreenJpeg $screen
+                if ([TidConsole]::State() -ne 'unlocked') { $response.StatusCode = 409; continue }
                 $response.ContentType = 'image/jpeg'
             } else {
                 $response.StatusCode = 404

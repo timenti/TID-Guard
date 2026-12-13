@@ -28,7 +28,8 @@ SHA256 = {
 HEALTH = {"device_health", "observe_status"}
 VIEW = HEALTH | {"screenshot", "observe", "observe_start", "observe_stop"}
 DESKTOP = VIEW | {"click_mouse", "move_mouse", "press_keys", "type_text", "scroll_mouse",
-                  "hid_key_sequence", "windows_show_windows"}
+                  "hid_key_sequence", "windows_show_windows", "windows_open_run"}
+WINDOWS_READ = {"pc_status", "windows_job_prepare", "windows_job_result", "windows_job_screenshot"}
 PROFILES = {"health": HEALTH, "view": VIEW, "desktop": DESKTOP}
 FILES = {"file_list", "file_read", "file_read_chunk", "file_write", "file_assemble",
          "file_archive", "file_restore"}
@@ -193,6 +194,7 @@ def command(executable, tunnel, address):
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=PROFILES, default="health")
+    parser.add_argument("--windows-read", action="store_true", help="Read paired Windows console and display reports")
     parser.add_argument("--files", action="store_true", help="Enable private transfer directory")
     parser.add_argument("--usb-interface", metavar="usb0", help="Enable USB transfer tickets with --files")
     parser.add_argument("--hid", action="store_true", help="Enable the local HID module with desktop")
@@ -216,6 +218,12 @@ def run():
     prepare(core, root)
     core.UnixHTTPConnection = local_connection(args.cert)
     allowed = PROFILES[args.profile] | (FILES if args.files else set()) | (ISO if args.iso else set())
+    if args.windows_read:
+        if args.profile not in ("view", "desktop"):
+            parser.error("--windows-read requires --profile view or desktop")
+        if core.windows_read.fetch({"kind": "ping"}) != {"ready": True}:
+            parser.error("Start the matching TID Guard Windows reader first")
+        allowed = allowed | WINDOWS_READ
     if args.usb_interface and not args.files:
         parser.error("--usb-interface requires --files")
     if args.usb_interface:
@@ -252,6 +260,7 @@ def run():
                 start_usb(stack, core.nanokvm_transfer, args.usb_interface)
             Path(address).chmod(0o600)
             server.authorization, server.allowed = auth, allowed
+            server.windows_jobs = core.windows_read.Jobs()
             threading.Thread(target=server.serve_forever, daemon=True).start()
             print("Запускаю туннель. Проверьте статус в OpenAI. Для остановки нажмите Ctrl+C.")
             try:

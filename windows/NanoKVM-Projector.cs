@@ -3,6 +3,52 @@ using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
+// Query only the active physical console. Return no user or station identifiers.
+public static class TidConsole
+{
+    [DllImport("kernel32.dll")]
+    private static extern uint WTSGetActiveConsoleSessionId();
+    [DllImport("wtsapi32.dll", ExactSpelling = true)]
+    private static extern bool WTSQuerySessionInformationW(IntPtr server, uint session, int info,
+        out IntPtr buffer, out uint size);
+    [DllImport("wtsapi32.dll")]
+    private static extern void WTSFreeMemory(IntPtr buffer);
+
+    // Prefix of WTSINFOEXW. The level-1 union is aligned to eight bytes on x64.
+    [StructLayout(LayoutKind.Explicit, Size = 24)]
+    private struct Prefix
+    {
+        [FieldOffset(0)] public uint Level;
+        [FieldOffset(8)] public uint Session;
+        [FieldOffset(12)] public int Connection;
+        [FieldOffset(16)] public int Flags;
+    }
+
+    public static string State()
+    {
+        if (IntPtr.Size != 8 || Environment.OSVersion.Version < new Version(6, 2)) return "unknown";
+        uint session = WTSGetActiveConsoleSessionId();
+        using (var process = System.Diagnostics.Process.GetCurrentProcess()) {
+            if (session == UInt32.MaxValue || session != (uint)process.SessionId) return "inactive";
+        }
+        IntPtr data;
+        uint size;
+        const int SessionInfoEx = 25;
+        if (!WTSQuerySessionInformationW(IntPtr.Zero, session, SessionInfoEx, out data, out size))
+            return "unknown";
+        try {
+            if (data == IntPtr.Zero || size < 24) return "unknown";
+            Prefix info = (Prefix)Marshal.PtrToStructure(data, typeof(Prefix));
+            if (info.Level != 1 || info.Session != session || WTSGetActiveConsoleSessionId() != session)
+                return "unknown";
+            if (info.Connection != 0) return "inactive";
+            return info.Flags == 0 ? "locked" : info.Flags == 1 ? "unlocked" : "unknown";
+        } finally {
+            if (data != IntPtr.Zero) WTSFreeMemory(data);
+        }
+    }
+}
+
 public sealed class NanoKvmProjector : IDisposable
 {
     [StructLayout(LayoutKind.Sequential)]

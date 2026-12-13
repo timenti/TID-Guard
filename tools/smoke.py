@@ -62,7 +62,7 @@ async def run(root):
     else:
         raise AssertionError("Re-exported existing installation")
     suite.write(first / "smtp-password", secrets.token_hex(18), 0o600)
-    env = dict(os.environ, CREDENTIALS_DIRECTORY=str(first), TID_SUITE_STORAGE="1")
+    env = dict(os.environ, CREDENTIALS_DIRECTORY=str(first), TID_SUITE_STORAGE="1", TID_WINDOWS_READER="1")
     procs = []
     try:
         for cmd in ([*py, storage / "exchange_server.py", "--root", files, "serve", "--config", cfg / "storage.json"],

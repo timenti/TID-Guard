@@ -27,7 +27,7 @@ test "$answer" = TID || exit 1
 umask 022
 mkdir "$app"
 trap 'echo "Installation interrupted. See docs/SETUP.md."' EXIT
-for module in start atx approve_iso mcp_extra nanokvm_control nanokvm_hid nanokvm_hid_reset nanokvm_media nanokvm_observer nanokvm_observer_capture nanokvm_transfer; do
+for module in start atx approve_iso mcp_extra windows_read nanokvm_control nanokvm_hid nanokvm_hid_reset nanokvm_media nanokvm_observer nanokvm_observer_capture nanokvm_transfer; do
     install -m 0644 "server/$module.py" "$app/$module.py"
 done
 install -m 0755 tid "$app/tid"

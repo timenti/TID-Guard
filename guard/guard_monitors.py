@@ -86,6 +86,15 @@ async def monitor_response(http, target, event=None):
         except (aiohttp.ClientError, TimeoutError):
             return 503, None
 
+    if path == "/console":
+        try:
+            info = json.loads(data)
+            if (isinstance(info, dict) and set(info) == {"state"} and
+                    info["state"] in ("inactive", "unknown", "locked", "unlocked")):
+                return 200, info
+        except (ValueError, TypeError):
+            pass
+        return 502, None
     if path == "/topology":
         try:
             state = json.loads(data)

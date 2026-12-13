@@ -101,7 +101,8 @@ def stage(base, args, fingerprint):
                      "        header_up X-TID-Client {remote_host}\n    }\n}\n")
     write(at(CONF) / "Caddyfile", "\n".join(proxy))
     store_config = f"ReadWritePaths={FILES}\nEnvironment=TID_SUITE_STORAGE=1"
-    auth_config = (f"RuntimeDirectory={RUNTIME.name}\nRuntimeDirectoryMode=0700\n"
+    auth_config = ("Environment=TID_WINDOWS_READER=1\n"
+                   f"RuntimeDirectory={RUNTIME.name}\nRuntimeDirectoryMode=0700\n"
                    f"ReadWritePaths={STATE}\nEnvironmentFile={APP}/guard/monitor-network.conf\n"
                    + "\n".join(f"LoadCredential={n}:{CONF}/private/{n}"
                                for n in ("monitor-token", "exchange-owner", "smtp-password")))

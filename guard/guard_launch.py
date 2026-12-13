@@ -68,6 +68,9 @@ def main():
     args = parser.parse_args()
     host, port, auth, config, mail = load_config(args.config)
     application = create_app(config, auth, mail)
+    if os.environ.get("TID_WINDOWS_READER") == "1":
+        from guard_reader import service
+        application.cleanup_ctx.append(service)
     application[GATEWAY].history = guard_history.History(auth.path.parent / "tid-events.sqlite")
     web.run_app(application, host=host, port=port,
                 access_log=None, print=lambda _: None, shutdown_timeout=10)

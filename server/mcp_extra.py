@@ -24,6 +24,7 @@ import nanokvm_hid
 import nanokvm_media
 import nanokvm_transfer
 import nanokvm_control
+import windows_read
 import nanokvm_hid_reset
 import nanokvm_observer
 import nanokvm_observer_capture
@@ -125,6 +126,17 @@ TOOLS = [
     tool("windows_show_windows", "Open Windows Task View through USB keyboard and return a fresh screenshot. "
          "Select the desired window only after identifying its thumbnail in the screenshot.",
          schema()),
+    tool("windows_open_run", "Open Windows Run and return a fresh frame. Does not type or submit anything.", schema()),
+    tool("pc_status", "Read the paired physical Windows console state. No profiles or unlock capability.",
+         schema(), read_only=True),
+    tool("windows_job_prepare", "Start one read-only Windows report. Capture needs an id from monitors. "
+         "No command is returned or required. Poll windows_job_result.",
+         schema({"kind": {"type": "string", "enum": list(windows_read.KINDS)},
+                 "monitor": {"type": "integer", "minimum": 1, "maximum": 999}}, ["kind"])),
+    tool("windows_job_result", "Read a report without starting it again. Exit code refers to the report adapter.",
+         schema({"job_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}}, ["job_id"]), read_only=True),
+    tool("windows_job_screenshot", "Return the JPEG of an already completed monitor_capture job.",
+         schema({"job_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}}, ["job_id"]), read_only=True),
     tool("iso_status", "Check the virtual drive and the ISO download or verification on NanoKVM.",
          schema(), read_only=True),
     tool("iso_download", "Download an ISO from an official supported HTTPS publisher directly onto NanoKVM. "
@@ -143,7 +155,7 @@ TOOLS.extend(nanokvm_hid_reset.TOOLS)
 TOOLS.extend(nanokvm_observer.TOOLS)
 EXTRA = {item["name"] for item in TOOLS}
 POWER = {name for name in EXTRA if name.startswith("host_")}
-DESKTOP = {"windows_show_windows"}
+DESKTOP = {"windows_show_windows", "windows_open_run"}
 MEDIA_ROOT = {"iso_attach", "iso_eject"}
 MEDIA_JOBS = {"iso_status", "iso_download", "iso_verify"}
 HID_ROOT = {"hid_drag", "hid_release"}
@@ -457,6 +469,12 @@ class MCPHandler(BaseHTTPRequestHandler):
         try:
             if not isinstance(params, dict):
                 raise ValueError("Tool arguments must be an object")
+            if name in windows_read.NAMES:
+                scope = hashlib.sha256(self.server.authorization.encode() + b"\x00" +
+                                       self.headers.get("Mcp-Session-Id", "").encode()).digest()
+                result = self.server.windows_jobs.handle(name, params, scope)
+                self.reply(200, {"jsonrpc": "2.0", "id": message["id"], "result": result})
+                return
             if name in {item['name'] for item in nanokvm_observer.TOOLS}:
                 owner = hashlib.sha256(self.server.authorization.encode()).hexdigest()
                 result = nanokvm_observer.handle(
@@ -567,8 +585,10 @@ class MCPHandler(BaseHTTPRequestHandler):
         return {"shortcuts_completed": len(sequence), "all_completed": True}
 
     def desktop_action(self, name, params):
+        if params:
+            raise ValueError("No arguments expected")
         with DESKTOP_LOCK, nanokvm_control.desktop_activity():
-            key = "Tab"
+            key = {"windows_show_windows": "Tab", "windows_open_run": "KeyR"}[name]
             self.native_action("press_keys", {"keys": ["MetaLeft", key], "holdMs": 60})
             info = {"keys_sent": True}
             time.sleep(0.6)

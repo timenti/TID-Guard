@@ -10,9 +10,9 @@ import start
 
 class Capabilities(unittest.TestCase):
     def test_feature_groups(self):
-        groups = [start.DESKTOP, start.FILES, start.ISO, start.ATX, start.HID, start.MEDIA, start.USB]
-        self.assertEqual(len(set().union(*groups)), 36)
-        self.assertEqual(sum(map(len, groups)), 36)
+        groups = [start.DESKTOP, start.FILES, start.ISO, start.ATX, start.HID, start.MEDIA, start.USB, start.WINDOWS_READ]
+        self.assertEqual(len(set().union(*groups)), 41)
+        self.assertEqual(sum(map(len, groups)), 41)
 
     def test_verified_image(self):
         import approve_iso
@@ -32,7 +32,7 @@ class Capabilities(unittest.TestCase):
     def test_dispatch(self):
         import mcp_extra as core
         import atx
-        combined = start.DESKTOP | start.FILES | start.ISO | start.ATX | start.HID | start.MEDIA | start.USB
+        combined = start.DESKTOP | start.FILES | start.ISO | start.ATX | start.HID | start.MEDIA | start.USB | start.WINDOWS_READ
         self.assertEqual(combined - core.EXTRA,
                          {"screenshot", "press_keys", "type_text", "click_mouse", "move_mouse", "scroll_mouse"})
         with patch.object(core.nanokvm_hid_reset, "action", return_value={"ready": True}):
