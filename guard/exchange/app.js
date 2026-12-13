@@ -38,7 +38,7 @@ function volumeName(id=state.volume) {return volumeInfo(id)?.name||(id==='sd'?'S
 function volumeContext(entry) {return {volume:entry?.volume||state.volume,generation:entry?.volume?entry.generation||null:state.generation};}
 function sameVolume(a,b=volumeContext()) {return a.volume===b.volume&&(a.volume==='builtin'||(a.generation||null)===(b.generation||null));}
 function validVolumeId(id) {return typeof id==='string'&&/^(?:builtin|sd|host_[a-f0-9]{32}_[A-Za-z0-9_-]+)$/.test(id);}
-function can(action,id=state.volume) {if(!state.owner&&!['read','list','browse','download','preview'].includes(action))return false;const volume=volumeInfo(id);return !!volume?.available&&volume.capabilities?.[action]===true;}
+function can(action,id=state.volume) {if(!state.owner&&!['read','list','browse','download','preview','upload','mkdir','rename','copy','move','trash','restore','purge'].includes(action))return false;const volume=volumeInfo(id);return !!volume?.available&&volume.capabilities?.[action]===true;}
 function requireVolume(context,action) {
   const volume=volumeInfo(context.volume);
   if(!volume?.available){const e=Error(volume?.reason||'Накопитель недоступен. Откройте раздел «Portable KVM» и проверьте подключение.');e.code='volume_unavailable';throw e;}
@@ -263,7 +263,7 @@ async function api(path,{method='GET',body,signal,volume=state.volume,generation
   if(scoped){requireVolume(context);path=storagePath(path,volume);}
   const headers=scoped?volumeHeaders(context):{};if(method!=='GET'&&method!=='HEAD'&&state.csrf)headers['X-CSRF-Token']=state.csrf;
   let raw=body;if(body!==undefined&&!(body instanceof Blob)){headers['Content-Type']='application/json';raw=JSON.stringify(body);}else if(body instanceof Blob)headers['Content-Type']='application/octet-stream';
-  let response;try{response=await window.guardStorageFetch(new URL(path.replace(/^\//,''),BASE),{method,headers,body:raw,signal,credentials:'same-origin',cache:'no-store'});}catch(e){if(e.name==='AbortError')throw e;connection(false);const error=Error('Соединение с NanoKVM прервалось. Обновите список, чтобы проверить результат операции.');error.code='connection_lost';throw error;}
+  let response;try{response=await window.guardStorageFetch(new URL(path.replace(/^\//,''),BASE),{method,headers,body:raw,signal,credentials:'same-origin',cache:'no-store'});}catch(e){if(e.name==='AbortError')throw e;if(e.status===403||e.code==='forbidden'||/нет доступа|доступ запрещён/i.test(e.message))throw Error('Для этого действия нет доступа.');connection(false);const error=Error('Соединение с NanoKVM прервалось. Обновите список, чтобы проверить результат операции.');error.code='connection_lost';throw error;}
   let data;try{data=await response.json();}catch{connection(false);throw Error('Сервер не ответил в ожидаемом формате. Обновите страницу и проверьте состояние файлов.');}
   if(!response.ok||!data.ok){const e=Error(data.error?.message||'Операция не выполнена');e.code=data.error?.code;e.status=response.status;e.result=data.result;if(scoped&&volume!=='builtin'&&['volume_changed','volume_unavailable'].includes(e.code)){invalidateVolume(volume,e.message);refreshVolumes().catch(()=>{});}if(response.status===401&&state.active){state.active=false;hideSecret();clearPreviews();closeMenu();$('workspace').hidden=true;$('login').hidden=false;}throw e;}
   connection(true);return data;
@@ -408,7 +408,7 @@ async function refresh({quiet=false,volumes=true}={}) {
   const context=volumeContext(),tasks=[];
   if(state.view==='drives'){
     for(const volume of state.volumes)if(volume.available)tasks.push(refreshCapacity({volume:volume.id,generation:volume.generation||null}));
-  }else if(volumeInfo()?.available){tasks.push(refreshCapacity(context));if(volumeInfo()?.kind!=='host'||can('upload'))tasks.push(refreshTransfers());}
+  }else if(volumeInfo()?.available){tasks.push(refreshCapacity(context));if(state.owner ? volumeInfo()?.kind!=='host'||can('upload') : state.view==='transfers'&&can('upload'))tasks.push(refreshTransfers());}
   if(state.view==='files'||state.view==='trash')tasks.push(loadEntries(false,quiet));
   if(state.view==='links')tasks.push(loadLinks());
   if(state.view==='settings')tasks.push(loadTokens());
@@ -449,7 +449,7 @@ async function navigate(view,path='',{history=true,volume=state.volume,generatio
 function renderNavigation() {
   $('workspace').dataset.view=state.view;$('workspace').dataset.volume=state.volume;
   renderTabs();document.title=state.view==='drives'?'Portable KVM':tabLabel(state)+' — Portable KVM';
-  document.querySelectorAll('.nav-item[data-view]').forEach(b=>{b.classList.toggle('active',b.dataset.view===state.view||(b.dataset.view==='connections'&&['phone','windows'].includes(state.view)));if(b.dataset.view==='trash')b.disabled=!can('trash');if(b.dataset.view==='transfers')b.disabled=!volumeInfo()?.available||(volumeInfo()?.kind==='host'&&!can('upload'));});renderVolumeNavigation();
+  document.querySelectorAll('.nav-item[data-view]').forEach(b=>{b.classList.toggle('active',b.dataset.view===state.view||(b.dataset.view==='connections'&&['phone','windows'].includes(state.view)));if(b.dataset.view==='trash')b.disabled=!(can('trash')||can('restore'));if(b.dataset.view==='transfers')b.disabled=!volumeInfo()?.available||(volumeInfo()?.kind==='host'&&!can('upload'));});renderVolumeNavigation();
   $('files-pane').hidden=!['files','trash'].includes(state.view);
   for(const name of ['drives','transfers','links','connections','phone','windows','settings'])$(name+'-pane').hidden=state.view!==name;
   const crumbs=[{label:'Portable KVM',view:'drives',path:''}];
@@ -526,7 +526,7 @@ function updateCommands() {
   }
   $('new-button').disabled=disabled||!files||!(can('mkdir')||can('upload'));$('upload-button').disabled=disabled||!files||!can('upload');$('transfers-upload').disabled=disabled||!can('upload');
   $('delete-button').title=trash?'Удалить навсегда':'В корзину (Delete)';$('share-button').hidden=!state.owner||!can('share');
-  document.querySelectorAll('.nav-item[data-view]').forEach(b=>{if(b.dataset.view==='trash')b.disabled=!can('trash');if(b.dataset.view==='transfers')b.disabled=!volumeInfo()?.available||(volumeInfo()?.kind==='host'&&!can('upload'));});
+  document.querySelectorAll('.nav-item[data-view]').forEach(b=>{if(b.dataset.view==='trash')b.disabled=!(can('trash')||can('restore'));if(b.dataset.view==='transfers')b.disabled=!volumeInfo()?.available||(volumeInfo()?.kind==='host'&&!can('upload'));});
   $('clipboard-banner').hidden=!state.clipboard||!files;
   if(state.clipboard)$('clipboard-label').textContent=!sameVolume(state.clipboard)?'Выбрано в «'+volumeName(state.clipboard.volume)+'». Перенос между накопителями недоступен.':(state.clipboard.action==='move'?'Перемещение':'Копирование')+': '+countLabel(state.clipboard.entries.length)+'. Откройте нужную папку и нажмите «Вставить».';
 }

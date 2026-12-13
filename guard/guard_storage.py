@@ -1,4 +1,4 @@
-"""Owner routes and an opt-in, read-only guest subset of Storage r8.
+"""Guard routes for owner and permission-scoped guest Storage.
 
 No login, logout, credential reveal, or Windows pairing-package export is proxied.
 Public single-file grants keep their existing separate /s/<capability> origin.
@@ -33,9 +33,10 @@ def _route(method: str, suffix: str) -> bool:
     return False
 
 
-def map_request(method: str, target: str, role: str, *, guest_read=False) -> str | None:
+def map_request(method: str, target: str, role: str, *, guest_read=False, guest_files=False) -> str | None:
     """Return upstream /api/... including validated query, or None on denial."""
-    visitor = role == "guest" and guest_read is True and method in {"GET", "HEAD"}
+    files = role == "guest" and guest_files is True
+    visitor = role == "guest" and (files or (guest_read is True and method in {"GET", "HEAD"}))
     if (role != "owner" and not visitor) or method not in {"GET", "HEAD", "POST", "PUT"}:
         return None
     if not isinstance(target, str) or not target.startswith("/exchange/") or len(target) > 2048 or any(ord(c) < 32 for c in target):
@@ -53,10 +54,19 @@ def map_request(method: str, target: str, role: str, *, guest_read=False) -> str
             if not match or not _VOLUME_SUFFIX.fullmatch(match[2]):
                 return None
             logical, scoped = "/api" + match[2], True
-        if visitor and logical not in {"/api/volumes", "/api/preview-capabilities", "/api/preview/capabilities",
-                                       "/api/explorer", "/api/capacity", "/api/files"} and not re.fullmatch(
-                    rf"/api/files/{_ID}/(?:download|preview)", logical):
-            return None
+        if visitor:
+            read = method in {"GET", "HEAD"} and (
+                logical in {"/api/volumes", "/api/preview-capabilities", "/api/preview/capabilities",
+                            "/api/explorer", "/api/capacity", "/api/files"} or
+                re.fullmatch(rf"/api/files/{_ID}/(?:download|preview)", logical))
+            # Only volume-scoped file operations. Action and transfer ownership are
+            # checked by GuestTransfers before a request can reach the file service.
+            file_op = files and scoped and (
+                (method == "POST" and logical in {"/api/folders", "/api/entries/action"}) or
+                (method in {"POST", "GET", "PUT"} and
+                 re.fullmatch(rf"/api/uploads(?:/{_ID}(?:/(?:commit|abort))?)?", logical)))
+            if not (read or file_op):
+                return None
         if not _route(method, logical):
             return None
         if re.search(r"%(?![0-9a-fA-F]{2})", parsed.query):
@@ -64,7 +74,7 @@ def map_request(method: str, target: str, role: str, *, guest_read=False) -> str
         pairs = parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True,
                           errors="strict", max_num_fields=16)
         query = dict(pairs)
-        if visitor and query.get("trash", "0") != "0":
+        if visitor and not (files and scoped) and query.get("trash", "0") != "0":
             return None
         if len(query) != len(pairs):
             return None
@@ -120,3 +130,78 @@ def validate_body(method: str, suffix: str, body: bytes) -> bool:
 class GuardStorage:
     map_request = staticmethod(map_request)
     validate_body = staticmethod(validate_body)
+
+
+
+# Storage uses one service account upstream. Never return its global queue to a guest.
+class GuestTransfers:
+    def __init__(self):
+        import uuid
+        self.namespace = uuid.uuid4()
+        self.pending = {}
+
+    def prepare(self, method, suffix, headers, body, delete):
+        import uuid
+        path = urlsplit(suffix).path
+        if path == '/api/volumes' and method == 'GET':
+            return ('volumes', delete, None), body
+        if path.endswith('/entries/action'):
+            data = json.loads(body)
+            allowed = {'move', 'copy', 'rename', 'restore'}
+            if delete:
+                allowed.update({'delete', 'purge'})
+            if data.get('action') not in allowed:
+                raise ValueError('action not granted')
+            rid = data.get('request_id')
+            if not isinstance(rid, str) or not 1 <= len(rid) <= 100:
+                raise ValueError('invalid request id')
+            data['request_id'] = str(uuid.uuid5(self.namespace, path + ':' + rid))
+            return None, json.dumps(data).encode()
+        match = re.fullmatch(rf'/api/volumes/({_VOLUME})/uploads(?:/({_ID})(?:/(commit|abort))?)?', path)
+        if not match:
+            return None, body
+        volume, uid, action = match.groups()
+        scope = (volume, headers.get('x-volume-generation', ''))
+        if volume != 'builtin' and not scope[1]:
+            raise ValueError('volume generation required')
+        if not uid and method == 'GET':
+            return ('list', scope, None), body
+        if not uid:
+            if len(self.pending) >= 128:
+                raise ValueError('too many unfinished uploads')
+            data = json.loads(body)
+            rid = data.get('request_id')
+            if not isinstance(rid, str) or len(rid) > 64:
+                raise ValueError('request id required')
+            data['request_id'] = str(uuid.uuid5(self.namespace, repr((scope, rid))))
+            return ('begin', scope, None), json.dumps(data).encode()
+        if (scope, uid) not in self.pending:
+            raise ValueError('unknown transfer')
+        return (action or method, scope, uid), body
+
+    def listing(self, ticket):
+        return {'ok': True, 'uploads': [row for (scope, _), row in self.pending.items()
+                                        if scope == ticket[1]]}
+
+    def observe(self, ticket, payload):
+        action, scope, uid = ticket
+        if not isinstance(payload, dict) or payload.get('ok') is not True:
+            raise ValueError('invalid storage reply')
+        if action == 'volumes':
+            for volume in payload['volumes']:
+                caps = volume.get('capabilities') or {}
+                volume['capabilities'] = {key: value is True and
+                    (key in {'preview','download','read','browse','list','upload','mkdir',
+                             'rename','copy','move','restore'} or
+                     (scope and key in {'trash','purge'})) for key,value in caps.items()}
+            return
+        row = payload['upload']
+        actual = row['id']
+        if not re.fullmatch(_ID, actual) or (uid is not None and actual != uid):
+            raise ValueError('invalid transfer')
+        key = (scope, actual)
+        if action == 'abort' or (action == 'GET' and row['state'] in {'committed', 'aborted'}):
+            self.pending.pop(key, None)
+        elif action == 'begin' or key in self.pending:
+            self.pending[key] = {k: row[k] for k in ('id', 'state', 'size', 'name', 'path', 'sha',
+                'offset', 'error_code', 'error_message') if k in row}

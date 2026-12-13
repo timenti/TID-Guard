@@ -1,7 +1,7 @@
 """Local Guest controls. Persistent permissions attach only to a guest and one revision."""
 import json,asyncio,time
 STANDARD=('monitors','video','volume','keyboard','mouse','fullscreen','collapse')
-OPTIONAL=('microphone','power','wol','image','storage')
+OPTIONAL=('microphone','power','wol','image','storage','storage_delete')
 TOOLS=STANDARD+OPTIONAL
 
 def selected(values):
@@ -10,6 +10,8 @@ def selected(values):
             or any(type(t)!=str or t not in TOOLS for t in values)
             or len(set(values))!=len(values)):
         raise ValueError('Invalid guest permissions')
+    if 'storage_delete' in values and 'storage' not in values:
+        raise ValueError('Storage required')
     return tuple(t for t in TOOLS if t in values)
 
 def listed(db,name):
@@ -43,7 +45,13 @@ def accounts(store):
 def change(store,p,previous):
     op=p.get('op')
     if op not in ('block','restore','erase','tools') or type(p.get('id'))!=int or type(p.get('version'))!=int:return False
-    if set(p)!=({'op','id','version','tools'} if op=='tools' else {'op','id','version'}):return False
+    expected={'op','id','version'}
+    if op=='tools':
+        expected.add('tools')
+        if 'auto' in p:
+            if type(p['auto'])!=bool:return False
+            expected.add('auto')
+    if set(p)!=expected:return False
     k,v=p['id'],p['version']
     if not previous or previous['id']!=k or previous['version']!=v or k<1:return False
     if op=='tools':
@@ -59,7 +67,7 @@ def change(store,p,previous):
         current=tools_for(db,k,v)
         if tuple(previous['tools'])!=current:return False
         if op=='tools':
-            if values==current:return False
+            if values==current and p.get('auto',previous['auto'])==previous['auto']:return False
         else:values=current
         auto=False
         if listed(db,'lcd_guest_auto'):
@@ -75,7 +83,9 @@ def change(store,p,previous):
         else:
             db.execute("UPDATE users SET enabled=?,revision=revision+1 WHERE id=? AND role='guest'",(int(op!='block'),k))
             db.execute('INSERT INTO tid_guest_tools VALUES(?,?,?)',(k,v+1,json.dumps(values)))
-            if op=='tools' and auto:db.execute('INSERT INTO lcd_guest_auto VALUES(?,?)',(k,v+1))
+            if op=='tools' and p.get('auto',auto):
+                db.execute('CREATE TABLE IF NOT EXISTS lcd_guest_auto(user_id INTEGER PRIMARY KEY,revision INTEGER NOT NULL)')
+                db.execute('INSERT INTO lcd_guest_auto VALUES(?,?)',(k,v+1))
             if op=='block':
                 db.execute('UPDATE invitations SET revoked=? WHERE subject=? OR email=?',(int(time.time()),subject,email))
                 db.execute('UPDATE mail_challenges SET cancelled=? WHERE email=?',(int(time.time()),email))

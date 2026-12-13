@@ -4,7 +4,7 @@ from functools import lru_cache
 from PIL import Image,ImageDraw
 LABELS={'monitors':'Мониторы','video':'Видео','volume':'Громкость','keyboard':'Клавиатура','mouse':'Мышь',
         'fullscreen':'Весь экран','collapse':'Свернуть','microphone':'Микрофон','power':'Питание',
-        'wol':'Wake-on-LAN','image':'Образы','storage':'Хранилище'}
+        'wol':'Wake-on-LAN','image':'Образы','storage':'Хранилище','storage_delete':'Удаление файлов'}
 STANDARD=tuple(LABELS)[:7]
 @lru_cache(maxsize=2)
 def switch(on):
@@ -41,8 +41,8 @@ class Editor:
             ordered=list(LABELS.items())
             for i in range(0,len(ordered),2):line(first+1+i//2,*ordered[i:i+2])
             if not temporary:
-                line(8,('block','Заблокировать вход'))
-                line(9,('erase','Удалить аккаунт'))
+                line(first+1+(len(ordered)+1)//2,('block','Заблокировать вход'))
+                line(first+2+(len(ordered)+1)//2,('erase','Удалить аккаунт'))
         else:
             line(0,('restore','Разблокировать вход'))
             line(1,('erase','Удалить аккаунт'))
@@ -52,8 +52,11 @@ class Editor:
         return self.auto!=self.row['auto'] or self.draft!=set(self.row['tools'])
     def choose(self,k):
         if k=='auto':self.auto=not self.auto
-        elif k in LABELS:self.draft.symmetric_difference_update([k])
-        elif k in ('standard','all','none'):self.draft=set(STANDARD if k=='standard' else LABELS if k=='all' else ())
+        elif k in LABELS:
+            if k=='storage_delete' and 'storage' not in self.draft:return
+            self.draft.symmetric_difference_update([k])
+            if 'storage' not in self.draft:self.draft.discard('storage_delete')
+        elif k in ('standard','all','none'):self.draft=set(STANDARD if k=='standard' else set(LABELS)-({'storage_delete'}-self.draft) if k=='all' else ())
         elif k!='tools' or self.changed:return k
     def paint(self,ui,number):
         im=Image.new('RGB',(320,172),'black')
@@ -68,7 +71,10 @@ class Editor:
             d.rounded_rectangle((l,y-19,r,y+18),12,fill='#1a1a1d',outline='#fff' if idx==self.focus else '#28282b')
             if k in LABELS or k=='auto':
                 on=self.auto if k=='auto' else k in self.draft
-                label((l+r-39)//2,y,s,r-l-45,'#fafafa' if on else '#b3b3b9',on,16 if k=='auto' else 15)
+                if k=='storage_delete':
+                    if 'storage' not in self.draft:s='Сначала включите хранилище'
+                    label((l+r-39)//2,y,s,r-l-45,'#ff9992' if on else '#b3b3b9',on,15)
+                else:label((l+r-39)//2,y,s,r-l-45,'#fafafa' if on else '#b3b3b9',on,16 if k=='auto' else 15)
                 im.paste(switch(on),(r-41,y-11))
             else:
                 col='#ff8984' if k=='erase' else '#ffd4cf' if k=='block' else 'white'

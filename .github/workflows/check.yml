@@ -21,6 +21,7 @@ jobs:
           . "$RUNNER_TEMP/tid-test-env/bin/activate"
           python3 -m pip install 'aiohttp>=3.12,<4' 'Pillow>=11,<14'
           python3 -B guard/check.py
+          python3 -B guard/check_storage.py
           python3 -B guard/panel/check.py
           python3 -B guard/panel/test_panel.py guard/panel
           sudo mkdir /etc/tid-suite

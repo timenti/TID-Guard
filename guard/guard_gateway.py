@@ -1151,10 +1151,21 @@ class Channel:
             except ImportError:
                 raise ProtocolError("forbidden") from None
             if not policy.enabled(self,'storage'):raise ProtocolError('forbidden')
-            suffix = map_request(method, target, self.principal.role,
-                                 guest_read=self.principal.role == "guest")
+            guest = self.principal.role == "guest"
+            suffix = map_request(method, target, self.principal.role, guest_files=guest)
             if config.exchange_base is None or suffix is None or not validate_body(method, suffix, body):
+                if guest:
+                    return await self.storage_denied(identifier, streaming, path)
                 raise ProtocolError("forbidden")
+            if guest:
+                from guard_storage import GuestTransfers
+                if not hasattr(self, 'guest_transfers'):
+                    self.guest_transfers = GuestTransfers()
+                try:
+                    ticket, body = self.guest_transfers.prepare(
+                        method, suffix, headers, body, policy.enabled(self, 'storage_delete'))
+                except (TypeError, ValueError, RecursionError):
+                    return await self.storage_denied(identifier, streaming, path)
             checked_target(suffix)
             url = config.exchange_base.rstrip("/") + suffix
             fixed_headers, ssl = config.exchange_headers, True
@@ -1172,6 +1183,8 @@ class Channel:
         operation = self.reserve(identifier, "stream" if streaming else "http", path)
         if method not in {"GET", "HEAD"}:
             self.last_activity = time.monotonic()
+        if path.startswith("/exchange/") and guest:
+            operation.storage_ticket = ticket
         operation.task = asyncio.create_task(self.proxy_http(operation, method, url, headers, body, ssl))
 
     async def local_response(self, identifier, data=None, *, status=200, code=0, message=""):
@@ -1257,12 +1270,58 @@ class Channel:
             for key in ('password','currentPassword','newPassword','code'):
                 data.pop(key, None)
 
+    async def storage_denied(self, identifier, streaming, path):
+        operation = self.reserve(identifier, "stream" if streaming else "http", path)
+        try:
+            await self.storage_reply(operation, 403, {"ok":False, "error":{
+                "code":"forbidden", "message":"Для этого действия нет доступа."}})
+        finally:
+            self.operations.pop(identifier, None)
+
+    async def storage_reply(self, operation, status, data):
+        self.require_authorized()
+        raw = json.dumps(data, ensure_ascii=False).encode()
+        if len(raw) > INITIAL_CREDIT:
+            raise ProtocolError("response_too_large")
+        headers = {"Content-Type": "application/json", "Cache-Control": "no-store, private"}
+        meta = {"id": operation.identifier, "status": status, "headers": headers}
+        if operation.kind == "stream":
+            await self.send(dict(meta, type="response_start"))
+            for offset in range(0, len(raw), CHUNK):
+                self.require_authorized()
+                part = raw[offset:offset+CHUNK]
+                operation.credit -= len(part)
+                await self.send(struct.pack("!I", operation.identifier) + part)
+            await self.send({"type":"response_end", "id": operation.identifier})
+        else:
+            await self.send(dict(meta, type="response", body=base64.b64encode(raw).decode("ascii")))
+
+    async def guest_storage_response(self, operation, ticket, response):
+        raw = bytearray()
+        async for part in response.content.iter_chunked(CHUNK):
+            self.require_authorized()
+            if len(raw) + len(part) > INITIAL_CREDIT:
+                raise ProtocolError("response_too_large")
+            raw.extend(part)
+        try:
+            result = strict_json(raw.decode())
+            if 200 <= response.status < 300:
+                self.guest_transfers.observe(ticket, result)
+        except (ValueError, KeyError, TypeError, RecursionError, AttributeError):
+            raise ProtocolError("upstream_unavailable") from None
+        await self.storage_reply(operation, response.status, result)
+
     async def proxy_http(self, operation, method, url, headers, body, ssl):
         try:
             self.require_authorized()
+            ticket = getattr(operation, "storage_ticket", None)
+            if ticket and ticket[0] == "list":
+                return await self.storage_reply(operation, 200, self.guest_transfers.listing(ticket))
             async with self.gateway.http.request(method, URL(url, encoded=True), headers=headers,
                     data=body if body else None, ssl=ssl, allow_redirects=False) as response:
                 self.require_authorized()
+                if ticket:
+                    return await self.guest_storage_response(operation, ticket, response)
                 response_headers = safe_response_headers(response)
                 if operation.kind == "stream":
                     await self.send({"type": "response_start", "id": operation.identifier,

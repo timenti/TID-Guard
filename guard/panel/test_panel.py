@@ -108,7 +108,8 @@ def check(root,device=True):
     assert walk(['list','settings','monitors','auto','tools','back','all','tools','slide','back','back','exit'])==['tools']
     start=['duration','visit_rights']
     assert walk(start+['allow','slide'],True)==[('allow',dict(id='test',minutes=15,tools=sorted(editor.STANDARD)))]
-    assert walk(start+['all','allow','slide'],True)==[('allow',dict(id='test',minutes=15,tools=sorted(editor.LABELS)))]
+    assert walk(start+['all','allow','slide'],True)==[('allow',dict(id='test',minutes=15,tools=sorted(set(editor.LABELS)-{'storage_delete'})))]
+    assert walk(start+['all','storage_delete','allow','slide'],True)==[('allow',dict(id='test',minutes=15,tools=sorted(editor.LABELS)))]
     assert walk(start+['none','allow','slide'],True)==[('allow',dict(id='test',minutes=15,tools=[]))]
     assert walk(start+['none','storage','allow','back','back','m+','visit_rights','allow','slide'],True)==[
         ('allow',dict(id='test',minutes=16,tools=['storage']))]
@@ -116,9 +117,17 @@ def check(root,device=True):
     visit=editor.Editor.visit()
     assert not {'block','auto','erase','restore','tools'} & {k for k,*_ in visit.items}
     visit.turn(-1)
-    assert visit.items[visit.focus][0]=='storage' and visit.offset==visit.limit
+    assert visit.items[visit.focus][0]=='storage_delete' and visit.offset==visit.limit
+    visit.turn('click')
+    assert 'storage_delete' not in visit.draft
+    visit.turn(-1)
     visit.turn('click')
     assert 'storage' in visit.draft and 'storage' not in editor.Editor.visit().draft
+    visit.turn(1)
+    visit.turn('click')
+    assert 'storage_delete' in visit.draft
+    visit.choose('storage')
+    assert not {'storage','storage_delete'} & visit.draft
     ed=guest.Editor(Peer().call('directory')['rows'][0])
     frames['settings']=ed.paint(ui,1)
     assert not ed.changed
@@ -136,6 +145,10 @@ def check(root,device=True):
     ed.choose('none')
     assert not ed.draft
     ed.choose('all')
+    assert 'storage' in ed.draft and 'storage_delete' not in ed.draft
+    ed.choose('storage_delete')
+    assert 'storage_delete' in ed.draft
+    assert len({i for k,_,_,_,i in ed.items if k in ('storage_delete','block','erase')})==3
     ed.offset=0
     frames['presets']=ed.paint(ui,1)
     with tempfile.TemporaryDirectory() as tmp:

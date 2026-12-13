@@ -174,12 +174,12 @@ def run(peer,ui,touch,display):
                                     'Стандарт' if editor.draft==set(STANDARD) else
                                     f'Прав · {len(editor.draft)}' if editor.draft else 'Просмотр')
                             title=choice+'  /  '+duration(minutes)
-                            if 'storage' in editor.draft:detail+='  ·  Файлы'
+                            if 'storage' in editor.draft:detail+=('  ·  Удаление' if 'storage_delete' in editor.draft else '  ·  Файлы')
                     elif mode=='erase':detail='Без возврата · '+row['name']
                     elif mode=='tools':
                         positive=not editor.auto
                         title='Сохранить · без свайпа' if editor.auto else 'Сохранить · со свайпом'
-                        detail=('Просмотр' if not editor.draft else f'Прав · {len(editor.draft)}')+'   /   '+row['name']
+                        detail=('Просмотр' if not editor.draft else ('С удалением' if 'storage_delete' in editor.draft else f'Прав · {len(editor.draft)}'))+'   /   '+row['name']
                     else:detail=row['name']
                     image=slide_frame(ui,title,detail,gesture.x,positive)
                     buttons.append(('slide',KNOB))
