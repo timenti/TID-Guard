@@ -53,10 +53,10 @@ main{position:relative;overflow:hidden;touch-action:none;cursor:grab;background:
 #graph{position:absolute;transform-origin:0 0}main:active{cursor:grabbing}a{color:#bddafd}output{min-width:45px;text-align:center}.group{gap:7px}
 @media(max-width:720px){header,footer{padding:10px 12px}b{font-size:20px}button{padding:0 10px}small,footer span{display:none}}
 </style>
-<header><b>TID Guard <small> / 0.4.3</small></b><div class="group"><button id="prev" aria-label="Назад">←</button><select id="sel" aria-label="Выбрать схему"></select><button id="next" aria-label="Далее">→</button></div>
+<header><b>TID Guard <small> / 0.4.4</small></b><div class="group"><button id="prev" aria-label="Назад">←</button><select id="sel" aria-label="Выбрать схему"></select><button id="next" aria-label="Далее">→</button></div>
 <div class="group"><button id="less" aria-label="Уменьшить">−</button><output id="scale"></output><button id="more" aria-label="Увеличить">+</button><button id="fit">Целиком</button></div></header>
 <main><div id="graph"></div></main>
-<footer><span>Перетаскивайте схему мышью или пальцем. Колесо меняет масштаб. Стрелки переключают схемы.</span><a href="https://github.com/timenti/TID-Guard/blob/v0.4.3/docs/ARCHITECTURE.md">Пояснения и исходники ↗</a></footer>
+<footer><span>Перетаскивайте схему мышью или пальцем. Колесо меняет масштаб. Стрелки переключают схемы.</span><a href="https://github.com/timenti/TID-Guard/blob/v0.4.4/docs/ARCHITECTURE.md">Пояснения и исходники ↗</a></footer>
 <script>
 const data=${JSON.stringify(result).replace(/</g,"\\u003c")};
 const el=id=>document.getElementById(id),g=el("graph"),s=el("sel"),m=g.parentElement;

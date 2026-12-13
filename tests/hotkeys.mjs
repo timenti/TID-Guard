@@ -16,7 +16,12 @@ globalThis.window=new EventTarget()
 globalThis.document=Object.assign(new EventTarget(),{fullscreenElement:null})
 let locks=0,unlocks=0
 Object.defineProperty(globalThis,'navigator',{value:{keyboard:{
-  async lock(...v){assert(document.fullscreenElement);assert.deepEqual(v,[]);locks++},
+  async lock(codes){
+    assert(document.fullscreenElement)
+    assert(!codes.includes('Escape'))
+    for (const k of ['Tab','AltLeft','MetaRight','KeyC','KeyV','ArrowUp'])assert(codes.includes(k))
+    locks++
+  },
   unlock(){unlocks++}
 }},configurable:true})
 const frames=[]
@@ -46,8 +51,9 @@ for(const [modifier,mask] of Object.entries(opts.mods)){
   for(const [code,hid] of Object.entries(opts.keys)){
     frames.length=0
     key('keydown',modifier)
-    key('keydown',code)
-    key('keydown',code,{repeat:true})
+    const flags={ctrlKey:!!(mask&17),shiftKey:!!(mask&34),altKey:!!(mask&68),metaKey:!!(mask&136)}
+    key('keydown',code,flags)
+    key('keydown',code,{...flags,repeat:true})
     key('keyup',code)
     key('keyup',modifier)
     assert.equal(frames.length,4)
@@ -56,6 +62,10 @@ for(const [modifier,mask] of Object.entries(opts.mods)){
     count++
   }
 }
+key('keydown','KeyC',{ctrlKey:true})
+assert.deepEqual(frames.at(-1),[1,1,0,6,0,0,0,0,0])
+key('keyup','KeyC')
+assert.deepEqual(frames.at(-1),empty)
 key('keydown','AltLeft')
 window.dispatchEvent(new Event('blur'))
 assert.deepEqual(frames.at(-1),empty)
@@ -65,7 +75,14 @@ key('keydown','KeyD')
 enabled=true
 key('keydown','KeyD',{isComposing:true})
 assert.equal(frames.length,0)
+let pointerExits=0,exits=0
+document.pointerLockElement=document
+document.exitPointerLock=()=>{pointerExits++;document.pointerLockElement=null}
+document.exitFullscreen=()=>{exits++;full(false)}
 key('keydown','MetaLeft')
+key('keydown','Escape')
+assert.equal(pointerExits,1)
+assert.equal(exits,1)
 full(false)
 assert.deepEqual(frames.at(-1),empty)
 assert.equal(unlocks,1)

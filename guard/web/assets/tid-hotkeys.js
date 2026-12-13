@@ -1,14 +1,19 @@
 // TID Guard · desktop keyboard. Only mounted with the keyboard permission.
 const chromeStyle=document.createElement('style')
 chromeStyle.textContent=`
-  button.timenti-storage-button, button.tid-combo-row{
+  :fullscreen .tid-controls-strip,.tid-controls:has([aria-expanded=true].tid-windows-btn) .tid-controls-strip{
+    transform:none!important;translate:none!important;opacity:1!important}
+  .tid-controls .tid-controls-strip{max-width:calc(100vw - 12px);overflow-x:auto;scrollbar-width:none}
+  .tid-controls-strip>*{flex-shrink:0}
+  .tid-windows-btn[aria-expanded=true]{background:#404040cc!important;color:white!important}
+  button.timenti-storage-button{
     appearance:none;background:transparent;border:none;box-shadow:none;
     color:#d4d4d4;cursor:pointer;border-radius:4px;line-height:inherit}
   button.timenti-storage-button{display:inline-flex;align-items:center;justify-content:center;
     height:30px;width:30px;padding:0}
-  button.timenti-storage-button:hover,button.tid-combo-row:hover{
+  button.timenti-storage-button:hover{
     color:white;background:rgb(64 64 64/.8)}
-  button.timenti-storage-button:focus-visible,button.tid-combo-row:focus-visible{
+  button.timenti-storage-button:focus-visible{
     outline:1px solid #d4d4d4;outline-offset:-1px}`
 document.head.append(chromeStyle)
 const presets = [
@@ -22,10 +27,13 @@ const presets = [
   ['Win+Ctrl+Left', 'Стол слева'], ['Win+Ctrl+Right', 'Стол справа'],
   ['Win+Shift+Left', 'На левый монитор'], ['Win+Shift+Right', 'На правый монитор'],
   ['Ctrl+W', 'Закрыть вкладку'], ['Ctrl+T', 'Новая вкладка'],
-  ['Ctrl+Shift+T', 'Вернуть вкладку'], ['F11', 'На весь экран']
+  ['Ctrl+Shift+T', 'Вернуть вкладку'], ['F11', 'На весь экран'],
+  ['Ctrl+C','Копировать'], ['Ctrl+V','Вставить'],
+  ['Win+Left','Окно слева'], ['Win+Right','Окно справа'],
+  ['Win+Up','Развернуть'], ['Win+Down','Свернуть'], ['Esc','Отправить Esc']
 ]
 const aliases = {Win:'MetaLeft', Ctrl:'ControlLeft', Alt:'AltLeft', Shift:'ShiftLeft',
-  Del:'Delete', Esc:'Escape', Left:'ArrowLeft', Right:'ArrowRight'}
+  Del:'Delete', Esc:'Escape', Left:'ArrowLeft', Right:'ArrowRight',Up:'ArrowUp',Down:'ArrowDown'}
 const resolve = key => aliases[key] || (/^[A-Z]$/.test(key) ? 'Key'+key : key)
 const label = key => Object.keys(aliases).find(k=>aliases[k]===key) ||
   key.replace(/^Key|^Digit/,'').replace(/^(Control|Meta|Shift|Alt)Right$/, (_,n)=>
@@ -42,17 +50,42 @@ function flash(message) {
   setTimeout(()=>box.remove(),4200)
 }
 
-export async function toggleFullscreen() {
-  try {
-    if (document.fullscreenElement) await document.exitFullscreen()
-    else await document.documentElement.requestFullscreen()
-  } catch {
-    flash('Браузер не разрешил полноэкранный режим')
+const fallbackKeys={F8:8,F9:4}
+const pref='tid.keyboard.f8f9'
+function readPref(){
+  try{return localStorage.getItem(pref)==='on'}catch{return false}
+}
+const systemKeys=['ControlLeft','ControlRight','ShiftLeft','ShiftRight','AltLeft','AltRight','MetaLeft','MetaRight',
+  'Tab','Space','Enter','Backspace','Delete','Insert','Home','End','PageUp','PageDown','CapsLock','ContextMenu',
+  'ArrowLeft','ArrowUp','ArrowDown','ArrowRight','Backquote','Minus','Equal','BracketLeft','BracketRight',
+  'Backslash','Semicolon','Quote','Comma','Period','Slash','PrintScreen','Pause','ScrollLock','NumLock',
+  ...Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ',c=>'Key'+c),
+  ...Array.from('0123456789',c=>'Digit'+c),
+  ...Array.from({length:24},(_,i)=>'F'+(i+1))]
+// Keep Escape available to the browser even when the page cannot process events.
+function releasePointer(){
+  if(document.pointerLockElement)document.exitPointerLock?.()
+}
+async function leave(){
+  active?.clear()
+  active?.reset()
+  active?.release()
+  releasePointer()
+  if(document.fullscreenElement) {
+    try{await document.exitFullscreen()}catch{
+      if(document.fullscreenElement)flash('Захват снят. Нажмите Esc для выхода.')
+    }
   }
 }
 
+export async function toggleFullscreen() {
+  if(document.fullscreenElement)return leave()
+  try{await document.documentElement.requestFullscreen()}
+  catch{flash('Браузер не разрешил полноэкранный режим')}
+}
+
 export function desktopKeys({transport, Report, mods, keys, enabled, reset, kind}) {
-  const state={locked:false, pending:false, dialog:null, enabled, keys, mods}
+  const state={locked:false, pending:false, alternates:readPref(), dialog:null, enabled, keys, mods}
   let epoch=0, disposed=false, needsRelease=false
   const report=new Report(), held=new Set()
   const send=bytes=>transport.send(new Uint8Array([kind,...bytes]))
@@ -68,20 +101,20 @@ export function desktopKeys({transport, Report, mods, keys, enabled, reset, kind
   async function lock() {
     if (disposed || !document.fullscreenElement || state.locked || state.pending) return
     if (!navigator.keyboard?.lock) {
-      flash('Системные сочетания доступны в меню «Клавиатура → Сочетания Windows»')
+      flash('Системные сочетания доступны по кнопке «Сочетания Windows»')
       return
     }
     const run=++epoch
     state.pending=true
     try {
-      await navigator.keyboard.lock()
+      await navigator.keyboard.lock(systemKeys)
       if (run!==epoch || disposed || !document.fullscreenElement) {
         if (!active || !document.fullscreenElement) navigator.keyboard.unlock()
         return
       }
       state.locked=true
     } catch {
-      if (run===epoch) flash('Захват клавиш недоступен. Используйте «Клавиатура → Сочетания Windows»')
+      if (run===epoch) flash('Захват клавиш недоступен. Используйте «Сочетания Windows»')
     } finally {
       if (run===epoch) state.pending=false
       state.refresh?.()
@@ -91,33 +124,53 @@ export function desktopKeys({transport, Report, mods, keys, enabled, reset, kind
     clear()
     reset()
     if (document.fullscreenElement) lock()
-    else release()
+    else { release();releasePointer();state.dialog?.close() }
     state.refresh?.()
   }
   function key(e) {
-    if (!document.fullscreenElement || !enabled() || state.dialog || document.hidden) return
-    const code=({OSLeft:'MetaLeft',OSRight:'MetaRight'})[e.code] || e.code
     const down=e.type==='keydown'
-    if ((local(e) || e.isComposing || e.keyCode===229) && (down || !held.has(code))) return
+    const plainEscape=(e.code==='Escape'||e.key==='Escape') &&
+      !(e.altKey||e.shiftKey||e.ctrlKey||e.metaKey)
+    if(plainEscape && down && (state.dialog||document.fullscreenElement||document.pointerLockElement)){
+      if(state.dialog)state.dialog.close()
+      if(document.fullscreenElement||document.pointerLockElement)void leave()
+      e.stopImmediatePropagation()
+      return
+    }
+    if (!document.fullscreenElement || !enabled() || document.hidden) return
+    const code=({OSLeft:'MetaLeft',OSRight:'MetaRight'})[e.code] || e.code
+    if(state.dialog && down && !e.target?.closest?.('input,textarea,select') &&
+       (e.ctrlKey||e.altKey||e.metaKey||['MetaLeft','MetaRight','AltLeft','AltRight','ControlLeft','ControlRight'].includes(code)||
+        (state.alternates&&fallbackKeys[code])))state.dialog.close()
+    if (state.dialog || (((!e.target?.closest || e.target.isConnected!==false) && local(e) || e.isComposing || e.keyCode===229) && (down || !held.has(code)))) return
     if (!Object.hasOwn(keys,code) && !Object.hasOwn(mods,code)) return
     e.preventDefault()
     e.stopImmediatePropagation()
+    const proxy=state.alternates && Object.hasOwn(fallbackKeys,code)
     if (down) {
       if (held.has(code) || e.repeat || !transport.isConnected) return
-      if (!Object.hasOwn(mods,code) && report.getPressedKeyCount()>=6) return
+      if (!proxy && !Object.hasOwn(mods,code) && report.getPressedKeyCount()>=6) return
       held.add(code)
-      send(report.keyDown(code))
+      if(!proxy)report.keyDown(code)
     } else {
       if (!held.delete(code)) return
-      // Some platforms omit keyup for the key used together with Meta.
-      if (code==='MetaLeft' || code==='MetaRight') {
-        for (const k of held) if (!Object.hasOwn(mods,k)) {
+      if(!proxy)report.keyUp(code)
+      if (code==='MetaLeft' || code==='MetaRight' || (proxy&&code==='F8')) {
+        for (const k of held) if (!Object.hasOwn(mods,k) && !(state.alternates && fallbackKeys[k])) {
           held.delete(k)
           report.keyUp(k)
         }
       }
-      send(report.keyUp(code))
     }
+    const bytes=report.buildReport()
+    if (state.alternates) for(const k of held)bytes[0]|=fallbackKeys[k]||0
+    // A modifier may already be down when the browser regains focus.
+    // Infer it for this stroke only, keeping left/right codes when available.
+    if(down&&!proxy&&!Object.hasOwn(mods,code)){
+      for(const [flag,mask] of [['ctrlKey',1],['shiftKey',2],['altKey',4],['metaKey',8]])
+        if(e[flag] && !(bytes[0]&(mask*17)))bytes[0]|=mask
+    }
+    if(!send(bytes))needsRelease=true
   }
   function chord(codes) {
     if (!enabled() || !transport.isConnected || disposed || document.hidden) return false
@@ -143,7 +196,7 @@ export function desktopKeys({transport, Report, mods, keys, enabled, reset, kind
   on(document,'visibilitychange',()=>{if(document.hidden)clear()})
   const offClose=transport.onClose(()=>{clear();state.dialog?.close()})
   const offOpen=transport.onOpen(()=>{if(needsRelease)clear()})
-  active=Object.assign(state,{lock,chord,clear,reset})
+  active=Object.assign(state,{lock,chord,clear,reset,release})
   if (document.fullscreenElement) lock()
   return ()=>{
     disposed=true
@@ -160,119 +213,175 @@ export function localKeys(e) {
   return !!(active?.dialog || document.fullscreenElement || local(e))
 }
 
-export function showWindowsKeys() {
+export function showWindowsKeys(event) {
   const s=active
-  if (!s || s.dialog || !s.enabled()) return
+  if(!s || !s.enabled())return
+  if(s.dialog){s.dialog.close();return}
   s.clear()
   s.reset()
+  releasePointer()
+  const anchor=event.currentTarget
   const dlg=document.createElement('dialog')
   dlg.className='tid-windows'
   dlg.setAttribute('aria-label','Сочетания Windows')
+  anchor.setAttribute('aria-expanded','true')
   s.dialog=dlg
-  function add(parent,tag,text='',cls='') {
-    const node=document.createElement(tag)
-    node.textContent=text
-    node.className=cls
-    parent.append(node)
-    return node
+  function add(parent,tag,text='',cls=''){
+    const el=document.createElement(tag)
+    el.className=cls
+    el.textContent=text
+    parent.append(el)
+    return el
   }
-  function button(parent,text,action,cls='') {
-    const btn=add(parent,'button',text,cls)
-    btn.type='button'
-    btn.onclick=action
-    return btn
+  function button(parent,text,action,cls=''){
+    const el=add(parent,'button',text,cls)
+    el.type='button'
+    el.onclick=action
+    return el
   }
   add(dlg,'style',`
-    .tid-windows{box-sizing:border-box;color-scheme:dark;position:fixed;inset:0;margin:auto;padding:0;
-      width:min(500px,94vw);max-width:94vw;max-height:min(690px,91dvh);background:#202020;color:#e5e5e5;
-      font:14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;border:none;border-radius:8px;box-shadow:0 8px 26px #0007;overflow:auto;overscroll-behavior:contain}
-    .tid-windows::backdrop{background:#0006}
-    .tid-windows header,.tid-windows footer,.tid-windows .bar{display:flex;align-items:center;gap:8px;justify-content:space-between}
-    .tid-windows header,.tid-windows footer{padding:10px 14px;background:#202020;position:sticky;z-index:1}
-    .tid-windows header{top:0;border-bottom:1px solid #333}
-    .tid-windows footer{bottom:0;border-top:1px solid #333;flex-wrap:wrap}
-    .tid-windows h2{color:#f5f5f5;font:600 16px/1.4 "Segoe UI",sans-serif;margin:0}
-    .tid-windows button,.tid-windows select{font:inherit;min-height:30px;padding:5px 9px;color:#d4d4d4;
-      border-radius:4px;border:0;background:transparent;cursor:pointer}
-    .tid-windows select,.tid-windows option,.tid-windows .mods button,.tid-windows .picked button{background:#2b2b2b}
-    .tid-windows button:hover,.tid-windows .mods button:hover,.tid-windows .picked button:hover{background:#404040cc;color:white}
-    .tid-windows button:focus-visible,.tid-windows select:focus-visible{outline:2px solid #fff;outline-offset:1px}
+    .tid-windows{color-scheme:dark;box-sizing:border-box;position:fixed;inset:auto;z-index:2000;margin:0;
+      width:min(402px,calc(100vw - 16px));max-width:none;overflow:auto;overscroll-behavior:contain;
+      border-radius:12px;border:1px solid #ffffff12;background:#202020;color:#eee;padding:0;
+      font:14px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+      box-shadow:0 12px 40px #0006,0 2px 6px #0004;scrollbar-width:thin}
+    .tid-windows *{box-sizing:border-box}
+    .tid-windows header,.tid-windows .bar,.tid-windows footer,.tid-windows .entry{display:flex;align-items:center;justify-content:space-between;gap:8px}
+    .tid-windows header{padding:14px 14px 12px 17px}
+    .tid-windows h2{color:#fafafa;font:600 16px/1.4 "Segoe UI",sans-serif;letter-spacing:-.25px;margin:0}
+    .tid-windows button,.tid-windows select{font:inherit;appearance:none;color:#ddd;cursor:pointer;background:transparent;
+      border:0;border-radius:5px;min-height:31px;padding:5px 8px;line-height:1.35}
+    .tid-windows button:hover,.tid-windows select:hover{background:#404040cc;color:white}
+    .tid-windows :focus-visible{outline:1px solid #ccc;outline-offset:-1px}
+    .tid-windows .dismiss{font:22px/1 system-ui;height:32px;width:32px;color:#ccc;padding:0}
+    .tid-windows .tabs{display:flex;background:#141414;padding:3px;border-radius:8px;gap:2px;margin:0 11px 8px}
+    .tid-windows .tabs button{padding:4px;flex:1;font-size:13px;font-weight:500;min-height:28px;color:#bbb}
+    .tid-windows .tabs button[aria-pressed=true],.tid-windows .mods [aria-pressed=true]{background:#404040;color:#fff;box-shadow:0 1px 3px #0004}
+    .tid-windows .view{padding:0 9px 8px}
+    .tid-windows .entry{width:100%;text-align:left;padding:7px 8px;min-height:38px;font-size:13px}
+    .tid-windows .chord,.tid-windows .picked{display:flex;gap:4px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+    .tid-windows kbd,.tid-windows .picked button{border:1px solid #ffffff13;border-bottom-color:#ffffff20;
+      background:#303030;border-radius:5px;padding:3px 6px;min-width:24px;
+      text-align:center;color:#eee;font:500 12px/1.25 "Segoe UI",sans-serif}
+    .tid-windows .mods{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin:10px 0}
+    .tid-windows .mods button,.tid-windows select{background:#2b2b2b}
+    .tid-windows .mods button:hover{background:#444}
+    .tid-windows .picked{justify-content:flex-start;padding:8px 0}
+    .tid-windows .picked button{min-height:28px}
+    .tid-windows select{flex:1;min-width:0;width:100%;appearance:auto;font-size:13px}
+    .tid-windows .main-action{background:#e5e5e5;color:#181818;font-weight:600;width:100%;min-height:34px}
+    .tid-windows .main-action:hover{background:white;color:black}
     .tid-windows :disabled{opacity:.42;cursor:default}
-    .tid-windows .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 6px}
-    .tid-windows .grid button{text-align:left;overflow-wrap:anywhere;padding:6px 9px}
-    .tid-windows .mods{grid-template-columns:repeat(4,1fr);margin:4px 0 10px;gap:4px}
-    .tid-windows .mods button{text-align:center;padding:5px 3px}
-    .tid-windows .primary,.tid-windows .mods [aria-pressed=true]{background:#444;color:white;font-weight:600}
-    .tid-windows .mods [aria-pressed=true]{box-shadow:inset 0 -2px #e5e5e5}
-    .tid-windows small{display:block;color:#aaa;font-size:12px;margin-top:2px}
-    .tid-windows .wrap{padding:10px 12px}
-    .tid-windows .picked{display:flex;flex-wrap:wrap;gap:5px;margin-top:10px}
-    .tid-windows select{flex:1;min-width:0;width:100%}
-    .tid-windows .line{flex:1;min-width:120px;overflow-wrap:anywhere}
-    .tid-windows .title{margin:10px 0 3px;padding:10px 9px 3px;color:#aaa;font-size:12px;border-top:1px solid #333}
-    @media(pointer:coarse){.tid-windows button,.tid-windows select{min-height:42px}}
-    @media(max-width:440px){.tid-windows .wrap{padding:12px}.tid-windows .grid button{font-size:12px}}
+    .tid-windows small{display:block;color:#a8a8a8;font-size:12px;margin-top:3px}
+    .tid-windows .retry{font-size:12px;background:#303030;margin:0 12px 10px}
+    .tid-windows footer{border-top:1px solid #ffffff14;padding:9px 11px}
+    .tid-windows .switch{display:flex;align-items:center;justify-content:space-between;width:100%;font-size:13px;text-align:left;gap:8px}
+    .tid-windows .switch i{border-radius:14px;background:#494949;display:block;width:32px;height:19px;padding:3px;flex:none}
+    .tid-windows .switch i:after{content:'';display:block;width:13px;height:13px;background:#eee;border-radius:50%}
+    .tid-windows .switch[aria-checked=true] i{background:#eee}
+    .tid-windows .switch[aria-checked=true] i:after{transform:translateX(13px);background:#222}
+    @media(pointer:coarse){.tid-windows button,.tid-windows select,.tid-windows .entry{min-height:40px}}
   `)
-  const header=add(dlg,'header'), title=add(header,'div')
+  const header=add(dlg,'header'),title=add(header,'div')
   add(title,'h2','Сочетания Windows')
   const status=add(title,'small')
-  button(header,'Закрыть',()=>dlg.close())
-  const wrap=add(dlg,'div','','wrap')
-  const retry=button(wrap,'Разрешить захват клавиш',()=>{dlg.close();s.lock()})
-  s.refresh=()=>{
-    status.textContent=!document.fullscreenElement?'Захват клавиш доступен на весь экран':
-      s.locked?'Захват клавиш включён':s.pending?'Ожидание разрешения':'Ограниченный захват клавиш'
-    retry.hidden=!document.fullscreenElement || s.locked || s.pending || !navigator.keyboard?.lock
-  }
-  s.refresh()
-  const selected=new Set(), modButtons=new Map()
-  const mods=add(wrap,'div','','grid mods')
-  for (const k of Object.keys(s.mods)) {
-    const btn=button(mods,label(k),()=>{if(!selected.delete(k))selected.add(k);render()})
-    btn.title=k.endsWith('Right')?'Правая клавиша':'Левая клавиша'
-    modButtons.set(k,btn)
-  }
-  const row=add(wrap,'div','','bar')
-  const picker=add(row,'select')
-  picker.setAttribute('aria-label','Добавить клавишу')
-  add(picker,'option','Добавить клавишу…').value=''
-  for (const code of Object.keys(s.keys)) add(picker,'option',label(code)).value=code
-  picker.onchange=()=>{
-    if (picker.value) selected.add(picker.value)
-    picker.value=''
-    render()
-  }
-  button(row,'Сбросить',()=>{selected.clear();render()})
-  const picked=add(wrap,'div','','picked')
-  add(wrap,'div','Быстрая отправка','title')
-  const grid=add(wrap,'div','','grid')
+  status.setAttribute('role','status')
+  button(header,'×',()=>dlg.close(),'dismiss').setAttribute('aria-label','Закрыть')
+  const retry=button(dlg,'Разрешить захват клавиш',()=>s.lock(),'retry')
+  const tabs=add(dlg,'div','','tabs')
+  const view=add(dlg,'div','','view')
   const footer=add(dlg,'footer')
-  const line=add(footer,'div','','line')
-  line.setAttribute('role','status')
-  const submit=button(footer,'Отправить',()=>run([...selected]),'primary')
-  function render() {
-    picked.replaceChildren()
-    const base=[...selected].filter(k=>!modButtons.has(k))
-    for (const [k,b] of modButtons) b.setAttribute('aria-pressed',String(selected.has(k)))
-    for (const k of base) button(picked,label(k)+' ×',()=>{selected.delete(k);render()})
+  const alternate=button(footer,'',()=>{
+    s.clear()
+    s.alternates=!s.alternates
+    try{localStorage.setItem(pref,s.alternates?'on':'off')}catch{}
+    s.refresh()
+  },'switch')
+  alternate.setAttribute('role','switch')
+  const legend=add(alternate,'span','Дублировать Win и Alt')
+  add(legend,'small','F8 вместо Win  ·  F9 вместо Alt  ·  На весь экран')
+  add(alternate,'i')
+  s.refresh=()=>{
+    status.textContent=!document.fullscreenElement?'Оконный режим':
+      s.locked?'Захват включён  ·  Esc для выхода':s.pending?'Ожидание разрешения':'Ограниченный захват клавиш'
+    alternate.setAttribute('aria-checked',String(s.alternates))
+    retry.hidden=!document.fullscreenElement||s.locked||s.pending||!navigator.keyboard?.lock
+  }
+  function run(codes){
+    if(s.chord(codes))dlg.close()
+    else status.textContent='Не удалось отправить. Проверьте подключение.'
+  }
+  const groups=[
+    ['Частые',[1,2,22,23,3,7,10,0]],
+    ['Окна',[24,25,26,27,16,17,14,15,6,5]],
+    ['Система',[8,9,12,13,11,4,18,19,20,21,28]],
+    ['Свои',[]]
+  ]
+  const selected=new Set()
+  function custom(){
+    const mods=add(view,'div','','mods')
+    for(const k of Object.keys(s.mods)){
+      const btn=button(mods,label(k),()=>{if(!selected.delete(k))selected.add(k);render()})
+      btn.title=k.endsWith('Right')?'Правая клавиша':'Левая клавиша'
+      btn.setAttribute('aria-pressed',String(selected.has(k)))
+    }
+    const row=add(view,'div','','bar')
+    const picker=add(row,'select')
+    picker.setAttribute('aria-label','Добавить клавишу')
+    add(picker,'option','Добавить клавишу…').value=''
+    for(const code of Object.keys(s.keys))add(picker,'option',label(code)).value=code
+    picker.onchange=()=>{if(picker.value)selected.add(picker.value);render()}
+    button(row,'Сбросить',()=>{selected.clear();render()})
+    const picked=add(view,'div','','picked')
+    const base=[...selected].filter(k=>!Object.hasOwn(s.mods,k))
+    for(const k of base)button(picked,label(k)+' ×',()=>{selected.delete(k);render()})
     picker.disabled=base.length>=6
-    line.textContent=[...selected].map(label).join(' + ') || 'Выберите сочетание'
-    submit.disabled=!selected.size
+    button(view,'Отправить',()=>run([...selected]),'main-action').disabled=!selected.size
   }
-  function run(codes) {
-    if (s.chord(codes)) dlg.close()
-    else line.textContent='Не удалось отправить. Проверьте подключение.'
+  let index=0
+  function render(){
+    view.replaceChildren()
+    Array.from(tabs.children).forEach((el,i)=>el.setAttribute('aria-pressed',String(i===index)))
+    if(!groups[index][1].length)custom()
+    for(const id of groups[index][1]){
+      const [combo,hint]=presets[id]
+      const parts=combo.split('+')
+      const row=button(view,'',()=>run(parts.map(resolve)),'entry')
+      add(row,'span',hint)
+      const keys=add(row,'span','','chord')
+      for(const k of parts)add(keys,'kbd',({Left:'←',Right:'→',Up:'↑',Down:'↓'})[k]||k)
+      row.setAttribute('aria-label',hint+' · '+combo)
+    }
+    place()
   }
-  for (const [combo,hint] of presets) {
-    const btn=button(grid,combo.replaceAll('+',' + '),()=>run(combo.split('+').map(resolve)))
-    add(btn,'small',hint)
+  function place(){
+    const rect=anchor.getBoundingClientRect()
+    const above=rect.top>innerHeight-rect.bottom
+    const top=above?8:Math.max(8,rect.bottom+10)
+    const bottom=above?Math.max(8,innerHeight-rect.top+10):8
+    dlg.style.maxHeight=Math.max(80,innerHeight-top-bottom)+'px'
+    dlg.style.top=above?'auto':top+'px'
+    dlg.style.bottom=above?bottom+'px':'auto'
+    dlg.style.left=Math.max(8,Math.min(innerWidth-dlg.offsetWidth-8,rect.left+(rect.width-dlg.offsetWidth)/2))+'px'
   }
-  render()
-  dlg.addEventListener('close',()=>{
-    s.dialog=null
-    s.refresh=null
+  for(const [i,[name]] of groups.entries())button(tabs,name,()=>{index=i;render()})
+  const controller=new AbortController()
+  const outside=e=>{
+    if(!dlg.contains(e.target)&&!anchor.contains(e.target))dlg.close()
+  }
+  const finish=()=>{
+    controller.abort()
+    anchor.setAttribute('aria-expanded','false')
+    if(s.dialog===dlg){s.dialog=null;s.refresh=null}
     dlg.remove()
-  },{once:true})
+  }
+  dlg.addEventListener('close',finish,{once:true})
+  const close=dlg.close.bind(dlg)
+  dlg.close=()=>{dlg.removeEventListener('close',finish);close();finish()}
+  document.addEventListener('pointerdown',outside,{capture:true,signal:controller.signal})
+  window.addEventListener('resize',place,{signal:controller.signal})
   document.body.append(dlg)
-  dlg.showModal()
+  s.refresh()
+  dlg.show()
+  render()
 }
