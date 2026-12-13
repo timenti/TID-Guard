@@ -1,0 +1,78 @@
+// No network, physical devices or OS hotkeys. Exercise the shipped HID encoder.
+import {readFileSync} from 'node:fs'
+import {strict as assert} from 'node:assert'
+import vm from 'node:vm'
+const read=name=>readFileSync(new URL('../guard/web/assets/'+name,import.meta.url),'utf8')
+const desktop=read('desktop-DDd5J7BG.js')
+const moduleText=read('tid-hotkeys.js')
+assert(desktop.includes('can("keyboard")&&Q.jsx(kC,{})'))
+assert.equal(desktop.match(/void tidFull\(\)/g)?.length,2)
+const hardware=desktop.slice(desktop.indexOf('var rC={LeftCtrl'),desktop.indexOf(';new uC;var dC='))
+const opts=vm.runInNewContext(hardware+';({Report:uC,mods:iC,keys:aC})')
+const source=moduleText+'\nexport {presets,resolve}'
+globalThis.document={createElement:()=>({}),head:{append(){}}}
+const api=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'))
+globalThis.window=new EventTarget()
+globalThis.document=Object.assign(new EventTarget(),{fullscreenElement:null})
+let locks=0,unlocks=0
+Object.defineProperty(globalThis,'navigator',{value:{keyboard:{
+  async lock(...v){assert(document.fullscreenElement);assert.deepEqual(v,[]);locks++},
+  unlock(){unlocks++}
+}},configurable:true})
+const frames=[]
+let enabled=true
+const transport={isConnected:true,send(data){frames.push([...data]);return true},
+  onClose(){return ()=>{}},onOpen(){return ()=>{}}}
+const dispose=api.desktopKeys({...opts,transport,enabled:()=>enabled,kind:1,reset:()=>{}})
+function key(type,code,extra={}) {
+  window.dispatchEvent(Object.assign(new Event(type,{cancelable:true}),{code,...extra}))
+}
+function full(on) {
+  document.fullscreenElement=on?document:null
+  document.dispatchEvent(new Event('fullscreenchange'))
+}
+key('keydown','KeyD')
+assert.equal(frames.length,0)
+full(true)
+await Promise.resolve()
+assert.equal(locks,1)
+let count=0
+const empty=[1,0,0,0,0,0,0,0,0]
+for(const [combo] of api.presets) {
+  const codes=combo.split('+').map(api.resolve)
+  assert(codes.every(k=>opts.mods[k] || opts.keys[k]),combo)
+}
+for(const [modifier,mask] of Object.entries(opts.mods)){
+  for(const [code,hid] of Object.entries(opts.keys)){
+    frames.length=0
+    key('keydown',modifier)
+    key('keydown',code)
+    key('keydown',code,{repeat:true})
+    key('keyup',code)
+    key('keyup',modifier)
+    assert.equal(frames.length,4)
+    assert.deepEqual(frames[1],[1,mask,0,hid,0,0,0,0,0])
+    assert.deepEqual(frames.at(-1),empty)
+    count++
+  }
+}
+key('keydown','AltLeft')
+window.dispatchEvent(new Event('blur'))
+assert.deepEqual(frames.at(-1),empty)
+frames.length=0
+enabled=false
+key('keydown','KeyD')
+enabled=true
+key('keydown','KeyD',{isComposing:true})
+assert.equal(frames.length,0)
+key('keydown','MetaLeft')
+full(false)
+assert.deepEqual(frames.at(-1),empty)
+assert.equal(unlocks,1)
+dispose()
+const size=frames.length
+full(true)
+key('keydown','KeyD')
+assert.equal(frames.length,size)
+assert.equal(locks,1)
+console.log(count,'HID combinations and',api.presets.length,'presets checked')
