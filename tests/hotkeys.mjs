@@ -92,4 +92,29 @@ full(true)
 key('keydown','KeyD')
 assert.equal(frames.length,size)
 assert.equal(locks,1)
+// Local exit must work even when the guest has no keyboard permission.
+assert(!desktop.includes('requestPointerLock('))
+assert(desktop.includes('tid-bar-trigger'))
+assert(!moduleText.includes(':fullscreen .tid-controls-strip'))
+document.createElement=()=>({setAttribute(){},style:{},remove(){}})
+document.body={append(){}}
+let releases=0, restores=0, moves=0
+const timer=globalThis.setTimeout
+globalThis.setTimeout=()=>0
+const freePointer=api.desktopPointer(()=>releases++,()=>restores++)
+window.closest=sel=>sel==='#screen'
+window.addEventListener('mousemove',()=>moves++)
+key('keydown','Escape')
+assert.equal(exits,2)
+assert.equal(releases,1)
+window.dispatchEvent(new Event('mousemove'))
+assert.equal(moves,0)
+window.dispatchEvent(new Event('mousedown'))
+window.dispatchEvent(new Event('mousemove'))
+assert.equal(moves,1)
+key('keydown','Home',{ctrlKey:true,altKey:true})
+assert.equal(restores,1)
+assert.equal(frames.length,size)
+freePointer()
+globalThis.setTimeout=timer
 console.log(count,'HID combinations and',api.presets.length,'presets checked')

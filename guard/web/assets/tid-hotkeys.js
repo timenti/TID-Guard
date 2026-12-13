@@ -1,9 +1,14 @@
-// TID Guard · desktop keyboard. Only mounted with the keyboard permission.
+// TID Guard · local desktop controls and permission-scoped keyboard.
 const chromeStyle=document.createElement('style')
 chromeStyle.textContent=`
-  :fullscreen .tid-controls-strip,.tid-controls:has([aria-expanded=true].tid-windows-btn) .tid-controls-strip{
-    transform:none!important;translate:none!important;opacity:1!important}
-  .tid-controls .tid-controls-strip{max-width:calc(100vw - 12px);overflow-x:auto;scrollbar-width:none}
+  .tid-controls{pointer-events:auto;cursor:default}
+  .tid-bar-trigger{position:absolute;inset:-10px 0 0;pointer-events:auto}
+  .tid-controls .tid-controls-strip{max-width:calc(100vw - 12px);overflow-x:auto;scrollbar-width:none;
+    transition:opacity .12s!important}
+  .tid-controls .tid-bar-hidden{opacity:0;pointer-events:none}
+  .tid-controls:hover .tid-controls-strip,
+  .tid-controls:has([aria-expanded=true].tid-windows-btn) .tid-controls-strip{
+    opacity:1;pointer-events:auto;transition:none!important}
   .tid-controls-strip>*{flex-shrink:0}
   .tid-windows-btn[aria-expanded=true]{background:#404040cc!important;color:white!important}
   button.timenti-storage-button{
@@ -76,6 +81,55 @@ async function leave(){
       if(document.fullscreenElement)flash('Захват снят. Нажмите Esc для выхода.')
     }
   }
+}
+
+// Mounted independently of keyboard permission, including for view-only guests.
+export function desktopPointer(resetMouse, restoreBar) {
+  const life=new AbortController()
+  const capture={capture:true,signal:life.signal}
+  let paused=false, wasFull=!!document.fullscreenElement
+  function free() {
+    releasePointer()
+    resetMouse()
+    if(paused)return
+    paused=true
+    flash('Мышь свободна. Для управления нажмите на видео.')
+  }
+  function change() {
+    const full=!!document.fullscreenElement
+    if(wasFull&&!full)free()
+    wasFull=full
+  }
+  function rescue(e) {
+    if((e.code==='Escape'||e.key==='Escape')&&e.type==='keydown'&&
+        !(e.ctrlKey||e.altKey||e.shiftKey||e.metaKey)&&document.fullscreenElement){
+      e.stopImmediatePropagation()
+      active?.dialog?.close()
+      void leave()
+      return
+    }
+    if(e.code!=='Home'||!e.ctrlKey||!e.altKey||e.shiftKey||e.metaKey)return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    if(e.type==='keyup'||e.repeat)return
+    free()
+    active?.dialog?.close()
+    void leave()
+    restoreBar()
+  }
+  function gate(e) {
+    if(!paused||!e.target?.closest?.('#screen'))return
+    if(e.type==='mousedown'){paused=false;return}
+    e.stopImmediatePropagation()
+    if(e.type==='wheel')e.preventDefault()
+  }
+  document.addEventListener('fullscreenchange',change,capture)
+  document.addEventListener('pointerlockchange',releasePointer,capture)
+  window.addEventListener('keydown',rescue,capture)
+  window.addEventListener('keyup',rescue,capture)
+  for(const name of ['mousemove','mousedown','wheel'])
+    window.addEventListener(name,gate,{...capture,passive:name!=='wheel'})
+  return ()=>{life.abort();releasePointer()}
 }
 
 export async function toggleFullscreen() {
