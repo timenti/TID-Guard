@@ -115,20 +115,37 @@ class PhysicalBroker:
     async def local_session(self, packet, uid):
         if uid != 0 or self._active() is not None:
             return {"ok": False}
-        channel = getattr(getattr(self, 'gateway', None), 'controller', None)
-        if not channel or channel.closing or not channel.principal:
-            return {"ok": packet == {"op": "session"}, "session": None}
-        if packet == {"op": "session"}:
-            user = channel.principal
-            return {"ok": True, "session": {
-                "id": channel.display_id, "user": (user.email or user.username)[:128],
-                "role": user.role, "ip": str(channel.source)[:45],
-                "minutes": int((time.monotonic() - channel.authorized_at) / 60)}}
-        if packet == {"op": "disconnect", "id": channel.display_id}:
-            # Do not let a local LCD timeout cancel the controller cleanup.
-            await asyncio.shield(channel.close("revoked"))
-            return {"ok": True}
-        return {"ok": False}
+        gw=getattr(self,'gateway',None)
+        registry=getattr(gw,'controllers',None)
+        channels=list(reversed(registry.values())) if registry is not None else [getattr(gw,'controller',None)]
+        channels=[c for c in channels if c and not c.closing and c.principal]
+        many=packet.get('op')=='sessions'
+        if many:
+            if set(packet)-{'op','id','step'} or type(packet.get('step',0)) is not int or packet.get('step',0) not in (0,1,-1):
+                return {'ok':False}
+            if 'id' in packet and (not isinstance(packet['id'],str) or not 1<=len(packet['id'])<=64):
+                return {'ok':False}
+        elif packet!={'op':'session'}:
+            if set(packet)!={'op','id'} or packet.get('op')!='disconnect':
+                return {'ok':False}
+            target=next((c for c in channels if c.display_id==packet['id']),None)
+            if not target:
+                return {'ok':False}
+            await asyncio.shield(target.close('revoked'))
+            return {'ok':True}
+        if not channels:
+            return {'ok':True,'session':None}
+        idx=next((i for i,c in enumerate(channels) if c.display_id==packet.get('id')),None)
+        idx=0 if idx is None else (idx+packet.get('step',0))%len(channels)
+        channel=channels[idx]
+        user=channel.principal
+        info=dict(id=channel.display_id,user=(user.email or user.username)[:128],
+                  role=user.role,ip=str(channel.source)[:45],
+                  minutes=int((time.monotonic()-channel.authorized_at)/60))
+        if many:
+            info.update(total=len(channels),position=idx,visit=getattr(user,'auth_kind',None)=='physical_visit',
+                        joined=getattr(channel,'joined_ns',0))
+        return {'ok':True,'session':info}
 
     async def _client(self, reader, writer):
         try:
@@ -143,7 +160,7 @@ class PhysicalBroker:
                     return
                 if packet == {"op":"desk_notice"} and uid==0:
                     result = {"ok":True,"notice":self.gateway.visitors.desk_notice()}
-                elif isinstance(packet, dict) and packet.get("op") in ("session", "disconnect"):
+                elif isinstance(packet, dict) and packet.get("op") in ("session", "sessions", "disconnect"):
                     result = await self.local_session(packet, uid)
                 else:
                     result = self.decide(packet, uid)

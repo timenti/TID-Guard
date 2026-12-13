@@ -79,7 +79,7 @@ def run(focus,desk,nav,display,touch,sleeping):
         if not desk.log:journal=None
         if last=='journal':last=None
         minute=int(time.time()//60)
-        count=int(desk.live and not desk.offline)
+        count=0 if desk.offline else int(desk.live)
         view=('clock',minute,count) if sleeping else desk.view()
         buttons=desk.buttons()
         if view!=last:

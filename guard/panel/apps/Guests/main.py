@@ -40,8 +40,8 @@ def paint(ui,mode,row,progress,info,idx,count,lines,part,minutes=15,section=0,ma
     if mode=='listen':
         busy=info.get('busy') or info.get('blocked')
         img=ui.base('Гости',accent=MUTED if busy else GREEN)
-        ui.label((12,69),'Сеанс занят' if busy else 'Ожидание запроса',20,WHITE,True)
-        ui.label((12,96),'Откройте «Сеансы»' if busy else 'Оставьте этот экран открытым',16,MUTED)
+        ui.label((12,69),'Идёт проверка' if info.get('blocked') else 'Разовый вход занят' if busy else 'Ожидание запроса',20,WHITE,True)
+        ui.label((12,96),'Откройте защиту' if info.get('blocked') else 'По аккаунту войти можно' if busy else 'Оставьте этот экран открытым',16,MUTED)
         ui.button(BAR,'Гостевые аккаунты')
     elif mode=='settings':
         img=ui.base(f'Гость {idx+1} / {count}',True)

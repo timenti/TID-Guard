@@ -167,17 +167,19 @@ class Screen(Renderer):
             self.label((160,88),title,22,WHITE,True,center=True)
             self.label((160,125),hint,17,MUTED,center=True)
             return img
-        role = 'Владелец' if s['role']=='owner' else 'Гость'
+        role = 'Владелец' if s['role']=='owner' else 'Разовый' if s.get('visit') else 'Гость'
         m = s['minutes']
         age = f'{m} мин' if m < 60 else f'{m//60} ч {m%60:02}'
-        title = 'Отключить?' if confirm else f'{role} · {age}'
+        multi=s.get('total',1)>1
+        number=f"{s.get('position',0)+1}/{s.get('total',1)}"
+        title = 'Отключить?' if confirm else f'{number}  {role}' if multi else f'{role} · {age}'
         img = self.base(title,confirm,RED if confirm else GREEN)
         for n,line in enumerate(pages[page]):
             self.label((12,69+27*n),line,20 if n==0 else 17,WHITE if not n else MUTED,n==0,width=296)
         if confirm:
             self.slider(progress,False,s["user"]+" · "+s["ip"])
-        elif len(pages)>1:
-            self.button(LEFT,f'Далее  {page+1}/{len(pages)}')
+        elif len(pages)>1 or multi:
+            self.button(LEFT,'Следующий' if multi and page+1==len(pages) else f'Далее  {page+1}/{len(pages)}')
             self.button(RIGHT,'Отключить',RED)
         else:
             self.button(BAR,'Отключить сеанс',RED)

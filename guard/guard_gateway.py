@@ -374,7 +374,7 @@ class Gateway:
         self.mail = mail_client
         self.physical = physical or PhysicalBroker(config.approval_socket)
         self.channels: set[Channel] = set()
-        self.controller: Channel | None = None
+        self.controllers = {}
         self.control_lock = asyncio.Lock()
         self.visitors = Visitors(self)
         self.auth_slots = asyncio.Semaphore(2)
@@ -414,6 +414,38 @@ class Gateway:
         work.add_done_callback(lambda _: self.auth_slots.release())
         return await asyncio.shield(work)
 
+    @property
+    def controller(self):
+        # Compatibility with single-session status readers only.
+        return next(reversed(self.controllers.values()), None)
+
+    @staticmethod
+    def slot(user):
+        if user.role=='owner':
+            return ('owner',0)
+        if user.role=='guest':
+            if user.user_id==-1 and user.auth_kind=='physical_visit':
+                return ('visit',0)
+            if type(user.user_id) is int and user.user_id>0:
+                return ('guest',user.user_id)
+        raise AuthError('revoked')
+
+    def owns(self,ch):
+        return ch.principal is not None and self.controllers.get(self.slot(ch.principal)) is ch
+
+    def detach(self,ch):
+        if not self.owns(ch):
+            return False
+        del self.controllers[self.slot(ch.principal)]
+        return True
+
+    def attach(self,ch):
+        key=self.slot(ch.principal)
+        if key in self.controllers or ch.closing or ch.socket.closed:
+            raise AuthError('controller_busy')
+        self.controllers[key]=ch
+        ch.joined_ns=time.monotonic_ns()
+
     async def authorize(self, channel, principal):
         async with self.control_lock:
             if channel.closing or channel.socket.closed:
@@ -431,15 +463,6 @@ class Gateway:
                 except AuthError:
                     await channel.close('visit_denied')
                 return
-            previous = self.controller
-            if previous is not None and not previous.closing and previous is not channel:
-                if principal.role != "owner" and (
-                    previous.principal.role == "owner" or previous.principal.user_id != principal.user_id
-                ):
-                    raise AuthError("controller_busy")
-                await previous.close("replaced")
-            if channel.closing or channel.socket.closed:
-                return
             await self.finish_grant(channel,principal)
 
     async def finish_grant(self,channel,principal):
@@ -450,13 +473,24 @@ class Gateway:
             if channel.closing or channel.socket.closed or time.monotonic()>=channel.deadline:
                 await channel.close('expired')
                 return
+            previous=self.controllers.get(self.slot(principal))
+            if previous is not None:
+                if previous is channel:
+                    return
+                await previous.close('replaced')
+                if not await asyncio.to_thread(self.auth.is_current,principal):
+                    await channel.close('revoked')
+                    return
+                if channel.closing or channel.socket.closed or time.monotonic()>=channel.deadline:
+                    await channel.close('expired')
+                    return
             channel.principal = principal
             channel.nonce = ""
             channel.enrollment = None
             channel.flow = None
             channel.authorized_at = channel.last_activity = time.monotonic()
             channel.display_id = secrets.token_hex(16)
-            self.controller = channel
+            self.attach(channel)
             tid_events.record(self,"Вход",channel)
             await channel.send({
                 "type": "authorized", "username": principal.username, "email": principal.email, "role": principal.role,
@@ -556,8 +590,7 @@ class Channel:
         self.closing = True
         if self.gateway.visitors.pending is self:
             self.gateway.visitors.pending = None
-        if self.gateway.controller is self:
-            self.gateway.controller = None
+        if self.gateway.detach(self):
             tid_events.record(self.gateway,"Выход",self,reason)
         current = asyncio.current_task()
         tasks = [op.task for op in list(self.operations.values()) if op.task and op.task is not current]
@@ -645,7 +678,7 @@ class Channel:
         await self.close("disconnected")
 
     def require_authorized(self):
-        if self.closing or self.principal is None or self.gateway.controller is not self:
+        if self.closing or self.principal is None or not self.gateway.owns(self):
             raise ProtocolError("unauthorized")
         now = time.monotonic()
         if ((now >= self.visit_end if self.visit_end is not None else now - self.authorized_at >= self.gateway.config.session_seconds) or

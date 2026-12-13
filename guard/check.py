@@ -3,8 +3,10 @@ import asyncio
 from pathlib import Path
 import tempfile
 
-from guard_gateway import GuardConfig, create_app
-from guard_auth import AuthStore
+from guard_gateway import GuardConfig, create_app, GATEWAY
+from guard_auth import AuthStore, AuthError
+from types import SimpleNamespace
+import time
 from guard_history import History, page
 import guard_picker
 import guard_storage
@@ -25,6 +27,30 @@ async def check():
         assert [row[2] for row in rows] == ["Выход", "Вход", "Запуск"]
         config = GuardConfig("https://guard.example.org", "https://127.0.0.1", root)
         app = create_app(config, store)
+        gateway = app[GATEWAY]
+        gateway.physical.gateway = gateway
+        users = []
+        for uid, role in [(1, "owner"), (2, "guest"), (3, "guest"), (-1, "guest")]:
+            principal = SimpleNamespace(user_id=uid, role=role, email="", username="test",
+                                        auth_kind="physical_visit" if uid == -1 else "local")
+            channel = SimpleNamespace(principal=principal, closing=False, socket=SimpleNamespace(closed=False),
+                                      display_id=str(uid), source="192.0.2.1", authorized_at=time.monotonic())
+            gateway.attach(channel)
+            users.append(channel)
+        assert len(gateway.controllers) == 4 and all(gateway.owns(ch) for ch in users)
+        for ch in users:
+            try:
+                gateway.attach(ch)
+            except AuthError:
+                pass
+            else:
+                raise AssertionError("duplicate seat")
+        latest = (await gateway.physical.local_session({"op": "sessions"}, 0))["session"]
+        assert latest["total"] == 4 and latest["visit"]
+        older = (await gateway.physical.local_session({"op": "sessions", "id": latest["id"], "step": 1}, 0))["session"]
+        assert older["id"] == "3" and not older["visit"]
+        assert gateway.detach(users[2]) and not gateway.owns(users[2])
+        assert len(gateway.controllers) == 3 and gateway.owns(users[0])
         assert any(r.canonical == "/guard/channel" for r in app.router.resources())
         assert len(set(guest_policy.TOOLS)) == 12
         assert guard_monitors.monitor_target("/guard/monitors/topology", "")[0] == "/topology"

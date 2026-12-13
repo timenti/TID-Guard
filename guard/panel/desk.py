@@ -26,6 +26,7 @@ class Desk:
     def __init__(self):
         self.client=ApprovalClient()
         self.seen={}
+        self.last_joined=-1
         self.card=None
         self.log=False
         self.pos=self.sub=0
@@ -45,14 +46,14 @@ class Desk:
             self.live=False
             self.offline=True
     def update(self,request,s,notice,now):
-        self.live=bool(s)
+        self.live=s.get('total',1) if s else 0
         active={}
         if request:
             active[0]=(request.id,'Нужна проверка','Откройте Guard','Сверьте запрос на экране')
         if s:
             active[2]=(s['id'],'Новый сеанс',s['user'],s['ip'])
         if notice and 0<=now-notice['at']<60:
-            active[1]=(notice['at'],'Гостевой запрос',str(ipaddress.ip_address(notice['ip'])),'Отклонён · сеанс занят' if s else 'Отказано · нужен новый запрос')
+            active[1]=(notice['at'],'Гостевой запрос',str(ipaddress.ip_address(notice['ip'])),'Отказано · нужен новый запрос')
         if self.card:
             i,info,end=self.card
             if active.get(i)!=info or end<=now:self.card=None
@@ -60,6 +61,9 @@ class Desk:
             if self.seen.get(i)==info[0]:continue
             if self.card and self.card[0]==0:break
             if i==1 and self.card and self.card[0]==2 and now<self.card[2]-10:break
+            if i==2 and 'joined' in s:
+                if s['joined']<=self.last_joined:continue
+                self.last_joined=s['joined']
             self.seen[i]=info[0]
             self.card=(i,info,now+(14 if i==2 else 22))
             break

@@ -4,8 +4,10 @@ from approval import ApprovalError, ARM_DELAY
 from panel import Gesture, EXIT, LEFT, RIGHT, BAR, KNOB, MUTED
 
 
-def read_session(client):
-    reply = client._rpc({'op':'session'})
+def read_session(client, selected=None, step=0):
+    packet={'op':'sessions'}
+    if selected:packet.update(id=selected,step=step)
+    reply = client._rpc(packet)
     if reply.get('ok') is not True:
         return None, 'pending'
     s = reply['session']
@@ -14,6 +16,10 @@ def read_session(client):
     if (not all(isinstance(s[k],str) and s[k] and len(s[k]) <= limit
                 for k,limit in [('id',64),('user',128),('ip',45),('role',32)])
             or type(s['minutes']) is not int or s['minutes']<0):
+        raise ApprovalError('bad_session')
+    if (type(s.get('total')) is not int or type(s.get('position')) is not int
+            or not 0<=s['position']<s['total'] or type(s.get('visit')) is not bool
+            or type(s.get('joined')) is not int):
         raise ApprovalError('bad_session')
     return s,'active'
 
@@ -30,6 +36,7 @@ def sessions(client, display, touch, ui, *, guard=False):
 def _sessions(nav,client, display, touch, ui, *, guard=False):
     mode, page, last, drawn = 'list', 0, None, None
     s, state, pages = None, 'empty', []
+    step=0
     refresh = confirm_until = 0
     gesture = Gesture()
     while True:
@@ -40,9 +47,10 @@ def _sessions(nav,client, display, touch, ui, *, guard=False):
                 if req:
                     return req
             try:
-                new, state = read_session(client)
+                new, state = read_session(client, s and s['id'], step)
             except (ApprovalError,ValueError,TypeError,KeyError):
                 new, state = None,'offline'
+            step=0
             if identity(new) != identity(s):
                 mode,page = 'list',0
                 pages = ui.session_pages(new) if new else []
@@ -50,7 +58,8 @@ def _sessions(nav,client, display, touch, ui, *, guard=False):
             refresh = time.monotonic()+1.0
         if mode=='confirm' and time.monotonic() >= confirm_until:
             mode='list'
-        view = (identity(s),state,mode,page)
+        multi=bool(s and s['total']>1)
+        view = (identity(s),state,mode,page,s and s['total'],s and s['position'])
         changed = last != view
         if changed:
             gesture = Gesture()
@@ -67,9 +76,9 @@ def _sessions(nav,client, display, touch, ui, *, guard=False):
         else:
             buttons=[('exit',EXIT)]
             if s:
-                if len(pages)>1:
+                if len(pages)>1 or multi:
                     buttons.append(('page',LEFT))
-                buttons.append(('open',RIGHT if len(pages)>1 else BAR))
+                buttons.append(('open',RIGHT if len(pages)>1 or multi else BAR))
         action=nav.action(display,touch,gesture,buttons,ui,view,new_image,refresh-time.monotonic(),mode=='list')
         if action:
             if action=='exit':
@@ -78,13 +87,15 @@ def _sessions(nav,client, display, touch, ui, *, guard=False):
                 mode='list'
             if action=='page':
                 page=(page+1)%len(pages)
+                if page==0 and multi:
+                    step,refresh=1,0
             if action=='open':
                 mode='confirm'
                 confirm_until=time.monotonic()+18
             if action=='slide':
                 mode,refresh='list',0
                 try:
-                    current,_=read_session(client)
+                    current,_=read_session(client,s['id'])
                     if identity(current)!=identity(s) or time.monotonic()>=confirm_until:
                         message='Проверьте сеанс'
                     else:

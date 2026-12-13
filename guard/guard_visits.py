@@ -129,13 +129,14 @@ class Visitors:
             asyncio.create_task(ch.close('visit_denied'))
 
     def available(self):
-        return self.live() and self.gateway.controller is None
+        return self.live()
 
     async def request(self,ch,email=None,member=None):
         if not self.live() and not ch.closing and ch.deadline>time.monotonic():
             self.knock(ch.source)
         now=time.monotonic()
         if (not self.available() or self.pending or now < self.next_allowed or
+            (member is None and email is None and ('visit',0) in self.gateway.controllers) or
             ch.deadline<=now or (member is None and (ch.flow or ch.enrollment)) or ch.principal or ch.closing or
             ch.socket.closed or not ch.nonce or ch not in self.gateway.channels):
             raise AuthError('visit_denied')
@@ -208,6 +209,9 @@ class Visitors:
                 ch.deadline=time.monotonic()+180
                 await ch.send(dict(type='auth_notice',action='guest_signup'))
                 return True
+            if ('visit',0) in self.gateway.controllers:
+                self.reject()
+                return False
             if type(minutes) is not int or not 1<=minutes<=720:
                 return False
             # This live channel is the grant. It cannot be resumed on a different socket.
@@ -219,7 +223,7 @@ class Visitors:
             ch.authorized_at=ch.last_activity=time.monotonic()
             ch.display_id=secrets.token_hex(16)
             ch.tid_tools=policy.STANDARD
-            self.gateway.controller=ch
+            self.gateway.attach(ch)
             record(self.gateway,'Вход',ch,'Разовый · '+str(minutes)+' мин')
             expiry=time.time()+minutes*60
             try:
@@ -250,7 +254,7 @@ class Visitors:
                     self.until=time.monotonic()+1.6
                     self.prune()
                     ch=self.pending
-                    result=dict(ok=True,busy=self.gateway.controller is not None,
+                    result=dict(ok=True,busy=('visit',0) in self.gateway.controllers,
                                 blocked=self.gateway.physical._active() is not None,request=None)
                     if ch:
                         result['request']=dict(id=ch.visit_key,ip=ch.source,code=ch.visit_code,email=ch.ask_email,
@@ -276,7 +280,7 @@ class Visitors:
                     self.listed={}
                     async with self.gateway.control_lock:
                         ok=await asyncio.to_thread(set_automatic,self.gateway.auth,p['id'],p['version'],p['enabled'])
-                        current=self.gateway.controller
+                        current=self.gateway.controllers.get(('guest',p['id']))
                         if ok and not p['enabled'] and current and current.principal and current.principal.user_id==p['id']:
                             await current.close('revoked')
                     result={'ok':ok}
