@@ -1117,7 +1117,8 @@ class Channel:
             except ImportError:
                 raise ProtocolError("forbidden") from None
             if not policy.enabled(self,'storage'):raise ProtocolError('forbidden')
-            suffix = map_request(method, target, self.principal.role)
+            suffix = map_request(method, target, self.principal.role,
+                                 guest_read=self.principal.role == "guest" and self.visit_end is None)
             if config.exchange_base is None or suffix is None or not validate_body(method, suffix, body):
                 raise ProtocolError("forbidden")
             checked_target(suffix)

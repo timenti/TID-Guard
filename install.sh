@@ -3,6 +3,7 @@
 set -eu
 cd "$(dirname "$0")"
 if test "${1:-}" = --suite; then
+    test -f tools/suite.py || { echo "Use the full source release for --suite."; exit 1; }
     shift
     exec python3 -EBs tools/suite.py "$@"
 fi

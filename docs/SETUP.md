@@ -1,6 +1,8 @@
 [TID Guard](../README.md)　 / 　Установка　 / 　[Права](../SECURITY.md)
 
-# От новой NanoKVM Pro до первого ответа
+# Установка только моста MCP
+
+Для веб-панели, мониторов и файлов начните с [мастера комплекта](SUITE.md).
 
 Устанавливайте на **NanoKVM Pro**. Windows на подключённом компьютере не меняется. Релиз рассчитан на первое развёртывание без уже установленного Agent Core. На устройстве с действующей авторской сборкой не запускайте второй экземпляр.
 
@@ -14,19 +16,19 @@
 
 ## 1　Запустите мост
 
-Скачайте **tid-guard-0.2.0.tar.gz** и **SHA256SUMS** со [страницы релиза](https://github.com/timenti/TID-Guard/releases/tag/v0.2.0). Перенесите оба файла в отдельную папку на KVM. Если на ней есть `curl`, их можно скачать прямо из терминала KVM.
+Скачайте **tid-guard-0.3.0.tar.gz** и **SHA256SUMS** со [страницы релиза](https://github.com/timenti/TID-Guard/releases/tag/v0.3.0). Перенесите оба файла в отдельную папку на KVM. Если на ней есть `curl`, их можно скачать прямо из терминала KVM.
 
 ```sh
 mkdir -m 700 tid-release && cd tid-release
-release=https://github.com/timenti/TID-Guard/releases/download/v0.2.0
-curl -fLO "$release/tid-guard-0.2.0.tar.gz" && curl -fLO "$release/SHA256SUMS"
-sha256sum -c SHA256SUMS && tar -xzf tid-guard-0.2.0.tar.gz
+release=https://github.com/timenti/TID-Guard/releases/download/v0.3.0
+curl -fLO "$release/tid-guard-0.3.0.tar.gz" && curl -fLO "$release/SHA256SUMS"
+sha256sum -c SHA256SUMS && tar -xzf tid-guard-0.3.0.tar.gz
 ```
 
 Дождитесь **OK**. Прочитайте `install.sh`. В терминале администратора **на KVM** выполните одну команду.
 
 ```sh
-cd TID-Guard-0.2.0 && sh install.sh
+cd TID-Guard-0.3.0 && sh install.sh
 ```
 
 Мастер покажет пути установки и попросит напечатать `TID`. Он создаст отдельного пользователя без интерактивного входа, скопирует код и открытый сертификат. Сам мост работает без root. Далее введите локально ключ MCP устройства, ID туннеля и ключ OpenAI. При вводе ключей символы не отображаются.
@@ -66,7 +68,7 @@ cd TID-Guard-0.2.0 && sh install.sh
 
 Для нескольких аппаратных функций укажите нужные флаги в одном процессе администратора. Во время работы USB-сервера сброс HID блокируется. Для одобренного ISO требуется место под отдельную копию. Подключение загрузочного носителя может изменить следующую загрузку ПК.
 
-Файловый мост Windows, веб-клиент, TID и Guard собираются [отдельно](BUILD.md).
+Чтобы установить веб-клиент, Guard, дисплей и Windows вместе, начните с [единого мастера](SUITE.md).
 
 ### Дополнительно · ATX
 

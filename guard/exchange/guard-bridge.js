@@ -14,7 +14,7 @@
       if (parent === window || typeof parent.guardSession !== 'function') throw authError();
       const current = parent.guardSession();
       if (current?.state !== 'authorized') throw authError();
-      if (current.role !== 'owner') throw authError('Хранилище доступно только владельцу KVM.');
+      if (!['owner','guest'].includes(current.role)) throw authError('Доступ запрещён.');
       return current;
     } catch (error) { throw error?.status === 401 ? error : authError(); }
   }

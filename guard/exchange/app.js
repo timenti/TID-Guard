@@ -38,7 +38,7 @@ function volumeName(id=state.volume) {return volumeInfo(id)?.name||(id==='sd'?'S
 function volumeContext(entry) {return {volume:entry?.volume||state.volume,generation:entry?.volume?entry.generation||null:state.generation};}
 function sameVolume(a,b=volumeContext()) {return a.volume===b.volume&&(a.volume==='builtin'||(a.generation||null)===(b.generation||null));}
 function validVolumeId(id) {return typeof id==='string'&&/^(?:builtin|sd|host_[a-f0-9]{32}_[A-Za-z0-9_-]+)$/.test(id);}
-function can(action,id=state.volume) {const volume=volumeInfo(id);return !!volume?.available&&volume.capabilities?.[action]===true;}
+function can(action,id=state.volume) {if(!state.owner&&!['read','list','browse','download','preview'].includes(action))return false;const volume=volumeInfo(id);return !!volume?.available&&volume.capabilities?.[action]===true;}
 function requireVolume(context,action) {
   const volume=volumeInfo(context.volume);
   if(!volume?.available){const e=Error(volume?.reason||'Накопитель недоступен. Откройте раздел «Portable KVM» и проверьте подключение.');e.code='volume_unavailable';throw e;}

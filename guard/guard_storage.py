@@ -1,4 +1,4 @@
-"""Owner-only allowlist for the archived Storage r8 HTTP API.
+"""Owner routes and an opt-in, read-only guest subset of Storage r8.
 
 No login, logout, credential reveal, or Windows pairing-package export is proxied.
 Public single-file grants keep their existing separate /s/<capability> origin.
@@ -33,9 +33,10 @@ def _route(method: str, suffix: str) -> bool:
     return False
 
 
-def map_request(method: str, target: str, role: str) -> str | None:
+def map_request(method: str, target: str, role: str, *, guest_read=False) -> str | None:
     """Return upstream /api/... including validated query, or None on denial."""
-    if role != "owner" or method not in {"GET", "HEAD", "POST", "PUT"}:
+    visitor = role == "guest" and guest_read is True and method in {"GET", "HEAD"}
+    if (role != "owner" and not visitor) or method not in {"GET", "HEAD", "POST", "PUT"}:
         return None
     if not isinstance(target, str) or not target.startswith("/exchange/") or len(target) > 2048 or any(ord(c) < 32 for c in target):
         return None
@@ -52,6 +53,10 @@ def map_request(method: str, target: str, role: str) -> str | None:
             if not match or not _VOLUME_SUFFIX.fullmatch(match[2]):
                 return None
             logical, scoped = "/api" + match[2], True
+        if visitor and logical not in {"/api/volumes", "/api/preview-capabilities", "/api/preview/capabilities",
+                                       "/api/explorer", "/api/capacity", "/api/files"} and not re.fullmatch(
+                    rf"/api/files/{_ID}/(?:download|preview)", logical):
+            return None
         if not _route(method, logical):
             return None
         if re.search(r"%(?![0-9a-fA-F]{2})", parsed.query):
@@ -59,6 +64,8 @@ def map_request(method: str, target: str, role: str) -> str | None:
         pairs = parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True,
                           errors="strict", max_num_fields=16)
         query = dict(pairs)
+        if visitor and query.get("trash", "0") != "0":
+            return None
         if len(query) != len(pairs):
             return None
         allowed = {"volume_generation"} if scoped else set()

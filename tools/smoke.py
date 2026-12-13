@@ -1,5 +1,6 @@
 """Linux CI only. No systemd changes, mail delivery, hardware or existing profiles."""
 import asyncio
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -23,10 +24,23 @@ async def run(root):
     def at(path):
         return root / path.relative_to("/")
     app, files, cfg = map(at, (suite.APP, suite.FILES, suite.CONF))
+    subprocess.run(["systemd-analyze", "verify", *(at(suite.SYSTEM) / name for name in suite.UNITS)], check=True)
     for directory in (files, at(suite.STATE), at(suite.RUNTIME)):
         directory.mkdir(mode=0o700, parents=True)
     sys.path.insert(0, str(app / "storage"))
     from first_setup import initialize
+    import exchange_usb_guard
+    from exchange_core import ExchangeError
+    os.environ["TID_SUITE_STORAGE"] = "1"
+    with open("/etc/tid-suite/usb.lock", "rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            with exchange_usb_guard.usb_activity():
+                raise AssertionError("USB transfer should be paused during exclusive access")
+        except ExchangeError as error:
+            assert error.code == "hardware_busy"
+    with exchange_usb_guard.usb_activity():
+        pass
     storage = app / "storage"
     py = [sys.executable, "-EBs"]
     s3 = [*py, str(storage / "exchange_s3.py"), "--root", str(files)]

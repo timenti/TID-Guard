@@ -1,5 +1,5 @@
-from urllib.parse import urlsplit
 """Isolated local KVM production launcher. No local bootstrap-key generation."""
+from urllib.parse import urlsplit
 import argparse
 import json
 import os

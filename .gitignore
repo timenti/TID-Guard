@@ -8,6 +8,8 @@
 !/tid
 !/docs/
 !/docs/*.md
+!/docs/TID-Architecture.html
+!/tools/diagrams.cjs
 !/assets/
 !/assets/cover.png
 !/assets/login.gif
