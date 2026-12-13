@@ -343,9 +343,78 @@ class Exchange:
                 raise
             return self.status(actor,upload_id)
 
+    def _published_link(self, row):
+        if row['deleted']:
+            return None
+        parts = row['name'].split('/')
+        if not 1 <= len(parts) <= 32 or any(filename(p) != p for p in parts):
+            fail('unsafe_directory', 'Недопустимый путь публикации')
+        parent = self.ready
+        for component in parts[:-1]:
+            parent = parent / component
+            info = parent.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                fail('unsafe_directory', 'Недопустимая папка публикации')
+        return (parent / parts[-1]).lstat()
+
+    def _recover_device_numbers(self):
+        """Under the storage guard, repair only st_dev drift after a remount."""
+        # HTTP and S3 can start together. Serialize recovery, not normal I/O.
+        fd = os.open(self.objects, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            return self._reconcile_objects(os.fstat(fd).st_dev)
+        finally:
+            os.close(fd)
+
+    def _reconcile_objects(self, device):
+        if self.ready.stat().st_dev != device or self.root.stat().st_dev != device:
+            fail('unsafe_layout', 'Хранилище находится на разных накопителях')
+        with self._locked() as db:
+            rows = db.execute('SELECT * FROM objects WHERE purged=0 AND dev<>? ORDER BY size',
+                              (device,)).fetchall()
+        repaired = 0
+        for row in rows:
+            if not ID.fullmatch(row['id']) or not SHA.fullmatch(row['sha']):
+                continue
+            path = self.objects / row['id']
+            expected = (device, row['ino'], row['size'], row['mtime'])
+            try:
+                with os.fdopen(open_regular(path), 'rb') as src:
+                    before = os.fstat(src.fileno())
+                    if (identity(before) != expected or before.st_uid != os.geteuid()
+                            or stat.S_IMODE(before.st_mode) != 0o440):
+                        continue
+                    # Hash outside the metadata lock. Never adopt different bytes.
+                    digest = hashlib.sha256()
+                    for block in iter(lambda: src.read(BLOCK), b''):
+                        digest.update(block)
+                    if digest.hexdigest() != row['sha']:
+                        continue
+                    with self._locked() as db:
+                        current = db.execute('SELECT * FROM objects WHERE id=?', (row['id'],)).fetchone()
+                        if current != row:
+                            continue
+                        public = self._published_link(row)
+                        if public is not None and not os.path.samestat(public, before):
+                            continue
+                        after = os.fstat(src.fileno())
+                        if (not os.path.samestat(path.lstat(), before) or identity(after) != expected
+                                or after.st_ctime_ns != before.st_ctime_ns):
+                            continue
+                        db.execute('UPDATE objects SET dev=? WHERE id=? AND dev=?',
+                                   (device, row['id'], row['dev']))
+                        db.commit()
+                        repaired += 1
+            except (OSError, ExchangeError):
+                # Missing or untrusted objects stay blocked, independently of other files.
+                continue
+        return repaired
+
     def recover(self):
         # Explicit, guarded recovery. Read-only APIs never mutate storage.
         with self.storage_guard():
+            self._recover_device_numbers()
             with self._locked() as db:
                 rows=db.execute('SELECT id,actor FROM uploads').fetchall()
             for item in rows:

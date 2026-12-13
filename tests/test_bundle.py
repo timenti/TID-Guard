@@ -61,6 +61,62 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue(any("login-" in n and b"tid-shell.js" in b for n, b in data.items()))
         self.assertEqual(data['guard/guard_history.py'], data['guard/panel/guard_history.py'])
 
+    def test_guest_storage_download_routes(self):
+        sys.path.insert(0, str(bundle.ROOT / 'guard'))
+        from guard_storage import map_request
+        for volume in ('builtin', 'sd'):
+            request = f"/api/volumes/{volume}/files/{'b' * 32}/download?volume_generation={'a' * 32}"
+            for method in ('GET', 'HEAD'):
+                target = '/exchange' + request
+                self.assertEqual(map_request(method, target, 'guest', guest_files=True), request)
+                self.assertEqual(map_request(method, target, 'guest', guest_read=True), request)
+                self.assertIsNone(map_request(method, target, 'guest'))
+
+    @unittest.skipUnless(sys.platform == "linux", "Storage runs on Linux")
+    def test_storage_device_renumbering(self):
+        from io import BytesIO
+        import os
+        sys.path.insert(0, str(bundle.ROOT / 'storage'))
+        from exchange_tree import TreeExchange
+        from exchange_core import ExchangeError
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / 'storage'
+            store = TreeExchange(root, reserve_bytes=0)
+            body = b"abc" * 400000
+            checksum = hashlib.sha256(body).hexdigest()
+            def publish(name):
+                oid = store.begin_path('test', name.replace('/', '-'), name, len(body), checksum)['id']
+                store.append('test', oid, 0, BytesIO(body), len(body))
+                store.commit('test', oid)
+                return oid
+            good, changed, wrong_link, wrong_ino, trash = [
+                publish(name) for name in ('nested/good', 'changed', 'link', 'inode', 'trash')]
+            store.manage('delete', trash, request_id='discard')
+            with store._locked() as db:
+                db.execute("UPDATE objects SET dev=dev+32")
+                db.execute("UPDATE objects SET ino=ino+1 WHERE id=?", (wrong_ino,))
+                db.commit()
+            path = store.objects / changed
+            old = path.stat()
+            path.chmod(0o640)
+            path.write_bytes(b'X' * len(body))
+            os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+            path.chmod(0o440)
+            (store.ready / 'link').unlink()
+            (store.ready / 'link').symlink_to(store.objects / wrong_link)
+            store = TreeExchange(root, reserve_bytes=0)
+            self.assertEqual(b''.join(store.iter_download(object_id=good)), body)
+            self.assertEqual(b''.join(store.iter_download(object_id=good, start=1, end=5)), body[1:5])
+            self.assertEqual(store._recover_device_numbers(), 0)
+            for oid in (changed, wrong_link, wrong_ino):
+                with self.assertRaises(ExchangeError) as error:
+                    list(store.iter_download(object_id=oid))
+                self.assertEqual(error.exception.code, 'file_changed')
+            with self.assertRaises(ExchangeError):
+                list(store.iter_download(object_id=trash))
+            store.manage('restore', trash, request_id='restore', new_name='restored')
+            self.assertEqual(b''.join(store.iter_download(object_id=trash)), body)
+
     @unittest.skipUnless(sys.platform == "linux", "Storage runs on Linux")
     def test_storage_roundtrip(self):
         from io import BytesIO
