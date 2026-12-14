@@ -16,6 +16,36 @@ def page(file=FILE,before=0,limit=120):
                           (before or 2**63-1,limit)).fetchall()
 
 class History:
+    def import_files(self, rows):
+        labels = {
+            's3_ok': ('S3','Запрос выполнен'), 's3_denied': ('S3','Отказ в доступе'),
+            'share_ok': ('Storage','Скачивание по ссылке'),
+            'mode_off': ('S3','Доступ выключен'), 'mode_read': ('S3','Только чтение'),
+            'mode_full': ('S3','Полный доступ'),
+        }
+        if not isinstance(rows,list) or not rows or len(rows)>512:
+            return
+        with closing(sqlite3.connect(self.file,timeout=.3)) as db,db:
+            db.execute('CREATE TABLE IF NOT EXISTS file_cursor (id INTEGER PRIMARY KEY, last INTEGER)')
+            state=db.execute('SELECT last FROM file_cursor WHERE id=1').fetchone()
+            last=state[0] if state else 0
+            for entry in rows:
+                if not isinstance(entry,list) or len(entry)!=3:
+                    continue
+                seq,stamp,label=entry
+                if (type(seq) is not int or not last<seq<2**63 or type(stamp) is not int
+                        or not 0<stamp<4102444800 or not isinstance(label,str) or label not in labels):
+                    continue
+                kind,note=labels[label]
+                when=datetime.fromtimestamp(stamp,MSK).strftime('%d.%m.%Y %H:%M:%S')
+                who='Владелец' if label.startswith('mode_') else '—'
+                db.execute('INSERT INTO events(stamp,kind,who,role,ip,note,main) VALUES(?,?,?,?,?,?,0)',
+                           (when,kind,who,'—','—',note))
+                last=seq
+            if not state or state[0]!=last:
+                db.execute('INSERT OR REPLACE INTO file_cursor VALUES(1,?)',(last,))
+                db.execute('DELETE FROM events WHERE main=0 AND id<=(SELECT id FROM events WHERE main=0 ORDER BY id DESC LIMIT 1 OFFSET 5000)')
+
     def __init__(self,file=FILE):
         self.file=file
         self.last={}

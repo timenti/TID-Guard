@@ -19,7 +19,7 @@ _READ = {
     "/api/owner/uploads", "/api/grants", "/api/tokens",
 }
 _POST = {"/api/folders", "/api/entries/action", "/api/uploads", "/api/grants",
-         "/api/grants/revoke", "/api/tokens/revoke"}
+         "/api/grants/revoke", "/api/tokens/revoke", "/api/s3/policy"}
 _VOLUME_SUFFIX = re.compile(rf"/(?:explorer|capacity|files(?:/{_ID}/(?:download|preview|rename|delete|restore|purge))?|trash|uploads(?:/{_ID}(?:/(?:commit|abort))?)?|owner/uploads(?:/{_ID}/abort)?|folders|entries/action)\Z")
 
 

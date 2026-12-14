@@ -285,8 +285,15 @@ function renderWindowsStatus() {
 function renderNativeStatus() {
   $('native-drag-status').textContent=nativeBridge.available?'Это окно KVM Storage поддерживает перетаскивание файлов и папок прямо на рабочий стол. Всегда создаётся копия.':nativeBridge.present?'Сетевой диск KVM пока не подключён. После подключения перетаскивание на рабочий стол станет доступно автоматически.':'В браузере сохраняйте файлы кнопкой «Скачать». Файлы и папки можно перетаскивать в хранилище; перенос на рабочий стол доступен уже подключённому приложению KVM Storage.';
 }
+function ownerBridge() {
+  try{
+    const user=parent.guardSession?.();
+    if(parent===window||parent.location.origin!==location.origin||user?.state!=='authorized'||user.role!=='owner')return null;
+    return parent.chrome?.webview;
+  }catch{return null;}
+}
 function initializeNativeBridge() {
-  const bridge=window.chrome?.webview;if(!bridge?.postMessage||!bridge?.addEventListener)return;
+  const bridge=ownerBridge();if(!bridge?.postMessage||!bridge?.addEventListener)return;
   nativeBridge.present=true;
   bridge.addEventListener('message',event=>{
     const data=event.data;if(!data||data.protocol!==1)return;
@@ -304,7 +311,7 @@ function requestNativeCapabilities(force=false) {
   }
   if(!force&&nativeBridge.checkedAt&&now-nativeBridge.checkedAt<5000)return;
   nativeBridge.helloPending=true;nativeBridge.helloSentAt=now;
-  try{window.chrome.webview.postMessage({type:'portable-kvm.hello',protocol:1});}
+  try{ownerBridge().postMessage({type:'portable-kvm.hello',protocol:1});}
   catch{nativeBridge.helloPending=false;nativeBridge.available=false;nativeBridge.checkedAt=now;renderNativeStatus();}
 }
 function namespacePath(volume) {return volume?.namespace_path||(volume?.id==='builtin'?'Portable KVM/Встроенный накопитель':volume?.id==='sd'?'Portable KVM/SD-карта':null);}
@@ -322,7 +329,7 @@ async function dispatchNativeDrag(payload) {
       if(!current?.available||current.capabilities?.download!==true)throw Error('«'+volumeName(entry.volume)+'» недоступен. Откройте накопитель заново.');
       if(!sameVolume(entry,{volume:current.id,generation:current.generation||null})||String(namespacePath(current)).replace(/\/$/,'')!==String(entry.namespace_path).replace(/\/$/,''))throw Error('Подключение накопителя изменилось. Обновите список и выберите файлы заново.');
     }
-    nativeBridge.pending.phase='active';window.chrome.webview.postMessage(payload);
+    nativeBridge.pending.phase='active';ownerBridge().postMessage(payload);
   }catch(error){
     if(nativeBridge.pending?.requestId!==payload.requestId)return;nativeBridge.pending=null;finishInternalDrag();message(error.name==='AbortError'?'Не удалось быстро проверить накопитель. Повторите перетаскивание после проверки связи.':error.message,true);
   }finally{clearTimeout(timeout);clearTimeout(progress);}
@@ -703,7 +710,25 @@ async function loadS3() {
   $('s3-unavailable').hidden=true;$('s3-setup').hidden=false;const fields=$('s3-fields');fields.replaceChildren();
   let endpoint=config.endpoint||'';try{const u=new URL(endpoint);const path=u.pathname.replace(/\/+$/,'');if(!path||path==='/'){u.pathname='/'+encodeURIComponent(config.bucket);endpoint=u.href;}}catch{}
   for(const [label,value] of [['Endpoint · адрес сервера',endpoint],['Bucket · хранилище',config.bucket],['Region · регион',config.region],['Access Key ID · ключ доступа',config.key_id]]){const row=el('div',undefined,'connection-field'),main=el('div',undefined,'connection-field-main');main.append(el('div',label,'connection-field-label'),el('div',value||'—','connection-field-value'));const copy=iconButton('copy','Скопировать '+label.split(' · ')[0],()=>copyText(value||''));copy.disabled=!value;row.append(main,copy);fields.append(row);}
-  fields.append(el('p','Секретные ключи через этот вход не выдаются. Уже настроенные подключения продолжают работать.','setup-note'));
+  if(config.policy){
+    const policy=config.policy, modes={full:'Полный доступ',read:'Только чтение',off:'Выключено'};
+    const row=el('div',undefined,'connection-field'),main=el('div',undefined,'connection-field-main');
+    main.append(el('div','Доступ по S3','connection-field-label'),el('div',modes[policy.mode],'connection-field-value'));
+    row.append(main);fields.append(row);
+    fields.append(el('p','Режим действует для всех клиентов S3, включая проводник Windows. Изменения применяются к новым запросам.','setup-note'));
+    for(const [mode,label] of Object.entries(modes)){
+      if(mode===policy.mode)continue;
+      const b=el('button',label,'connection-option');b.type='button';
+      b.onclick=()=>invoke(async()=>{
+        if(!confirm('Установить режим «'+label+'» для всех клиентов S3?'))return;
+        b.disabled=true;
+        try{await api('/api/s3/policy',{method:'POST',body:{mode,revision:policy.revision}});}
+        finally{b.disabled=false;state.s3=null;if(state.view==='phone')await loadS3();}
+      });
+      fields.append(b);
+    }
+  }
+  fields.append(el('p','Секретные ключи через этот вход не выдаются.','setup-note'));
 }
 async function refreshTransfers(append=false) {
   const context=volumeContext(),ticket=navigationTicket(),j=await api(state.owner?'/api/owner/uploads?offset='+(append?state.transferOffset:0):'/api/uploads',context);

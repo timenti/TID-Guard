@@ -85,19 +85,25 @@ def stage(base, args, fingerprint):
         for name, raw in windows.items():
             z.writestr(name, raw)
     write(at(CONF) / "usb.lock", b"")
-    guard = dict(origin="https://" + hosts[0], static_root=str(at(APP) / "guard/web"),
+    guard = dict(origin="https://" + hosts[0], storage_origin="https://" + hosts[1],
+                 static_root=str(at(APP) / "guard/web"),
                  native_base=f"https://127.0.0.1:{args.native_port}",
                  native_tls_fingerprint=fingerprint, client_ip_header="X-TID-Client",
                  exchange_base="http://127.0.0.1:28445", exchange_static_root=str(at(APP) / "guard/exchange"),
                  auth_db=str(at(STATE) / "auth.sqlite3"), approval_socket=str(at(RUNTIME) / "approval.sock"),
                  smtp=dict(host=args.smtp_host, sender=args.sender, username=args.smtp_user))
-    storage = dict(allowed_hosts=hosts[:2], allowed_origins=["https://" + h for h in hosts[:2]],
+    storage = dict(guard_only=True, allowed_hosts=hosts[:2], allowed_origins=["https://" + h for h in hosts[:2]],
                    s3_config_path=str(at(FILES) / "s3.json"), public_origin="https://" + hosts[1])
     write(at(CONF) / "guard.json", json.dumps(guard, indent=2))
     write(at(CONF) / "storage.json", json.dumps(storage, indent=2))
     proxy = []
-    for host, port in zip(hosts, (28700, 28445, 28502)):
-        proxy.append(f"{host} {{\n    reverse_proxy 127.0.0.1:{port} {{\n"
+    for host, port in zip(hosts, (28700, 28700, 28502)):
+        links = ""
+        if host == hosts[1]:
+            links = ("    @share {\n        method GET HEAD\n"
+                     "        path_regexp share ^/s/[A-Za-z0-9_-]{43}$\n    }\n"
+                     "    handle @share {\n        reverse_proxy 127.0.0.1:28445\n    }\n")
+        proxy.append(f"{host} {{\n{links}    reverse_proxy 127.0.0.1:{port} {{\n"
                      "        header_up X-TID-Client {remote_host}\n    }\n}\n")
     write(at(CONF) / "Caddyfile", "\n".join(proxy))
     store_config = f"ReadWritePaths={FILES}\nEnvironment=TID_SUITE_STORAGE=1"

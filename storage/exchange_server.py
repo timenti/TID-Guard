@@ -54,8 +54,15 @@ def upload_result(value):
 
 
 class Application:
-    def __init__(self,store,auth,*,allowed_hosts,allowed_origins,public_origin=None,cookie_secure=True,s3_config_path=None,volume_registry=None):
+    def __init__(self,store,auth,*,allowed_hosts,allowed_origins,public_origin=None,cookie_secure=True,s3_config_path=None,volume_registry=None,guard_only=False):
         self.store,self.auth=store,auth
+        if type(guard_only) is not bool:
+            raise ValueError('Invalid guard_only')
+        self.guard_id = None
+        if guard_only:
+            self.guard_id = (store.meta / 'guard-token.id').read_text(encoding='ascii').strip()
+            if not re.fullmatch('[a-f0-9]{32}', self.guard_id):
+                raise ValueError('Invalid Guard identity')
         self.allowed_hosts=set(allowed_hosts); self.allowed_origins=set(allowed_origins)
         self.public_origin=public_origin; self.cookie_secure=cookie_secure
         self.s3_config_path=s3_config_path
@@ -194,6 +201,9 @@ class Handler(BaseHTTPRequestHandler):
             token=cookie[COOKIE].value if COOKIE in cookie else ''
             identity=self.app.auth.session(token)
         if identity is None: fail('unauthorized','Требуется вход')
+        if self.app.guard_id is not None and (identity['kind'] != 'token'
+                or identity.get('token_id') != self.app.guard_id or identity['role'] != 'owner'):
+            fail('forbidden','Требуется TID Guard')
         if write:
             self._origin()
             if identity['kind']=='session':
@@ -283,7 +293,14 @@ class Handler(BaseHTTPRequestHandler):
             self._host(); parsed=urlsplit(self.path); path=parsed.path
             if len(self.path)>2048: fail('invalid_path','Слишком длинный адрес')
             if self.command in {'GET','HEAD'} and re.fullmatch(r'/s/[A-Za-z0-9_-]{43}',path):
-                self._download(token=path.rsplit('/',1)[1]); return
+                self._download(token=path.rsplit('/',1)[1])
+                if self.command=='GET':
+                    with self.app.store._locked() as db:
+                        self.app.store.file_event(db,'share_ok')
+                        db.commit()
+                return
+            if self.app.guard_id is not None and (path=='/api/login' or not path.startswith('/api/')):
+                fail('forbidden','Требуется TID Guard')
             if self.command in {'GET','HEAD'} and path in {'/','/app.js','/sha256.js','/style.css'}:
                 name={'/':'index.html','/app.js':'app.js','/sha256.js':'sha256.js','/style.css':'style.css'}[path]
                 raw=(ASSETS/name).read_bytes(); kind='text/html' if name.endswith('.html') else 'text/css' if name.endswith('.css') else 'text/javascript'
@@ -296,6 +313,18 @@ class Handler(BaseHTTPRequestHandler):
                 flags='; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800'+('; Secure' if self.app.cookie_secure else '')
                 self._json(200,{'ok':True,'csrf':csrf},{'Set-Cookie':COOKIE+'='+token+flags}); return
             who=self._identity(write=self.command in {'POST','PUT'})
+            if path in ('/api/guard/audit','/api/s3/policy'):
+                self._owner(who)
+                if not self.app.guard_id or parsed.query:
+                    fail('forbidden','Требуется TID Guard')
+                if path=='/api/s3/policy' and self.command=='POST':
+                    policy=self.app.store.set_file_policy(self._body())
+                    self._json(200,dict(ok=True,policy=policy)); return
+                if path=='/api/guard/audit' and self.command=='GET':
+                    with self.app.store._locked() as db:
+                        events=[tuple(r) for r in db.execute('SELECT id,stamp,kind FROM guard_file_events ORDER BY id')]
+                    self._json(200,dict(ok=True,events=events)); return
+                fail('forbidden','Недоступно')
             actor=who['actor']; body=None
             # Resolve once per request; never swap the application-global builtin store.
             # Authentication and S3 remain global; removable storage is owner-only.
@@ -332,7 +361,8 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(200,dict(ok=True,**preview_capabilities())); return
                 if path=='/api/s3/config':
                     self._owner(who)
-                    self._json(200,dict(ok=True,**owner_config(self.app.s3_config_path))); return
+                    policy=self.app.store.file_policy() if self.app.guard_id else None
+                    self._json(200,dict(ok=True,policy=policy,**owner_config(self.app.s3_config_path))); return
                 if path=='/api/windows/status':
                     self._owner(who)
                     self._json(200,dict(ok=True,**self.app.windows.status())); return
@@ -464,7 +494,7 @@ def main():
         context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); context.minimum_version=ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(cfg['tls_cert'],cfg['tls_key'])
     if not ipaddress.ip_address(host).is_loopback and context is None: raise SystemExit('Сетевой listener требует TLS; HTTP допускается только на loopback за локальным HTTPS proxy.')
-    app=Application(store,auth,allowed_hosts=cfg.get('allowed_hosts',['127.0.0.1','localhost']),allowed_origins=cfg.get('allowed_origins',[]),public_origin=cfg.get('public_origin'),s3_config_path=cfg.get('s3_config_path'))
+    app=Application(store,auth,allowed_hosts=cfg.get('allowed_hosts',['127.0.0.1','localhost']),allowed_origins=cfg.get('allowed_origins',[]),public_origin=cfg.get('public_origin'),s3_config_path=cfg.get('s3_config_path'),guard_only=cfg.get('guard_only',False))
     server=Server((host,int(cfg.get('port',28445))),app,context)
     try: server.serve_forever()
     finally: server.server_close(); app.close()

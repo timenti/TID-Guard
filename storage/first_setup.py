@@ -21,7 +21,8 @@ def initialize(root, setup, out, password=None):
     auth = Auth(store.meta)
     if password is not None:
         auth.set_password("owner", password)
-    auth.provision_token("Guard", out / "exchange-owner", "owner")
+    grant = auth.provision_token("Guard", out / "exchange-owner", "owner")
+    (store.meta / "guard-token.id").write_text(grant["token_id"], encoding="ascii")
     windows = WindowsSetup(store, VolumeRegistry(store).hosts, root / "s3.json")
     with ZipFile(BytesIO(windows.bundle())) as package:
         profile = package.read("Windows-connection.json")
@@ -36,12 +37,8 @@ def initialize(root, setup, out, password=None):
 
 
 if __name__ == "__main__":
-    import getpass
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     parser.add_argument("setup", type=Path)
     args = parser.parse_args()
-    secret = getpass.getpass("Новый пароль владельца Storage (owner) → ")
-    if len(secret) < 16 or secret != getpass.getpass("Повторите пароль Storage → "):
-        raise SystemExit("Нужны два одинаковых пароля от 16 символов.")
-    initialize(args.root, args.setup, args.root / "first", secret)
+    initialize(args.root, args.setup, args.root / "first")

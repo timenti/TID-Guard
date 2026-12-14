@@ -91,8 +91,41 @@ async def run(root):
                                          origin="https://" + hosts[0]) as ws:
                 greeting = await ws.receive_json()
                 assert greeting["type"] == "hello" and greeting["ownerSetup"] is True
-            async with client.get("http://127.0.0.1:28445/", headers={"Host": hosts[1]}) as response:
-                assert response.status == 200 and await response.read() == (storage / "web/index.html").read_bytes()
+            async with client.get(base + '/', headers={'Host': hosts[1]}) as response:
+                assert response.status == 200 and b'storage-entry.js' in await response.read()
+            async with client.ws_connect(base + '/guard/channel', headers={'Host':hosts[1]},
+                                         origin='https://' + hosts[1]) as ws:
+                assert (await ws.receive_json())['type']=='hello'
+            api='http://127.0.0.1:28445'
+            async with client.get(api+'/', headers={'Host':hosts[1]}) as response:
+                assert response.status==403
+            async with client.post(api+'/api/login', headers={'Host':hosts[1]},json={}) as response:
+                assert response.status==403
+            # Only the disposable installer profile under this temporary directory is used.
+            guard={'Host':hosts[0],'Authorization':'Bearer '+json.loads((first/'exchange-owner').read_text())['token']}
+            async with client.get(api+'/api/volumes',headers=guard) as response:
+                assert response.status==200 and (await response.json())['ok']
+            from botocore.auth import S3SigV4Auth
+            from botocore.awsrequest import AWSRequest
+            from botocore.credentials import Credentials
+            sample=json.loads((files/'s3.json').read_text())
+            signer=S3SigV4Auth(Credentials(sample['access_key'],sample['secret_key']),'s3',sample['region'])
+            async def signed(method,expected):
+                path='/storage/tid-check.txt'
+                payload=b'Guard test' if method=='PUT' else b''
+                request=AWSRequest(method=method,url='https://'+hosts[2]+path,data=payload,headers={'Host':hosts[2]})
+                signer.add_auth(request)
+                async with client.request(method,'http://127.0.0.1:28502'+path,headers=dict(request.headers),data=payload) as reply:
+                    assert reply.status==expected,(method,reply.status,expected)
+                    if method=='GET' and expected==200: assert await reply.read()==b'Guard test'
+            await signed('PUT',200)
+            for revision,mode in enumerate(('read','off','full')):
+                async with client.post(api+'/api/s3/policy',headers=guard,json={'mode':mode,'revision':revision}) as response:
+                    assert response.status==200 and (await response.json())['policy']['mode']==mode
+                await signed('GET',403 if mode=='off' else 200)
+                if mode!='full': await signed('PUT',403)
+            async with client.get(api+'/api/guard/audit',headers=guard) as response:
+                assert {'s3_ok','mode_full','mode_off','mode_read'}<={r[2] for r in (await response.json())['events']}
         print("OK: new install, paired Windows package, Guard, LCD socket, Storage, S3 and web assets")
     finally:
         for process in procs:

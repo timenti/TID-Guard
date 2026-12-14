@@ -116,6 +116,11 @@ class Exchange:
             CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY,kind TEXT NOT NULL,
               object_id TEXT NOT NULL,old_name TEXT NOT NULL,new_name TEXT,state TEXT NOT NULL);
             CREATE UNIQUE INDEX IF NOT EXISTS pending_operation ON operations(object_id) WHERE state='pending';
+            CREATE TABLE IF NOT EXISTS guard_file_policy(
+              id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL, revision INTEGER NOT NULL);
+            INSERT OR IGNORE INTO guard_file_policy VALUES(1,'full',0);
+            CREATE TABLE IF NOT EXISTS guard_file_events(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, stamp INTEGER NOT NULL, kind TEXT NOT NULL);
             """)
             db.commit()
         key_path = self.meta / "grant.key"
@@ -447,6 +452,36 @@ class Exchange:
         if type(limit) is not int or not 1<=limit<=1000 or type(offset) is not int or offset<0: fail('invalid_page','Неверная страница списка')
         with self._locked() as db:
             return [dict(r) for r in db.execute('SELECT id,name,size,sha,deleted FROM objects WHERE deleted=? AND purged=0 ORDER BY name_key,id LIMIT ? OFFSET ?',(int(deleted),limit,offset)).fetchall()]
+
+    def file_policy(self):
+        with self._locked() as db:
+            row = db.execute('SELECT mode,revision FROM guard_file_policy WHERE id=1').fetchone()
+            if not row or row['mode'] not in ('full','read','off'):
+                fail('forbidden','Нет политики доступа S3')
+            return dict(row)
+
+    def set_file_policy(self, body):
+        if (not isinstance(body,dict) or set(body) != {'mode','revision'}
+                or body['mode'] not in ('full','read','off') or type(body['revision']) is not int
+                or not 0 <= body['revision'] < 2**63-1):
+            fail('invalid_body','Проверьте режим S3')
+        with self._locked() as db:
+            changed = db.execute('UPDATE guard_file_policy SET mode=?,revision=revision+1 WHERE id=1 AND revision=?',
+                                 (body['mode'],body['revision']))
+            if changed.rowcount != 1:
+                fail('file_changed','Настройки изменились. Обновите страницу')
+            self.file_event(db,'mode_'+body['mode'],group=False)
+            db.commit()
+        return {'mode':body['mode'],'revision':body['revision']+1}
+
+    def file_event(self, db, kind, *, group=True):
+        # A burst of requests from Explorer produces one event, without paths or credentials.
+        now = int(self.clock())
+        if group and db.execute('SELECT 1 FROM guard_file_events WHERE kind=? AND stamp BETWEEN ? AND ? LIMIT 1',
+                                (kind,now-300,now)).fetchone():
+            return
+        event = db.execute('INSERT INTO guard_file_events(stamp,kind) VALUES(?,?)',(now,kind))
+        db.execute('DELETE FROM guard_file_events WHERE id<=?',(event.lastrowid-512,))
 
     def _object(self, db, oid, deleted=False):
         if not isinstance(oid,str) or not ID.fullmatch(oid): fail('unavailable','Файл недоступен')

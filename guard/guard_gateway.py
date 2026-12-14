@@ -172,6 +172,7 @@ class GuardConfig:
     client_ip_header: str | None = None
     approval_socket: str | None = None
     picker_socket: str | None = None
+    storage_origin: str | None = None
 
     def __post_init__(self):
         origin = urlsplit(self.origin)
@@ -179,6 +180,13 @@ class GuardConfig:
                 origin.query or origin.fragment or origin.username or origin.password or
                 any(c.isspace() for c in self.origin)):
             raise ValueError("origin must be an exact HTTPS origin without a trailing slash")
+        if self.storage_origin is not None:
+            peer = urlsplit(self.storage_origin)
+            if (not self.exchange_base or not self.exchange_static_root or not peer.hostname
+                    or peer.username is not None or peer.password is not None
+                    or self.storage_origin != 'https://' + peer.netloc
+                    or self.storage_origin == self.origin or any(c.isspace() for c in peer.netloc)):
+                raise ValueError('Expected an exact, separate Storage HTTPS origin')
         for value in (self.native_base, self.exchange_base):
             if value is not None:
                 check_loopback_base(value)
@@ -250,7 +258,7 @@ def accepted_origin(config, origin, host):
         parsed = urlsplit(origin)
         if parsed.netloc != host:
             return False
-        if origin == config.origin:
+        if origin == config.origin or (config.storage_origin and origin == config.storage_origin):
             return True
         if (not config.allow_local_origins or parsed.scheme != "https" or parsed.path or
                 parsed.query or parsed.fragment or parsed.username or parsed.password or
@@ -380,6 +388,21 @@ class Gateway:
         self.auth_slots = asyncio.Semaphore(2)
         self.http: aiohttp.ClientSession | None = None
         self.connection_rates = OrderedDict()
+        self.file_audit_task = None
+
+    async def file_audit(self):
+        url = self.config.exchange_base.rstrip('/') + '/api/guard/audit'
+        while True:
+            try:
+                async with self.http.get(url, headers=self.config.exchange_headers,
+                        allow_redirects=False,timeout=aiohttp.ClientTimeout(total=4)) as response:
+                    if response.status == 200 and 0 < (response.content_length or 0) <= 65536:
+                        data = await response.json()
+                        if isinstance(data,dict):
+                            await asyncio.to_thread(self.history.import_files,data.get('events'))
+            except (OSError, aiohttp.ClientError, TimeoutError, ValueError, tid_events.sqlite3.Error):
+                pass
+            await asyncio.sleep(30)
 
     async def startup(self, _app):
         # aiohttp's WS handshake normally follows redirects. Block those too,
@@ -397,8 +420,13 @@ class Gateway:
             await self.mail.start()
         self.physical.gateway = self
         await self.physical.start()
+        if self.config.storage_origin and self.history is not None:
+            self.file_audit_task = asyncio.create_task(self.file_audit())
 
     async def shutdown(self, _app):
+        if self.file_audit_task:
+            self.file_audit_task.cancel()
+            await asyncio.gather(self.file_audit_task,return_exceptions=True)
         await asyncio.gather(*(channel.close("shutdown") for channel in list(self.channels)), return_exceptions=True)
         if self.http:
             await self.http.close()
@@ -491,7 +519,7 @@ class Gateway:
             channel.authorized_at = channel.last_activity = time.monotonic()
             channel.display_id = secrets.token_hex(16)
             self.attach(channel)
-            tid_events.record(self,"Вход",channel)
+            tid_events.record(self,"Вход",channel,note="Storage" if getattr(channel,'files_only',False) else "KVM")
             await channel.send({
                 "type": "authorized", "username": principal.username, "email": principal.email, "role": principal.role,
                 "expiresAt": datetime.fromtimestamp(time.time() + self.config.session_seconds, timezone.utc).isoformat(),
@@ -528,6 +556,7 @@ class Gateway:
             raise web.HTTPTooManyRequests(headers={"Retry-After": "5"})
         socket = web.WebSocketResponse(max_msg_size=MAX_JSON, heartbeat=20, timeout=1, compress=False)
         channel = Channel(self, socket, source)
+        channel.files_only = origins[0] == self.config.storage_origin
         self.channels.add(channel)
         try:
             await socket.prepare(request)
@@ -922,6 +951,8 @@ class Channel:
         elif kind == "request":
             await self.request(packet)
         elif kind == "open":
+            if getattr(self,'files_only',False):
+                raise ProtocolError('forbidden')
             await self.open(packet)
         elif kind == "data":
             identifier = checked_id(packet.get("id"))
@@ -1012,6 +1043,8 @@ class Channel:
         streaming = packet.get("stream", False)
         if type(streaming) is not bool:
             raise ProtocolError("invalid_message")
+        if getattr(self,'files_only',False) and not path.startswith('/exchange/'):
+            return await self.storage_denied(identifier, streaming, path)
         if path.startswith('/guard/history/'):
             if (self.principal.role != 'owner' or self.visit_end is not None or method != 'GET'
                     or query or body or streaming or identifier in self.operations
@@ -1167,6 +1200,9 @@ class Channel:
                 except (TypeError, ValueError, RecursionError):
                     return await self.storage_denied(identifier, streaming, path)
             checked_target(suffix)
+            if not getattr(self,'storage_logged',False):
+                tid_events.record(self.gateway, 'Storage', self, note='Открытие хранилища')
+                self.storage_logged = True
             url = config.exchange_base.rstrip("/") + suffix
             fixed_headers, ssl = config.exchange_headers, True
         else:
@@ -1468,6 +1504,11 @@ async def static_file(request):
     candidate = (root / relative).resolve()
     if not candidate.is_relative_to(root) or not candidate.is_file():
         raise web.HTTPNotFound()
+    if (config.storage_origin and 'https://' + request.host == config.storage_origin
+            and root == Path(config.static_root).resolve() and relative == 'index.html'):
+        html = candidate.read_text(encoding='utf-8').replace(
+            '</head>', '<script type="module" src="./assets/storage-entry.js"></script></head>')
+        return web.Response(text=html,content_type='text/html',headers=SECURITY_HEADERS)
     return web.FileResponse(candidate, headers=SECURITY_HEADERS)
 
 

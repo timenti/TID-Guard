@@ -400,9 +400,15 @@ class S3Application:
         from exchange_s3_namespace import KVMNamespace
         self.namespace=KVMNamespace(self,volume_registry=volume_registry)
     def config(self): return load_config(self.config_path)
+    def authorize(self, method):
+        mode = self.store.file_policy()['mode']
+        if mode == 'off' or (mode == 'read' and method not in ('GET','HEAD')):
+            error('AccessDenied','S3 operation disabled by owner',403)
     def record(self,operation,status,code,body,declared=0,part_count=0):
         try:
             with self.store._locked() as db:
+                if 200 <= status < 300 or status == 403:
+                    self.store.file_event(db,'s3_ok' if status < 300 else 's3_denied')
                 db.execute('INSERT INTO s3_diagnostics(at,operation,status,error,body_bytes,declared_body_bytes,part_count) VALUES(?,?,?,?,?,?,?)',(time.time(),operation,status,code,body,declared,part_count))
                 db.execute('DELETE FROM s3_diagnostics WHERE id < (SELECT COALESCE(MAX(id),0)-100 FROM s3_diagnostics)'); db.commit()
         except Exception: pass
@@ -435,6 +441,7 @@ class S3Handler(BaseHTTPRequestHandler):
     def handle_expect_100(self):
         try:
             cfg=self.app.config(); self.auth=authenticate(self.command,self.path,self.headers,cfg)
+            self.app.authorize(self.command)
             self._framing()
             self.send_response_only(100); self.end_headers(); return True
         except (S3Error,ExchangeError,ValueError,OSError) as exc:
@@ -708,7 +715,9 @@ class S3Handler(BaseHTTPRequestHandler):
     def _dispatch(self):
         self.response_started=False; self.request_id=secrets.token_hex(12); self.status=500; self.error_code=''; self.operation='authenticate'; self.body_bytes=0; self.declared_body_bytes=0; self.part_count=0
         try:
-            cfg=self.app.config(); self.auth=authenticate(self.command,self.path,self.headers,cfg); self._framing(); q=self._query()
+            cfg=self.app.config(); self.auth=authenticate(self.command,self.path,self.headers,cfg)
+            self.app.authorize(self.command)
+            self._framing(); q=self._query()
             route=self.auth['path'].lstrip('/'); bucket,sep,key=route.partition('/')
             if not bucket:
                 if self.command not in {'GET','HEAD'}: error('MethodNotAllowed','Bucket creation is disabled',405)
