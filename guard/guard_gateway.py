@@ -498,6 +498,9 @@ class Gateway:
                 await channel.close('expired')
                 return
             channel.tid_tools=await asyncio.to_thread(policy.tools,self.auth,principal) if principal.role=='guest' else ()
+            if getattr(channel,'files_only',False) and principal.role=='guest' and 'storage' not in channel.tid_tools:
+                await channel.close('visit_denied')
+                return
             if channel.closing or channel.socket.closed or time.monotonic()>=channel.deadline:
                 await channel.close('expired')
                 return

@@ -16,19 +16,19 @@
 
 ## 1　Запустите мост
 
-Скачайте **tid-guard-0.4.5.tar.gz** и **SHA256SUMS** со [страницы релиза](https://github.com/timenti/TID-Guard/releases/tag/v0.4.5). Перенесите оба файла в отдельную папку на KVM. Если на ней есть `curl`, их можно скачать прямо из терминала KVM.
+Скачайте [исходники 0.4.8](https://github.com/timenti/TID-Guard/archive/refs/tags/v0.4.8.tar.gz) или выполните команды в терминале NanoKVM.
 
 ```sh
 mkdir -m 700 tid-release && cd tid-release
-release=https://github.com/timenti/TID-Guard/releases/download/v0.4.5
-curl -fLO "$release/tid-guard-0.4.5.tar.gz" && curl -fLO "$release/SHA256SUMS"
-sha256sum -c SHA256SUMS && tar -xzf tid-guard-0.4.5.tar.gz
+release=https://github.com/timenti/TID-Guard/archive/refs/tags/v0.4.8.tar.gz
+curl -fL "$release" -o tid.tar.gz && tar -xzf tid.tar.gz
+cd TID-Guard-0.4.8 && python3 tools/bundle.py --check
 ```
 
-Дождитесь **OK**. Прочитайте `install.sh`. В терминале администратора **на KVM** выполните одну команду.
+Дождитесь успешной проверки манифеста. Прочитайте `install.sh`. В терминале администратора **на KVM** выполните одну команду.
 
 ```sh
-cd TID-Guard-0.4.5 && sh install.sh
+sh install.sh
 ```
 
 Мастер покажет пути установки и попросит напечатать `TID`. Он создаст отдельного пользователя без интерактивного входа, скопирует код и открытый сертификат. Сам мост работает без root. Далее введите локально ключ MCP устройства, ID туннеля и ключ OpenAI. При вводе ключей символы не отображаются.

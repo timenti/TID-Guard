@@ -24,6 +24,11 @@ async def run(root):
     def at(path):
         return root / path.relative_to("/")
     app, files, cfg = map(at, (suite.APP, suite.FILES, suite.CONF))
+    proxy=(cfg/'Caddyfile').read_text()
+    assert proxy.count('reverse_proxy 127.0.0.1:28700') == 2
+    assert proxy.count('reverse_proxy 127.0.0.1:28445') == 1
+    assert 'handle @share' in proxy and 'method GET HEAD' in proxy
+    assert proxy.count('reverse_proxy 127.0.0.1:28502') == 1
     subprocess.run(["systemd-analyze", "verify", *(at(suite.SYSTEM) / name for name in suite.UNITS)], check=True)
     for directory in (files, at(suite.STATE), at(suite.RUNTIME)):
         directory.mkdir(mode=0o700, parents=True)
@@ -124,6 +129,9 @@ async def run(root):
                     assert response.status==200 and (await response.json())['policy']['mode']==mode
                 await signed('GET',403 if mode=='off' else 200)
                 if mode!='full': await signed('PUT',403)
+            async with client.post(api+'/api/s3/policy',headers=guard,json={'mode':'off','revision':0}) as response:
+                assert response.status==409
+            await signed('GET',200)
             async with client.get(api+'/api/guard/audit',headers=guard) as response:
                 assert {'s3_ok','mode_full','mode_off','mode_read'}<={r[2] for r in (await response.json())['events']}
         print("OK: new install, paired Windows package, Guard, LCD socket, Storage, S3 and web assets")

@@ -119,7 +119,7 @@ def stage(base, args, fingerprint):
         write(at(SYSTEM) / name, data)
     write(at(PANEL) / "app.toml", """[application]
 name = "TID"
-version = "0.4.5"
+version = "0.4.8"
 descriptions = "Guard, Guests, Sessions and History"
 [author]
 name = "Timenti"

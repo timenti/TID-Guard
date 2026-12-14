@@ -64,6 +64,10 @@ class ReleaseTests(unittest.TestCase):
     def test_guest_storage_download_routes(self):
         sys.path.insert(0, str(bundle.ROOT / 'guard'))
         from guard_storage import map_request
+        management = '/exchange/api/s3/policy'
+        self.assertIsNone(map_request('POST', management, 'guest', guest_files=True))
+        self.assertEqual(map_request('POST', management, 'owner'), '/api/s3/policy')
+        self.assertIsNone(map_request('GET', '/exchange/api/guard/audit', 'owner'))
         for volume in ('builtin', 'sd'):
             request = f"/api/volumes/{volume}/files/{'b' * 32}/download?volume_generation={'a' * 32}"
             for method in ('GET', 'HEAD'):
@@ -71,6 +75,20 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(map_request(method, target, 'guest', guest_files=True), request)
                 self.assertEqual(map_request(method, target, 'guest', guest_read=True), request)
                 self.assertIsNone(map_request(method, target, 'guest'))
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Guard runs on Linux')
+    def test_file_history(self):
+        sys.path.insert(0,str(bundle.ROOT / 'guard'))
+        import guard_history
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/'events.db'
+            rows = [[1,1800000000,'s3_ok'],[2,1800000001,'mode_read'],[3,1800000002,'share_ok']]
+            for _ in range(2):
+                log = guard_history.History(path)
+                log.import_files(rows)
+            kinds = [r[2] for r in guard_history.page(path)]
+            self.assertEqual(kinds.count('S3'),2)
+            self.assertEqual(kinds.count('Storage'),1)
 
     @unittest.skipUnless(sys.platform == "linux", "Storage runs on Linux")
     def test_storage_device_renumbering(self):

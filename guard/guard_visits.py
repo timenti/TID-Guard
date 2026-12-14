@@ -220,6 +220,9 @@ class Visitors:
                 return False
             if type(minutes) is not int or not 1<=minutes<=720:
                 return False
+            if getattr(ch,'files_only',False) and 'storage' not in rights:
+                self.reject()
+                return False
             # This live channel is the grant. It cannot be resumed on a different socket.
             self.pending=None
             self.ready=False
