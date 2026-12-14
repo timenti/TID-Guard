@@ -92,12 +92,14 @@ sealed class TIDDrive : Form {
     }
     static Process StartDrive(Profile p,string mount,string drive) {
         string ini=Path.Combine(Root,"provider.ini");
-        File.WriteAllText(ini,"[tid]\ncredential_process = \""+Application.ExecutablePath+"\" --lease\n", new UTF8Encoding(false));
+        // The Windows AWS SDK process launcher misparses a quoted path with spaces.
+        // Set the protected installation directory explicitly and avoid PATH lookup.
+        File.WriteAllText(ini,"[tid]\ncredential_process = .\\TIDDrive.exe --lease\n", new UTF8Encoding(false));
         string args="mount \":s3:kvm/Portable KVM\" "+drive+@" --config NUL --network-mode --volname \\TID-Guard\KVM "+
             "--s3-provider Other --s3-profile tid --s3-env-auth --s3-endpoint "+p.endpoint+" --s3-region "+p.region+
             " --s3-force-path-style --s3-directory-markers --s3-no-check-bucket --s3-sign-accept-encoding=false"+
             " --header-upload \"X-Amz-Meta-Nanokvm-Write-Policy: versioned-v1\" --vfs-cache-mode off --dir-cache-time 5s --no-console";
-        var start=new ProcessStartInfo(Path.Combine(Root,"rclone.exe"),args) { UseShellExecute=false,CreateNoWindow=true };
+        var start=new ProcessStartInfo(Path.Combine(Root,"rclone.exe"),args) { WorkingDirectory=Root,UseShellExecute=false,CreateNoWindow=true };
         var env=start.EnvironmentVariables;
         foreach (string key in env.Keys.Cast<string>().ToArray())
             if (key.StartsWith("RCLONE_",StringComparison.OrdinalIgnoreCase)||key.StartsWith("AWS_",StringComparison.OrdinalIgnoreCase)) env.Remove(key);
