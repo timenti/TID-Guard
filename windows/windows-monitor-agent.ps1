@@ -98,6 +98,15 @@ function Update-ProjectionInventory {
     $preferred = Get-KvmPreferredPath $OutputDevicePath
     $clone = Get-KvmVerifiedClone $displays $preferred
     $key = if ($clone) { $clone.Key } else { '' }
+    if ($clone) {
+        if ([TidConsole]::State() -ne 'unlocked') {return}
+        $setupLock=$null
+        if ([Threading.Mutex]::TryOpenExisting('Local\TID-Startup-Display',[ref]$setupLock)) {
+            $setupLock.Dispose()
+            $script:cloneCheck.key=''
+            return
+        }
+    }
     if (Test-KvmExtendOnce $script:cloneCheck $key $script:plugClock.ElapsedMilliseconds) {
         if (Get-NetIPAddress -IPAddress $ListenAddress.IPAddressToString -AddressState Preferred -ErrorAction SilentlyContinue) {
             # Use only the current hardware, never restore an old PC's saved layout.
@@ -106,10 +115,13 @@ function Update-ProjectionInventory {
                 $latest=@([NanoKvmDisplayLayout]::Screens([NanoKvmDisplayLayout]::Read()))
                 $verify=Get-KvmVerifiedClone $latest $preferred
                 if (!$verify -or $verify.Key -ne $key -or $verify.Output -ne $clone.Output) {return}
+                $startup=Join-Path $env:LOCALAPPDATA 'Timenti\NanoKVM\startup-hdmi.txt'
+                [NanoKvmDisplayLayout]::KeepStartupMirror=([IO.File]::Exists($startup) -and
+                    [IO.File]::ReadAllText($startup).Trim() -eq $clone.Output)
                 [NanoKvmDisplayLayout]::VerifiedOutput=$clone.Output
                 & (Join-Path $PSScriptRoot 'NanoKVM-DisplayTopology.ps1') -Action Extend -SnapshotPath $fresh
             } catch { Write-Warning 'Windows kept the HDMI clone. Direct HDMI remains available.' }
-            finally { [NanoKvmDisplayLayout]::VerifiedOutput=$null }
+            finally { [NanoKvmDisplayLayout]::VerifiedOutput=$null; [NanoKvmDisplayLayout]::KeepStartupMirror=$false }
             $layout = [NanoKvmDisplayLayout]::Read()
             $displays = @([NanoKvmDisplayLayout]::Screens($layout))
         } else { $script:cloneCheck.key = '' }

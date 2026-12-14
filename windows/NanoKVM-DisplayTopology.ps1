@@ -16,6 +16,7 @@ using System.Runtime.InteropServices;
 
 public static class NanoKvmDisplayLayout {
     public static string VerifiedOutput;
+    public static bool KeepStartupMirror;
     const uint ActivePaths = 2, Supplied = 0x20, Validate = 0x40, Apply = 0x80;
     const uint AllowChanges = 0x400, ExtendedTopology = 4;
     const uint NoMode = 0xffffffff;
@@ -82,7 +83,12 @@ public static class NanoKvmDisplayLayout {
     static string SourceKey(Source s) { return s.adapter.high + ":" + s.adapter.low + ":" + s.id; }
     static bool SameAdapter(Luid a,Luid b) { return a.low==b.low && a.high==b.high; }
 
+    [DllImport("user32.dll", EntryPoint="QueryDisplayConfig", ExactSpelling=true)]
+    static extern int QuerySaved(uint flags,ref uint paths,[Out] DisplayPath[] result,
+        ref uint modes,[Out] Mode[] info,out uint topology);
+    const uint Database = 4, SaveToDatabase = 0x200;
     public static Layout Read() { return ReadPaths(ActivePaths); }
+    public static Layout ReadSaved() { return ReadPaths(Database); }
     static Layout ReadPaths(uint queryFlags) {
         for (int attempt=0;attempt<5;attempt++) {
             var pathCount = new uint[1];
@@ -90,7 +96,10 @@ public static class NanoKvmDisplayLayout {
             Check(GetDisplayConfigBufferSizes(queryFlags,pathCount,modeCount),"Read display counts");
             uint p=pathCount[0],m=modeCount[0];
             var paths=new DisplayPath[p]; var modes=new Mode[m];
-            int error=QueryDisplayConfig(queryFlags,ref p,paths,ref m,modes,IntPtr.Zero);
+            uint topology;
+            int error=queryFlags==Database
+                ? QuerySaved(queryFlags,ref p,paths,ref m,modes,out topology)
+                : QueryDisplayConfig(queryFlags,ref p,paths,ref m,modes,IntPtr.Zero);
             if(error==122) continue;
             Check(error,"Read active displays");
             return new Layout {Paths=paths.Take((int)p).ToArray(),Modes=modes.Take((int)m).ToArray()};
@@ -159,6 +168,40 @@ public static class NanoKvmDisplayLayout {
         return new Layout {Paths=layout.Paths,Modes=modes};
     }
 
+    // Compare by output identity, not driver path order or volatile source IDs.
+    public static string Geometry(Layout layout, Screen[] screens, bool includeKvm) {
+        if(layout.Paths.Length!=screens.Length || screens.Count(s=>s.IsNanoKvm)!=1 ||
+           screens.Length<2 || screens.Any(s=>String.IsNullOrEmpty(s.DevicePath)) ||
+           screens.Select(s=>s.DevicePath).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=screens.Length)
+            throw new InvalidOperationException("Ambiguous display set.");
+        var keys=new List<string>();
+        for(int i=0;i<screens.Length;i++) {
+            var s=screens[i];
+            if(s.IsNanoKvm && !includeKvm) continue;
+            uint idx=layout.Paths[i].source.mode;
+            if(idx>=layout.Modes.Length || layout.Modes[idx].type!=1)
+                throw new InvalidOperationException("Incomplete display layout.");
+            var m=layout.Modes[idx];
+            if(m.sourceWidth==0 || m.sourceHeight==0)
+                throw new InvalidOperationException("Empty desktop rectangle.");
+            keys.Add(String.Join("|",s.DevicePath.ToUpperInvariant(),m.sourceX,m.sourceY,
+                m.sourceWidth,m.sourceHeight,layout.Paths[i].target.rotation));
+        }
+        keys.Sort(StringComparer.Ordinal);
+        return String.Join("\n",keys);
+    }
+    public static bool MirrorsPrimary(Screen[] screens) {
+        var main=screens.Where(s=>!s.IsNanoKvm && s.IsPrimary).ToArray();
+        var kvm=screens.Where(s=>s.IsNanoKvm).ToArray();
+        return main.Length==1 && kvm.Length==1 && kvm[0].IsPrimary &&
+            kvm[0].DesktopSource==main[0].DesktopSource &&
+            screens.Where(s=>!s.IsNanoKvm).Select(s=>s.DesktopSource).Distinct().Count()==screens.Length-1;
+    }
+    public static void Save(Layout layout) {
+        Set(layout,true);
+        Check(SetDisplayConfig((uint)layout.Paths.Length,layout.Paths,(uint)layout.Modes.Length,
+            layout.Modes,Supplied|AllowChanges|Apply|SaveToDatabase),"Save startup display layout");
+    }
     public static void Set(Layout layout, bool validateOnly) {
         uint flags=Supplied|AllowChanges;
         Check(SetDisplayConfig((uint)layout.Paths.Length,layout.Paths,(uint)layout.Modes.Length,layout.Modes,flags|Validate),
@@ -176,6 +219,43 @@ public static class NanoKvmDisplayLayout {
         var current=active.Paths[kvm];
         var candidates=ReadPaths(1).Paths.Where(p=>SameAdapter(p.target.adapter,current.target.adapter)
             && p.target.id==current.target.id && !physical.Contains(SourceKey(p.source)));
+        // The topology picker can replace the last saved configuration. Keep a
+        // saved primary clone intact by applying only a temporary supplied layout.
+        if(KeepStartupMirror) {
+            if(!MirrorsPrimary(screens)) throw new InvalidOperationException("The startup mirror changed.");
+            var saved=ReadSaved();
+            var stored=Screens(saved);
+            if(MirrorsPrimary(stored) && Geometry(saved,stored,true)==Geometry(active,screens,true)) {
+                string physicalLayout=Geometry(active,screens,false);
+                foreach(var candidate in candidates) {
+                    var temporary=(DisplayPath[])active.Paths.Clone();
+                    temporary[kvm].source=candidate.source;
+                    temporary[kvm].source.mode=NoMode;
+                    temporary[kvm].target.mode=NoMode;
+                    temporary[kvm].flags=1;
+                    var trial=new Layout {Paths=temporary,Modes=active.Modes};
+                    try { Set(trial,true); } catch(Win32Exception) { continue; }
+                    try {
+                        Set(trial,false);
+                        var live=Read();
+                        RequireSameTargets(active,live);
+                        RequireExtended(live);
+                        var db=ReadSaved();
+                        if(Geometry(live,Screens(live),false)!=physicalLayout ||
+                           !MirrorsPrimary(Screens(db)) ||
+                           Geometry(db,Screens(db),true)!=Geometry(saved,stored,true))
+                            throw new InvalidOperationException("Display verification failed.");
+                        return;
+                    } catch {
+                        RequireSameTargets(active,Read());
+                        Set(active,false);
+                        throw;
+                    }
+                }
+                throw new InvalidOperationException("Cannot safely extend the startup mirror.");
+            }
+            throw new InvalidOperationException("Saved display layout differs from the active mirror.");
+        }
         foreach(var candidate in candidates) {
             var paths=(DisplayPath[])active.Paths.Clone();
             paths[kvm].source=candidate.source;
