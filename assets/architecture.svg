@@ -56,7 +56,7 @@
   <text x="472" y="413" class="small">Вход, 2FA и права гостей</text>
   <text x="472" y="441" class="small">Сеансы и журнал</text>
   <text x="472" y="535" class="heading">KVM Storage</text>
-  <text x="472" y="561" class="small">S3 · режим владельца</text>
+  <text x="472" y="561" class="small">S3 · права устройств</text>
   <path d="M618 473v32" class="line"/>
   <circle cx="619" cy="488" r="3.5" fill="#c6e5ff"/>
   <rect x="456" y="602" width="98" height="31" rx="7" fill="#050607" stroke="#484b50"/>

@@ -1,0 +1,321 @@
+"""Per-device authorization for the kvm S3 namespace. No web approval route."""
+import base64
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import re
+import secrets
+import sqlite3
+import time
+from contextlib import contextmanager
+
+from exchange_core import fail
+
+RIGHTS = ('download', 'upload', 'mkdir', 'overwrite', 'delete')
+MODES = ('auto', 'hello', 'confirm')
+
+
+def require(ok):
+    if not ok:
+        fail('forbidden', 'Доступ к устройству не подтверждён')
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def public(row):
+    return {k: row[k] for k in ('id', 'name', 'kind', 'mode', 'state', 'version',
+            'last_seen', 'ip', 'until')} | json.loads(row['policy'])
+
+
+def verify(key, proof, message):
+    # Only public RSA parameters are imported. The client keeps its private key in CNG.
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+    from cryptography.exceptions import InvalidSignature
+    try:
+        n = int.from_bytes(base64.b64decode(key, validate=True), 'big')
+        require(n.bit_length() == 2048)
+        rsa.RSAPublicNumbers(65537, n).public_key().verify(
+            base64.b64decode(proof, validate=True), message.encode('ascii'), padding.PKCS1v15(), hashes.SHA256())
+    except (InvalidSignature, ValueError, TypeError):
+        require(False)
+
+
+class Devices:
+    def __init__(self, store):
+        self.path = store.meta / 'guard-devices.sqlite'
+        fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
+        os.close(fd)
+        with self.db() as db:
+            db.executescript("""
+              CREATE TABLE IF NOT EXISTS devices(
+                id TEXT PRIMARY KEY, name TEXT, kind TEXT, mode TEXT, state TEXT,
+                version INTEGER DEFAULT 1, policy TEXT, ticket TEXT, code TEXT, pub TEXT,
+                until INTEGER, last_seen INTEGER DEFAULT 0, ip TEXT DEFAULT '',
+                mount TEXT, pending TEXT, deadline INTEGER DEFAULT 0);
+              CREATE TABLE IF NOT EXISTS credentials(
+                access TEXT PRIMARY KEY, device TEXT, secret TEXT, expires INTEGER);
+              CREATE TABLE IF NOT EXISTS proofs(nonce TEXT PRIMARY KEY, expires INTEGER);
+              CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value INTEGER);
+              INSERT OR IGNORE INTO settings VALUES('legacy',1);
+              CREATE TABLE IF NOT EXISTS history(
+                seq INTEGER PRIMARY KEY, stamp INTEGER, device TEXT, action TEXT, ip TEXT);
+            """)
+
+    @contextmanager
+    def db(self, write=True):
+        db = sqlite3.connect(self.path, timeout=5)
+        db.row_factory = sqlite3.Row
+        try:
+            with db:
+                db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
+                yield db
+        finally:
+            db.close()
+
+    @staticmethod
+    def event(db, did, action, ip=''):
+        db.execute('INSERT INTO history(stamp,device,action,ip) VALUES(?,?,?,?)',
+                   (int(time.time()), did, action, ip))
+        db.execute('DELETE FROM history WHERE seq <= last_insert_rowid()-4096')
+
+    @staticmethod
+    def clean(db, now):
+        db.execute("UPDATE devices SET state='blocked',version=version+1 WHERE state='pending' AND ticket IS NULL AND mount IS NULL AND until<=?",(now,))
+        db.execute("DELETE FROM devices WHERE state IN ('pair','pending','ready') AND until<=?", (now,))
+        db.execute('DELETE FROM credentials WHERE expires<=?', (now,))
+        db.execute('DELETE FROM proofs WHERE expires<=?', (now,))
+        db.execute("UPDATE devices SET pending=NULL,version=version+1 WHERE pending IS NOT NULL AND deadline<=?", (now,))
+
+    @staticmethod
+    def policy(data, allowed):
+        rights, volumes = data.get('rights'), data.get('volumes')
+        require(isinstance(rights, list) and all(v in RIGHTS for v in rights))
+        require(isinstance(volumes, list) and 0 < len(volumes) <= 16 and
+                all(isinstance(v, str) and v in allowed for v in volumes))
+        require('overwrite' not in rights or 'upload' in rights)
+        return json.dumps(dict(rights=sorted(set(rights)), volumes=sorted(set(volumes))))
+
+    @staticmethod
+    def get(db, did):
+        require(isinstance(did, str))
+        row = db.execute('SELECT * FROM devices WHERE id=?', (did,)).fetchone()
+        require(row is not None)
+        return row
+
+    @staticmethod
+    def issue(db, did, expires):
+        access, secret = 'TID'+secrets.token_hex(12).upper(), secrets.token_urlsafe(36)
+        db.execute('INSERT INTO credentials VALUES(?,?,?,?)', (access, did, secret, expires))
+        return dict(access=access, secret=secret, expires=expires)
+
+    def owner(self, data, volumes):
+        action, did, now = data.get('action'), data.get('id'), int(time.time())
+        with self.db() as db:
+            self.clean(db, now)
+            if action == 'list':
+                return dict(devices=[public(r) for r in db.execute('SELECT * FROM devices ORDER BY rowid DESC')],
+                            volumes=volumes, legacy=bool(db.execute('SELECT value FROM settings').fetchone()[0]),
+                            events=[dict(r) for r in db.execute('SELECT * FROM history ORDER BY seq DESC LIMIT 25')])
+            if action == 'create':
+                name, kind, mode = data.get('name'), data.get('kind'), data.get('mode')
+                require(isinstance(name, str) and name.isprintable() and 0 < len(name.strip()) <= 32)
+                require(kind in ('phone','windows') and mode in (MODES if kind=='windows' else ('auto',)))
+                require(db.execute("SELECT COUNT(*) FROM devices WHERE state!='revoked'").fetchone()[0] < 64)
+                policy = self.policy(data, volumes)
+                did, ticket = secrets.token_hex(16), secrets.token_urlsafe(32)
+                code = '%06d' % secrets.randbelow(1000000)
+                db.execute('INSERT INTO devices(id,name,kind,mode,state,policy,ticket,code,until) VALUES(?,?,?,?,?,?,?,?,?)',
+                           (did,name.strip(),kind,mode,'pair' if kind=='windows' else 'pending',policy,digest(ticket),code,now+300))
+                self.event(db,did,'create')
+                return dict(id=did,ticket=ticket,code=code,until=now+300)
+            if action == 'disable_legacy':
+                require(db.execute("SELECT 1 FROM devices WHERE state='active' AND last_seen>0").fetchone())
+                db.execute("UPDATE settings SET value=0 WHERE key='legacy'")
+                self.event(db,'legacy','disable')
+                return {}
+            row = self.get(db, did)
+            if action == 'claim':
+                require(row['kind']=='phone' and row['state']=='ready' and
+                        hmac.compare_digest(digest(str(data.get('ticket'))),row['ticket']))
+                db.execute("UPDATE devices SET state='active',ticket=NULL,code=NULL,version=version+1 WHERE id=?", (did,))
+                self.event(db,did,'claim')
+                return self.issue(db,did,2**53-1)
+            require(data.get('version') == row['version'] and row['state']!='revoked')
+            if action == 'edit':
+                policy = self.policy(data, set(volumes) | set(public(row)['volumes']))
+                mode = data.get('mode')
+                require(mode in (MODES if row['kind']=='windows' else ('auto',)))
+                # Any expansion must be approved again on the panel.
+                require(row['state'] in ('active','blocked'))
+                db.execute("UPDATE devices SET mode=?,policy=?,state='pending',until=?,code=?,mount=NULL,pending=NULL,version=version+1 WHERE id=?",
+                           (mode,policy,now+300,'%06d' % secrets.randbelow(1000000),did))
+                if row['kind']=='windows':
+                    db.execute('DELETE FROM credentials WHERE device=?',(did,))
+            else:
+                self.change(db,row,action)
+            self.event(db,did,action)
+            return {}
+
+    @staticmethod
+    def change(db,row,action):
+        require(action in ('block','revoke'))
+        did=row['id']
+        if action=='block':
+            require(row['state']=='active')
+            db.execute("UPDATE devices SET state='blocked',mount=NULL,pending=NULL,version=version+1 WHERE id=?",(did,))
+        else:
+            db.execute("UPDATE devices SET state='revoked',ticket=NULL,pub=NULL,mount=NULL,pending=NULL,version=version+1 WHERE id=?",(did,))
+        if action=='revoke' or row['kind']=='windows':
+            db.execute('DELETE FROM credentials WHERE device=?',(did,))
+
+    def panel(self,data):
+        action, now = data.get('action'), int(time.time())
+        with self.db() as db:
+            self.clean(db,now)
+            if action=='show':
+                rows=db.execute("""SELECT * FROM devices WHERE state IN ('pending','active','blocked')
+                     ORDER BY (state='pending' OR pending IS NOT NULL) DESC, rowid DESC""").fetchall()
+                if not rows:
+                    return dict(count=0)
+                index=int(data.get('index',0)) % len(rows)
+                row=rows[index]
+                return dict(count=len(rows),index=index,device=public(row),code=row['code'],
+                            request=bool(row['pending']))
+            row=self.get(db,data.get('id'))
+            require(row['version']==data.get('version'))
+            if action=='rights':
+                require(row['state'] in ('active','blocked','pending'))
+                mode=data.get('mode')
+                require(mode in (MODES if row['kind']=='windows' else ('auto',)))
+                rights=data.get('rights')
+                policy=self.policy(dict(rights=rights,volumes=public(row)['volumes']),public(row)['volumes'])
+                db.execute('UPDATE devices SET mode=?,policy=?,version=version+1 WHERE id=?',(mode,policy,row['id']))
+                if row['kind']=='windows' and row['state']=='active':
+                    db.execute('DELETE FROM credentials WHERE device=?',(row['id'],))
+                    db.execute('UPDATE devices SET mount=NULL,pending=NULL,deadline=0 WHERE id=?',(row['id'],))
+            elif action=='approve':
+                if row['pending']:
+                    db.execute('DELETE FROM credentials WHERE device=?',(row['id'],))
+                    require(row['state']=='active' and row['deadline']>now)
+                    db.execute('UPDATE devices SET mount=pending,pending=NULL,deadline=0,until=?,version=version+1 WHERE id=?',(now+43200,row['id']))
+                else:
+                    require(row['state'] in ('pending','blocked'))
+                    state='ready' if row['kind']=='phone' and row['ticket'] else 'active'
+                    until=now+43200 if row['kind']=='windows' and row['mount'] else row['until']
+                    db.execute('UPDATE devices SET state=?,until=?,version=version+1 WHERE id=?',(state,until,row['id']))
+            elif action=='reject' and row['pending']:
+                db.execute('UPDATE devices SET pending=NULL,version=version+1,deadline=? WHERE id=?',(now+180,row['id']))
+            else:
+                self.change(db,row,action)
+            self.event(db,row['id'],action)
+            return {}
+
+    def windows(self,data,ip):
+        now=int(time.time())
+        did, action, mount, nonce, stamp = (data.get(k) for k in ('id','action','mount','nonce','stamp'))
+        require(all(isinstance(x,str) and re.fullmatch('[a-f0-9]{32}',x) for x in (did,mount,nonce)))
+        require(action in ('pair','status','open','lease','close') and type(stamp) is int and abs(stamp-now)<=60)
+        with self.db() as db:
+            self.clean(db,now)
+            row=self.get(db,did)
+            require(row['kind']=='windows')
+            if action=='pair':
+                require(row['state']=='pair' and hmac.compare_digest(digest(str(data.get('ticket'))),row['ticket']))
+                key=data.get('key')
+            else:
+                require(row['state'] in ('pending','active'))
+                key=row['pub']
+            require(isinstance(key,str) and isinstance(data.get('proof'),str))
+            mode=data.get('mode')
+            require(mode in MODES)
+            verify(key,data['proof'],f'TID1|{action}|{did}|{mount}|{nonce}|{stamp}|{mode}')
+            require(not db.execute('SELECT 1 FROM proofs WHERE nonce=?',(nonce,)).fetchone())
+            db.execute('INSERT INTO proofs VALUES(?,?)',(nonce,now+125))
+            if action=='pair':
+                db.execute("UPDATE devices SET pub=?,ip=?,state='pending',ticket=NULL,mount=?,version=version+1 WHERE id=?",(key,ip,mount,did))
+                self.event(db,did,'pair',ip)
+                return dict(code=row['code'],mode=row['mode'])
+            if action=='status':
+                return dict(wait=row['state']!='active' or row['mount']!=mount,mode=row['mode'])
+            require(mode==row['mode'])
+            if action=='close':
+                if row['pending']==mount:
+                    db.execute('UPDATE devices SET pending=NULL,deadline=0,version=version+1 WHERE id=?',(did,))
+                if row['mount']==mount:
+                    db.execute('DELETE FROM credentials WHERE device=?',(did,))
+                    db.execute('UPDATE devices SET mount=NULL WHERE id=?',(did,))
+                    self.event(db,did,'close',ip)
+                return {}
+            if row['state']=='pending':
+                return dict(wait=True,mode=row['mode'])
+            if action=='lease':
+                require(row['mount']==mount and (mode!='confirm' or row['until']>now))
+            if mode=='confirm' and (row['mount']!=mount or row['until']<=now):
+                if not row['pending']:
+                    require(row['deadline']<=now)
+                    db.execute('UPDATE devices SET pending=?,deadline=?,ip=?,version=version+1 WHERE id=?',(mount,now+180,ip,did))
+                    self.event(db,did,'request',ip)
+                return dict(wait=True,mode=row['mode'])
+            if action=='open':
+                if row['mount']!=mount:
+                    db.execute('DELETE FROM credentials WHERE device=?',(did,))
+                    db.execute('UPDATE devices SET mount=? WHERE id=?',(mount,did))
+                return dict(wait=False,mode=mode)
+            require(db.execute('SELECT count(*) FROM credentials WHERE device=?',(did,)).fetchone()[0]<10)
+            db.execute('UPDATE devices SET mount=? WHERE id=?',(mount,did))
+            self.event(db,did,'lease',ip)
+            return dict(mode=row['mode'],**self.issue(db,did,now+300))
+
+    def lookup(self, access, legacy=False):
+        with self.db(False) as db:
+            if legacy:
+                require(db.execute('SELECT value FROM settings').fetchone()[0])
+                return None
+            row=db.execute("""SELECT d.*,c.secret FROM devices d JOIN credentials c ON d.id=c.device
+                       WHERE c.access=? AND c.expires>? AND d.state='active'""",(access,int(time.time()))).fetchone()
+            require(row is not None)
+            if row['kind']=='windows':
+                require(row['mount'] and (row['mode']!='confirm' or row['until']>time.time()))
+            return dict(secret=row['secret'],mount=row['mount'],**public(row))
+
+    def continuing(self,device):
+        with self.db(False) as db:
+            row=self.get(db,device['id'])
+            return (row['state']=='active' and row['version']==device['version']
+                    and row['mount']==device['mount'] and
+                    (row['mode']!='confirm' or row['until']>time.time()))
+
+
+    def seen(self, device, ip):
+        now=int(time.time())
+        if device and (device['ip']!=ip or device['last_seen']+60<=now):
+            with self.db() as db:
+                db.execute('UPDATE devices SET ip=?, last_seen=? WHERE id=?',(ip,now,device['id']))
+                if device['ip']!=ip or device['last_seen']+900<=now:
+                    self.event(db,device['id'],'access',ip)
+
+
+def volume_key(v):
+    vid=v['id']
+    # Previous Windows connectors reused both the USB profile and the drive
+    # letter across PCs. Bind these to this connection only.
+    if vid.startswith('host_') and not re.fullmatch('host_[a-f0-9]{32}_v2[a-f0-9]{24}',vid):
+        generation=v.get('generation')
+        require(isinstance(generation,str) and re.fullmatch('[a-f0-9]{32}',generation))
+        return vid+'@'+generation
+    return vid
+
+
+def client_ip(handler):
+    value=handler.client_address[0]
+    if value in ('127.0.0.1','::1'):
+        value=handler.headers.get('X-TID-Client',value)
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        return 'unknown'

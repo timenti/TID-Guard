@@ -82,6 +82,20 @@ def components(data, cfg):
     return device, windows
 
 
+def remote_zip(out):
+    """Build the public remote-only client without a USB profile or any personal settings."""
+    from zipfile import ZipFile, ZIP_DEFLATED
+    data = sources()
+    with ZipFile(out, 'x', ZIP_DEFLATED) as z:
+        z.writestr('Setup.cmd', b'@echo off\r\n"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0Remote-Drive.ps1" -Install\r\nif errorlevel 1 pause\r\n')
+        for path in ('Remote-Drive.ps1','TIDDrive.cs','Storage/Install-PortableKVM.ps1',
+                     'Storage/PortableKVM.Common.ps1','Storage/PortableKVM.Mount.ps1'):
+            raw=data['windows/'+path]
+            if path.endswith('.ps1'):
+                raw=b'\xef\xbb\xbf'+raw.removeprefix(b'\xef\xbb\xbf').replace(b'\n',b'\r\n')
+            z.writestr(path,raw)
+
+
 def build(data, cfg, out):
     if out.resolve().is_relative_to(ROOT):
         raise ValueError("Choose a new directory outside the checkout")

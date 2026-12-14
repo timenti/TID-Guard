@@ -137,14 +137,18 @@ function Assert-KvmBundle($Bundle) {
     $label = [string](Get-KvmProperty $Bundle 'label' '')
     if (-not $label -or $label.Length -gt 100 -or $label -match '[\\/:*?"<>|=\x00-\x1f]' -or $label -match '[. ]$') { throw 'Invalid Windows device label.' }
     $s3 = Get-KvmProperty $Bundle 's3'
-    $null = Assert-KvmHttpsUrl ([string](Get-KvmProperty $s3 'endpoint' ''))
-    if ([string](Get-KvmProperty $s3 'bucket' '') -ne 'kvm') { throw 'The Windows connector requires the kvm namespace bucket.' }
-    foreach ($name in @('access_key_id', 'secret_access_key')) {
-        $value = [string](Get-KvmProperty $s3 $name '')
-        if (-not $value -or $value -match '[\x00-\x1f]') { throw ('Missing or invalid S3 ' + $name + '.') }
+    if ($null -eq $s3) {
+        if (!(Get-KvmProperty $Bundle 'host')) { throw 'A USB host or an Explorer connection is required.' }
+    } else {
+        $null = Assert-KvmHttpsUrl ([string](Get-KvmProperty $s3 'endpoint' ''))
+        if ([string](Get-KvmProperty $s3 'bucket' '') -ne 'kvm') { throw 'The Windows connector requires the kvm namespace bucket.' }
+        foreach ($name in @('access_key_id', 'secret_access_key')) {
+            $value = [string](Get-KvmProperty $s3 $name '')
+            if (-not $value -or $value -match '[\x00-\x1f]') { throw ('Missing or invalid S3 ' + $name + '.') }
+        }
+        $prefix = [string](Get-KvmProperty $s3 'prefix' $label)
+        if (-not $prefix -or $prefix -match '["\r\n]' -or $prefix.StartsWith('/') -or ($prefix.Split('/') -contains '..')) { throw 'Invalid device namespace prefix.' }
     }
-    $prefix = [string](Get-KvmProperty $s3 'prefix' $label)
-    if (-not $prefix -or $prefix -match '["\r\n]' -or $prefix.StartsWith('/') -or ($prefix.Split('/') -contains '..')) { throw 'Invalid device namespace prefix.' }
     $hostConfig = Get-KvmProperty $Bundle 'host'
     if ($null -ne $hostConfig) {
         if ([string](Get-KvmProperty $hostConfig 'host_id' '') -notmatch '^[A-Za-z0-9._-]{1,128}$') { throw 'Invalid host identifier.' }
@@ -190,7 +194,7 @@ function Start-KvmProcess([string]$Executable, [string[]]$Arguments, [hashtable]
     $info.WorkingDirectory = [IO.Path]::GetDirectoryName($Executable)
     if ([IO.Path]::GetFileName($Executable) -ieq 'rclone.exe') {
         foreach ($key in @($info.EnvironmentVariables.Keys)) {
-            if ([string]$key -like 'RCLONE_*') { $info.EnvironmentVariables.Remove([string]$key) }
+            if ([string]$key -like 'RCLONE_*' -or [string]$key -like 'AWS_*') { $info.EnvironmentVariables.Remove([string]$key) }
         }
     }
     foreach ($key in $Environment.Keys) { $info.EnvironmentVariables[$key] = [string]$Environment[$key] }
@@ -319,7 +323,7 @@ function Get-KvmApprovedRoots([string]$MountDrive) {
         # Do not re-export NanoKVM's USB mass-storage image back into itself.
         if ([string]$disk.VolumeName -match '(?i)NanoKVM|Portable.?KVM|Timenti.?KVM') { continue }
         $letter = ([string]$disk.DeviceID).TrimEnd(':')
-        $roots += @{ id = $letter.ToLowerInvariant(); label = $letter; display_label = [string]$disk.DeviceID; path = $rootPath; volumeSerial = [string]$disk.VolumeSerialNumber; writable = $true }
+        $roots += @{ id = 'v2' + [Guid]::NewGuid().ToString('N').Substring(0,24); label = $letter; display_label = [string]$disk.DeviceID; path = $rootPath; volumeSerial = [string]$disk.VolumeSerialNumber; writable = $true }
     }
     return $roots
 }

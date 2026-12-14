@@ -1,0 +1,182 @@
+"""Disposable client identities and HTTP listeners only. No installed configuration."""
+import base64
+import contextlib
+import json
+import os
+from pathlib import Path
+import secrets
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+from unittest.mock import patch
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/'storage'))
+sys.path.insert(0,str(ROOT/'guard'))
+from guard_storage import map_request
+if os.name=='nt': sys.modules['fcntl']=types.ModuleType('fcntl')
+try:
+    from guard_devices import Devices,volume_key
+    from exchange_core import ExchangeError
+    from exchange_s3 import S3Server,S3Application
+    from exchange_s3_namespace import KVMNamespace
+finally:
+    if os.name=='nt': del sys.modules['fcntl']
+
+class DeviceTest(unittest.TestCase):
+    def setUp(self):
+        folder=tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root=Path(folder.name)
+        self.store=types.SimpleNamespace(meta=self.root,file_policy=lambda:{'mode':'full'})
+        self.db=Devices(self.store)
+        self.dirs={'builtin':'Internal','sd':'Card'}
+    def create(self,kind='phone',mode='auto'):
+        return self.db.owner(dict(action='create',name='Test',kind=kind,mode=mode,rights=['download'],volumes=['builtin']),self.dirs)
+    def decide(self,action='approve'):
+        row=self.db.panel(dict(action='show'))['device']
+        self.db.panel(dict(action=action,id=row['id'],version=row['version']))
+    def phone(self):
+        ticket=self.create()
+        claim=dict(action='claim',**ticket)
+        with self.assertRaises(ExchangeError): self.db.owner(claim,{})
+        self.decide()
+        result=self.db.owner(claim,{})
+        with self.assertRaises(ExchangeError): self.db.owner(claim,{})
+        return result
+
+    def test_owner(self):
+        url='/exchange/api/devices'
+        self.assertEqual(map_request('POST',url,'owner'),'/api/devices')
+        self.assertIsNone(map_request('POST',url,'guest',guest_files=True))
+        self.assertIsNone(map_request('POST','/exchange/api/guard/devices','owner'))
+        key=self.phone()
+        summary=self.db.owner({'action':'list'},self.dirs)
+        self.assertNotIn(key['secret'],json.dumps(summary))
+        self.assertNotIn(key['access'],json.dumps(summary))
+        self.decide('block')
+        with self.assertRaises(ExchangeError): self.db.lookup(key['access'])
+        self.decide()
+        old=self.db.lookup(key['access'])
+        self.db.owner(dict(action='edit',id=old['id'],version=old['version'],mode='auto',rights=['upload'],volumes=['sd']),self.dirs)
+        with self.assertRaises(ExchangeError): self.db.lookup(key['access'])
+        with self.assertRaises(ExchangeError): self.db.panel(dict(action='approve',id=old['id'],version=old['version']))
+        self.decide()
+        self.assertEqual(self.db.lookup(key['access'])['volumes'],['sd'])
+        self.decide('revoke')
+        with self.assertRaises(ExchangeError): self.db.lookup(key['access'])
+        self.assertIsNone(self.db.lookup('legacy',True))
+
+    def test_volume_binding(self):
+        vid='host_'+'a'*32+'_c'
+        a=dict(id=vid,generation='b'*32,available=True,namespace_path='Portable KVM/PC/C')
+        b=dict(a,generation='d'*32)
+        ns=object.__new__(KVMNamespace)
+        ns.device={'volumes':[volume_key(a)]}
+        ns.registry=types.SimpleNamespace(describe=lambda:dict(volumes=[b]))
+        self.assertFalse(ns.descriptors())
+        b.update(a)
+        self.assertEqual(ns.descriptors()[0]['id'],vid)
+        a.update(id=vid[:-1]+'v2'+'c'*24)
+        self.assertEqual(volume_key(a),volume_key(dict(a,generation='e'*32)))
+
+    def test_expiry(self):
+        row=self.create()
+        with patch('guard_devices.time.time',return_value=row['until']+1):
+            self.assertEqual(self.db.panel({'action':'show'})['count'],0)
+        with self.assertRaises(ExchangeError): self.db.owner({'action':'disable_legacy'},{})
+
+    @unittest.skipUnless(__import__('importlib.util').util.find_spec('cryptography'),'install cryptography to run RSA tests')
+    def test_laptop(self):
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding,rsa
+        key=rsa.generate_private_key(public_exponent=65537,key_size=2048)
+        ticket=self.create('windows','confirm')
+        did=ticket['id']
+        mount=secrets.token_hex(16)
+        def request(action):
+            nonce,stamp=secrets.token_hex(16),int(time.time())
+            msg=f'TID1|{action}|{did}|{mount}|{nonce}|{stamp}|confirm'.encode()
+            proof=key.sign(msg,padding.PKCS1v15(),hashes.SHA256())
+            return dict(action=action,id=did,mode='confirm',mount=mount,nonce=nonce,stamp=stamp,
+                        proof=base64.b64encode(proof).decode())
+        send=lambda req:self.db.windows(req,'127.0.0.1')
+        pair=request('pair')
+        pair.update(ticket=ticket['ticket'],key=base64.b64encode(key.public_key().public_numbers().n.to_bytes(256,'big')).decode())
+        self.assertEqual(send(pair)['code'],ticket['code'])
+        self.assertTrue(send(request('open'))['wait'])
+        self.decide()
+        self.assertFalse(send(request('open'))['wait'])
+        lease=request('lease')
+        grant=send(lease)
+        self.assertEqual(self.db.lookup(grant['access'])['id'],did)
+        with self.assertRaises(ExchangeError): send(lease)
+        with patch('guard_devices.time.time',return_value=grant['expires']+1):
+            with self.assertRaises(ExchangeError): self.db.lookup(grant['access'])
+        send(request('close'))
+        with self.assertRaises(ExchangeError): self.db.lookup(grant['access'])
+        mount=secrets.token_hex(16)
+        self.assertTrue(send(request('open'))['wait'])
+        self.decide()
+        self.assertFalse(send(request('open'))['wait'])
+        self.decide('revoke')
+        with self.assertRaises(ExchangeError): send(request('lease'))
+
+    @unittest.skipUnless(__import__('importlib.util').util.find_spec('botocore'),'install botocore to run S3 integration')
+    def test_http(self):
+        from botocore.auth import S3SigV4Auth
+        from botocore.awsrequest import AWSRequest
+        from botocore.credentials import Credentials
+        @contextlib.contextmanager
+        def db():
+            with contextlib.closing(sqlite3.connect(self.root/'test.db')) as conn:
+                conn.row_factory=sqlite3.Row
+                yield conn
+        self.store._locked=db
+        volumes=types.SimpleNamespace(describe=lambda:{'volumes':[dict(id=k,available=True) for k in self.dirs]})
+        app=S3Application(self.store,'unused',volume_registry=volumes)
+        cfg=dict(endpoint='https://127.0.0.1',access_key=secrets.token_hex(12),secret_key=secrets.token_hex(24),bucket='storage')
+        app.config=lambda:cfg
+        http=S3Server(('127.0.0.1',0),app)
+        self.addCleanup(http.server_close)
+        self.addCleanup(http.shutdown)
+        threading.Thread(target=http.serve_forever,daemon=True).start()
+        base='http://127.0.0.1:'+str(http.server_port)
+        key=self.phone()
+        signer=S3SigV4Auth(Credentials(key['access'],key['secret']),'s3','us-east-1')
+        def check(method,path,expected):
+            request=AWSRequest(method=method,url=base+path,data=b'')
+            signer.add_auth(request)
+            try:
+                reply=urlopen(Request(base+path,method=method,headers=dict(request.headers),data=b''),timeout=4)
+            except HTTPError as e:reply=e
+            with reply:
+                raw=reply.read()
+                self.assertEqual(reply.status,expected,raw[:200])
+                return raw.decode()
+        self.assertNotIn('storage',check('GET','/',200))
+        path='/kvm?delimiter=%2F&prefix=Portable%20KVM%2F'
+        listing=check('GET',path,200)
+        self.assertIn('Встроенный',listing)
+        self.assertNotIn('SD-',listing)
+        if os.environ.get('TID_RCLONE_TEST'):
+            env={k:v for k,v in os.environ.items() if not k.startswith(('AWS_','RCLONE_'))}
+            env.update(RCLONE_S3_ACCESS_KEY_ID=key['access'],RCLONE_S3_SECRET_ACCESS_KEY=key['secret'])
+            proc=subprocess.run([os.environ['TID_RCLONE_TEST'],'lsf',':s3:kvm/Portable KVM','--config','NUL' if os.name=='nt' else os.devnull,
+                '--s3-endpoint',base,'--s3-force-path-style','--s3-no-check-bucket','--s3-provider','Other','--retries','1','--low-level-retries','1'],
+                env=env,capture_output=True,timeout=12)
+            self.assertEqual(proc.returncode,0,proc.stderr[-260:])
+            self.assertIn('Встроенный',proc.stdout.decode())
+        for method,path2 in [('GET','/storage'),('DELETE','/kvm/a'),('PUT','/kvm/a'),('PUT','/kvm/a/'),('POST','/kvm?delete'),('POST','/kvm/a?uploads')]:
+            check(method,path2,403)
+        self.db.owner({'action':'disable_legacy'},{})
+        with self.assertRaises(ExchangeError): self.db.lookup(cfg['access_key'],True)
+        self.decide('revoke')
+        check('GET',path,403)

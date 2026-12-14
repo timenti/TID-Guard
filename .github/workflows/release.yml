@@ -39,5 +39,7 @@ jobs:
           git archive --format=tar.gz --prefix="TID-Guard-$version/" "$commit" > "$out/tid-guard-$version.tar.gz"
           git show "$commit:docs/TID-Architecture.html" > "$out/TID-Architecture.html"
           grep -Fq " / $version</small>" "$out/TID-Architecture.html"
-          (cd "$out" && sha256sum tid-guard-*.tar.gz TID-Architecture.html > SHA256SUMS)
+          test "$(git rev-parse HEAD)" = "$commit"
+          python3 -B -c 'from tools.bundle import remote_zip; import sys; remote_zip(sys.argv[1])' "$out/TID-Drive-Windows.zip"
+          (cd "$out" && sha256sum tid-guard-*.tar.gz TID-Drive-Windows.zip TID-Architecture.html > SHA256SUMS)
           gh release create "$tag" --verify-tag --title "TID Guard $title" --notes-file "$RUNNER_TEMP/notes.md" "$out"/*

@@ -18,6 +18,9 @@ def initialize(root, setup, out, password=None):
     os.umask(0o077)
     out.mkdir(mode=0o700)
     store = TreeExchange(root, reserve_bytes=0)
+    from guard_devices import Devices
+    with Devices(store).db() as db:
+        db.execute("UPDATE settings SET value=0 WHERE key='legacy'")
     auth = Auth(store.meta)
     if password is not None:
         auth.set_password("owner", password)

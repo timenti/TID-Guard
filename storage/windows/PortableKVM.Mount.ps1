@@ -10,6 +10,7 @@ function Get-KvmMountEnvironment($Profile) {
     $labels = @{}
     foreach ($device in @($Profile.devices)) {
         Assert-KvmBundle $device
+        if (!(Get-KvmProperty $device 's3')) { continue }
         if ($labels.ContainsKey(([string]$device.label).ToLowerInvariant())) { throw 'Device labels must be unique in the KVM folder.' }
         $labels[([string]$device.label).ToLowerInvariant()] = $true
         $remoteName = 'device_' + (Get-KvmStableId ([string]$device.device_id))
@@ -34,7 +35,7 @@ function Get-KvmMountEnvironment($Profile) {
 }
 
 function Get-KvmMountPlan($Profile) {
-    $devices = @($Profile.devices)
+    $devices = @($Profile.devices | Where-Object { Get-KvmProperty $_ 's3' })
     if ($devices.Count -eq 1) {
         $device = $devices[0]
         Assert-KvmBundle $device

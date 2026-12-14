@@ -158,7 +158,12 @@ class PhysicalBroker:
                     deadline.reschedule(None)
                     await self.gateway.visitors.panel(reader,writer,uid)
                     return
-                if packet == {"op":"desk_notice"} and uid==0:
+                if uid==0 and isinstance(packet,dict) and packet.get("op")=="devices":
+                    cfg=self.gateway.config
+                    url=cfg.exchange_base.rstrip('/')+'/api/guard/devices'
+                    async with self.gateway.http.post(url,headers=cfg.exchange_headers,json=packet,allow_redirects=False) as response:
+                        result=await response.json() if response.status==200 else {"ok":False}
+                elif packet == {"op":"desk_notice"} and uid==0:
                     result = {"ok":True,"notice":self.gateway.visitors.desk_notice()}
                 elif isinstance(packet, dict) and packet.get("op") in ("session", "sessions", "disconnect"):
                     result = await self.local_session(packet, uid)

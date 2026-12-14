@@ -63,6 +63,35 @@ def check(root,device=True):
     display=NS(show=lambda i:None)
     assert c.action(display,None,Gesture(),[('slide',())],ui,'confirm',None)=='back'
     d=desk.Desk()
+    import device_panel
+    if not device:
+        main.font=desk.font=lambda size,bold=False:ui.face(size,bold)
+    assert d.paint(5).size==(320,172) and d.buttons()[5][0]=='devices'
+    replies=[]
+    row=dict(id='synthetic',name='Notebook',state='pending',mode='confirm',version=7,
+             kind='windows',rights=['download'],volumes=['builtin'],ip='192.0.2.1',last_seen=0)
+    def local(packet):
+        if packet['action']=='show':
+            return dict(ok=True,device=row,code='123456',count=1,index=0,request=False)
+        replies.append(packet)
+        return dict(ok=True)
+    inputs=iter([[(100,85)],[(186,60)],[(245,22)],[(42,100),(154,100),(260,100),(290,100)],
+                 [(40,140)],[(150,100)],[(276,22)]])
+    def read(*args):
+        points=next(inputs)
+        if len(points)==1:points*=2
+        now=time.monotonic()
+        return [(('down' if i==0 else 'up' if i==len(points)-1 else 'move'),x,y,
+                 now-(len(points)-1-i)*.08) for i,(x,y) in enumerate(points)],[]
+    c.read=read
+    def arm(*args):time.sleep(.43)
+    c.reset=arm
+    c.visible=False
+    def render(im): assert im.size==(320,172)
+    device_panel.manage(NS(client=NS(_rpc=local)),NS(show=render),NS(rearm=lambda:None),c,ui)
+    assert len(replies)==1 and replies[0]['action']=='rights' and replies[0]['version']==7
+    assert replies[0]['rights']==['download','upload']
+    c=Controls()
     d.log=True
     d.update(None,None,dict(at=99,ip='192.0.2.1'),100)
     assert d.card and d.card[0]==1

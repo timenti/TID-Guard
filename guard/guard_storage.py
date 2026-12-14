@@ -1,6 +1,6 @@
 """Guard routes for owner and permission-scoped guest Storage.
 
-No login, logout, credential reveal, or Windows pairing-package export is proxied.
+The owner may claim a new phone key once after physical approval. Existing secrets stay private.
 Public single-file grants keep their existing separate /s/<capability> origin.
 Callers must reject None; they must never fall back to another upstream.
 """
@@ -18,7 +18,7 @@ _READ = {
     "/api/capacity", "/api/files", "/api/trash", "/api/uploads",
     "/api/owner/uploads", "/api/grants", "/api/tokens",
 }
-_POST = {"/api/folders", "/api/entries/action", "/api/uploads", "/api/grants",
+_POST = {"/api/devices", "/api/folders", "/api/entries/action", "/api/uploads", "/api/grants",
          "/api/grants/revoke", "/api/tokens/revoke", "/api/s3/policy"}
 _VOLUME_SUFFIX = re.compile(rf"/(?:explorer|capacity|files(?:/{_ID}/(?:download|preview|rename|delete|restore|purge))?|trash|uploads(?:/{_ID}(?:/(?:commit|abort))?)?|owner/uploads(?:/{_ID}/abort)?|folders|entries/action)\Z")
 

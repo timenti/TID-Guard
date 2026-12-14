@@ -4,6 +4,14 @@ param(
     [string]$MonitorTokenFile = (Join-Path $PSScriptRoot 'monitor-pairing.token')
 )
 $ErrorActionPreference = 'Stop'
+if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Remote-Drive.ps1')) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $hasUsb = Get-NetIPAddress -AddressFamily IPv4 -IPAddress '__USB_WINDOWS__' -ErrorAction SilentlyContinue
+    $default = if ($hasUsb) { 'Button2' } else { 'Button1' }
+    $choice = [Windows.Forms.MessageBox]::Show("Да — подключить удалённый диск в Проводнике.`nНет — настроить этот ПК по USB (мониторы и файлы).", 'TID Guard', 'YesNoCancel', 'Question', $default)
+    if ($choice -eq 'Cancel') { return }
+    if ($choice -eq 'Yes') { & (Join-Path $PSScriptRoot 'Remote-Drive.ps1') -Install; return }
+}
 $storage = Join-Path $PSScriptRoot 'Storage'
 . (Join-Path $storage 'PortableKVM.Common.ps1')
 Assert-KvmOrdinaryUser
@@ -18,8 +26,9 @@ function Wait-PortableReady {
                 $_.status -eq 'running' -and (Get-KvmOwnedProcess $_.process)
             }).Count -gt 0
             $age = [DateTime]::UtcNow - (Get-Item -LiteralPath $statusPath).LastWriteTimeUtc
-            if ($hostUp -and $age.TotalSeconds -lt 15 -and $state.mount.status -eq 'mounted' -and
-                (Get-KvmOwnedProcess $state.supervisor) -and (Get-KvmOwnedProcess $state.mount.process) -and
+            if ($hostUp -and $age.TotalSeconds -lt 15 -and (
+                $state.phase -eq 'host-only' -or ($state.mount.status -eq 'mounted' -and (Get-KvmOwnedProcess $state.mount.process))) -and
+                (Get-KvmOwnedProcess $state.supervisor) -and
                 (Get-ScheduledTask -TaskName $taskName).State -eq 'Running' -and
                 (Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue)) { return }
         } catch { Write-Verbose 'Waiting for updated local connector status.' }

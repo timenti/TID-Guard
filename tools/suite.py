@@ -119,7 +119,7 @@ def stage(base, args, fingerprint):
         write(at(SYSTEM) / name, data)
     write(at(PANEL) / "app.toml", """[application]
 name = "TID"
-version = "0.4.8"
+version = "0.5.0"
 descriptions = "Guard, Guests, Sessions and History"
 [author]
 name = "Timenti"
@@ -177,7 +177,7 @@ def preflight(args):
     for port in PORTS:
         with socket.socket() as test:
             test.bind(("127.0.0.1", port))
-    run(PY, "-I", "-c", "import PIL, sys; from aiohttp.web import AppKey; assert sys.version_info >= (3,11)")
+    run(PY, "-I", "-c", "import PIL, sys, cryptography; from aiohttp.web import AppKey; assert sys.version_info >= (3,11)")
     run(PY, "-EBs", bundle.ROOT / "guard/panel/apps/Guard/main.py", "--check-hardware-only")
     cert = ssl.PEM_cert_to_DER_cert(Path("/etc/kvm/server.crt").read_text())
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)

@@ -13,11 +13,12 @@ $mutex = New-Object Threading.Mutex($true, $mutexId, [ref]$created)
 if (-not $created) {
     $mutex.Dispose()
     $profile = Read-KvmProtectedJson $profilePath
-    if ($OpenExplorer) { Start-Process explorer.exe -ArgumentList ([string]$profile.drive + '\') }
+    if ($OpenExplorer -and $profile.drive) { Start-Process explorer.exe -ArgumentList ([string]$profile.drive + '\') }
     if ($OpenStorage) { Write-KvmJson (Join-Path $appRoot 'runtime\open-storage.request') @{ requested = [DateTime]::UtcNow.ToString('o') } }
     exit 0
 }
 $profile = Read-KvmProtectedJson $profilePath
+$hasDrive = @($profile.devices | Where-Object { Get-KvmProperty $_ 's3' }).Count -gt 0
 $state = @{ schema = 1; supervisor = Get-KvmProcessRecord ([Diagnostics.Process]::GetCurrentProcess()); mount = $null; hosts = @(); phase = 'starting'; detail = ''; updated_utc = '' }
 $hostProcesses = @{}
 $mountProcess = $null
@@ -66,7 +67,10 @@ try {
             Start-Sleep -Seconds 2
             continue
         }
-        if ($null -eq $mountProcess -or $mountProcess.HasExited) {
+        if (!$hasDrive) {
+            $state.phase = 'host-only'
+            $state.mount = $null
+        } elseif ($null -eq $mountProcess -or $mountProcess.HasExited) {
             if ([DateTime]::UtcNow -ge $nextMountAttempt) {
                 try {
                     $profile.drive = Get-KvmDriveLetter ([string]$profile.drive)
@@ -88,7 +92,7 @@ try {
             $driveReady = Test-Path -LiteralPath ([string]$profile.drive + '\')
             if ($driveReady) {
                 $state.phase = 'running'; $state.mount.status = 'mounted'; $mountFailures = 0
-                if ($OpenExplorer) { Start-Process explorer.exe -ArgumentList ([string]$profile.drive + '\'); $OpenExplorer = $false }
+                if ($OpenExplorer -and $profile.drive) { Start-Process explorer.exe -ArgumentList ([string]$profile.drive + '\'); $OpenExplorer = $false }
                 if ($OpenStorage -or (Test-Path -LiteralPath $openPath)) {
                     $storageApp = Join-Path $appRoot 'bin\StorageApp.exe'
                     if (Test-Path -LiteralPath $storageApp) {

@@ -56,6 +56,7 @@ async def run(root):
         assert {"Setup.cmd", "Windows-connection.json", "monitor-pairing.token", "Storage/HostBridge.cs"} <= set(z.namelist())
         assert z.read("monitor-pairing.token") == (first / "monitor-token").read_bytes()
         profile = json.loads(z.read("Windows-connection.json").decode("utf-8-sig"))
+        assert "s3" not in profile
         assert profile["host"]["usb_host_ipv4"] == args.usb_windows
         assert profile["storage_origin"] == "https://" + hosts[1]
     with ZipFile(app / "Windows-Setup.zip") as z:
@@ -114,9 +115,22 @@ async def run(root):
             from botocore.awsrequest import AWSRequest
             from botocore.credentials import Credentials
             sample=json.loads((files/'s3.json').read_text())
-            signer=S3SigV4Auth(Credentials(sample['access_key'],sample['secret_key']),'s3',sample['region'])
+            async def devices(action,physical=False,**data):
+                path='/api/guard/devices' if physical else '/api/devices'
+                async with client.post(api+path, headers=guard,json=dict(action=action,**data)) as response:
+                    assert response.status==200,(action,response.status)
+                    return await response.json()
+            assert (await devices('list'))['legacy'] is False
+            ticket=await devices('create',kind='phone',mode='auto',name='Test',
+                                 rights=['download','upload'],volumes=['builtin'])
+            row=(await devices('show',True))['device']
+            assert row['id']==ticket['id']
+            await devices('approve',True,id=row['id'],version=row['version'])
+            personal=await devices('claim',id=row['id'],ticket=ticket['ticket'])
+            signer=S3SigV4Auth(Credentials(personal['access'],personal['secret']),'s3',sample['region'])
             async def signed(method,expected):
-                path='/storage/tid-check.txt'
+                from urllib.parse import quote
+                path=quote('/kvm/Portable KVM/Встроенный накопитель/tid-check.txt')
                 payload=b'Guard test' if method=='PUT' else b''
                 request=AWSRequest(method=method,url='https://'+hosts[2]+path,data=payload,headers={'Host':hosts[2]})
                 signer.add_auth(request)
@@ -124,6 +138,7 @@ async def run(root):
                     assert reply.status==expected,(method,reply.status,expected)
                     if method=='GET' and expected==200: assert await reply.read()==b'Guard test'
             await signed('PUT',200)
+            await signed('DELETE',403)
             for revision,mode in enumerate(('read','off','full')):
                 async with client.post(api+'/api/s3/policy',headers=guard,json={'mode':mode,'revision':revision}) as response:
                     assert response.status==200 and (await response.json())['policy']['mode']==mode

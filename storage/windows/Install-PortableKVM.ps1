@@ -4,6 +4,7 @@ param(
     [switch]$ConsumeBundle,
     [switch]$NoStart,
     [switch]$NoAutostart,
+    [switch]$LibraryOnly,
     [switch]$SystemPhase,
     [string]$RequestPath
 )
@@ -114,6 +115,7 @@ function New-KvmShortcut([string]$Path, [string]$Target, [string[]]$Arguments, [
     } finally { $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
 }
 
+if ($LibraryOnly) { return }
 if ($SystemPhase) {
     if (-not (Test-KvmAdministrator)) { throw 'The system phase requires administrator rights.' }
     if (-not $RequestPath) { throw 'Missing installation request.' }
@@ -128,7 +130,7 @@ if ($SystemPhase) {
                 Get-NetFirewallRule -Name ([string]$rule) -ErrorAction SilentlyContinue | Remove-NetFirewallRule
             }
         } elseif ([string]$request.action -eq 'install') {
-            if (-not (Test-KvmWinFsp)) {
+            if ($request.winfsp_path -and !(Test-KvmWinFsp)) {
                 $msi = [string]$request.winfsp_path
                 if ((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant() -ne ([string]$request.winfsp_sha256).ToLowerInvariant()) { throw 'WinFsp package changed after download.' }
                 $signature = Get-AuthenticodeSignature -LiteralPath $msi
@@ -188,12 +190,16 @@ if ($null -ne $oldProfile) { $devices = @($oldProfile.devices | Where-Object { [
 if (@($devices | Where-Object { [string]$_.label -eq [string]$bundle.label }).Count -gt 0) { throw 'Another device already uses this label. Give the new device a unique name in Storage.' }
 $dependencies = Get-KvmProperty $bundle 'dependencies'
 if ($null -eq $dependencies) { throw 'This pairing file has no pinned Windows dependencies.' }
-$rcloneArchive = Get-KvmDependency (Get-KvmProperty $dependencies 'rclone') 'rclone' (Join-Path $appRoot 'packages')
+$hasDrive = ($null -ne (Get-KvmProperty $bundle 's3')) -or @($devices | Where-Object { Get-KvmProperty $_ 's3' }).Count -gt 0
 $winfspPath = ''
-if (-not (Test-KvmWinFsp)) { $winfspPath = Get-KvmDependency (Get-KvmProperty $dependencies 'winfsp') 'winfsp' (Join-Path $appRoot 'packages') }
-$mountDrive = if ($null -ne $oldProfile) { [string]$oldProfile.drive } else { Get-KvmDriveLetter }
+if ($hasDrive) {
+    $rcloneArchive = Get-KvmDependency (Get-KvmProperty $dependencies 'rclone') 'rclone' (Join-Path $appRoot 'packages')
+    if (-not (Test-KvmWinFsp)) { $winfspPath = Get-KvmDependency (Get-KvmProperty $dependencies 'winfsp') 'winfsp' (Join-Path $appRoot 'packages') }
+}
+$mountDrive = if (!$hasDrive) { '' } elseif ($null -ne $oldProfile -and $oldProfile.drive) { [string]$oldProfile.drive } else { Get-KvmDriveLetter }
 $hostConfig = Get-KvmProperty $bundle 'host'
 if ($null -ne $hostConfig -and $null -eq (Get-KvmUsbAdapter $hostConfig) -and [bool](Get-KvmProperty $hostConfig 'export_optional' $false)) {
+    if (!(Get-KvmProperty $bundle 's3')) { throw 'Connect NanoKVM USB before installing this host profile.' }
     $hostConfig = $null
     $bundle | Add-Member -NotePropertyName host -NotePropertyValue $null -Force
     Write-Output 'USB KVM is not attached to this PC. Installing the remote Explorer drive and Storage window. Run Connect Windows again with the USB cable attached to share this PC disks.'
@@ -212,7 +218,9 @@ if ($null -ne $hostConfig) {
     $usbAdapter = Get-KvmUsbAdapter $hostConfig
     if ($null -eq $usbAdapter) { throw 'Connect the KVM USB network cable before configuring Windows disk access.' }
     $hostConfig | Add-Member -NotePropertyName usb_interface_guid -NotePropertyValue ([string]$usbAdapter.InterfaceGuid) -Force
-    $hostConfig | Add-Member -NotePropertyName exclude_paths -NotePropertyValue @($appRoot, ($mountDrive + '\')) -Force
+    $excluded = @($appRoot, (Join-Path $env:LOCALAPPDATA 'TID Guard\Remote'))
+    if ($hasDrive) { $excluded += ($mountDrive + '\') }
+    $hostConfig | Add-Member -NotePropertyName exclude_paths -NotePropertyValue $excluded -Force
     $hostConfig | Add-Member -NotePropertyName state_directory -NotePropertyValue (Join-Path $appRoot ('runtime\host-' + (Get-KvmStableId ([string]$hostConfig.host_id)))) -Force
 }
 Stop-KvmForInstall $appRoot
@@ -224,7 +232,7 @@ foreach ($directory in @('bin', 'scripts')) {
 }
 if (Test-Path -LiteralPath $profilePath) { Copy-Item -LiteralPath $profilePath -Destination (Join-Path $backup 'profile.dpapi') }
 try {
-    Install-KvmRclone $rcloneArchive (Join-Path $appRoot 'bin\rclone.exe')
+    if ($hasDrive) { Install-KvmRclone $rcloneArchive (Join-Path $appRoot 'bin\rclone.exe') }
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     if ($null -ne $hostConfig) {
         $bridgeSource = Join-Path $PSScriptRoot 'HostBridge.cs'
@@ -258,7 +266,7 @@ try {
         if ($null -eq $adapter) { continue }
         $rules += @{ name = 'PortableKVM-' + $userId + '-' + (Get-KvmStableId ([string]$hostEntry.host_id)); program = Join-Path $appRoot 'bin\KvmHostBridge.exe'; local_address = [string]$hostEntry.usb_host_ipv4; remote_address = [string]$hostEntry.usb_kvm_ipv4; port = 28507; interface_alias = [string]$adapter.Name }
     }
-    if (-not (Test-KvmWinFsp) -or $rules.Count -gt 0) {
+    if (($hasDrive -and !(Test-KvmWinFsp)) -or $rules.Count -gt 0) {
         $systemRequestPath = Join-Path $appRoot 'runtime\system-install.json'
         $resultPath = Join-Path $appRoot 'runtime\system-result.json'
         if (Test-Path -LiteralPath $resultPath) { Remove-Item -LiteralPath $resultPath -Force }
@@ -277,22 +285,23 @@ try {
     $previousRules = @()
     if (Test-Path -LiteralPath (Join-Path $appRoot 'manifest.json')) { $previousRules = @(Get-KvmProperty (Read-KvmJson (Join-Path $appRoot 'manifest.json')) 'firewall_rules' @()) }
     $allRules = @(($previousRules + @($rules | ForEach-Object { $_.name })) | Select-Object -Unique)
-    $manifest = @{ schema = 1; installed_utc = $profile.installed_utc; rclone_version = [string](Get-KvmProperty (Get-KvmProperty $dependencies 'rclone') 'version' ''); rclone_sha256 = (Get-FileHash -LiteralPath (Join-Path $appRoot 'bin\rclone.exe') -Algorithm SHA256).Hash.ToLowerInvariant(); firewall_rules = $allRules; storage_app = $storageAppStatus }
+    $manifest = @{ schema = 1; installed_utc = $profile.installed_utc; rclone_version = [string](Get-KvmProperty (Get-KvmProperty $dependencies 'rclone') 'version' ''); rclone_sha256 = if ($hasDrive) { (Get-FileHash -LiteralPath (Join-Path $appRoot 'bin\rclone.exe') -Algorithm SHA256).Hash.ToLowerInvariant() } else { '' }; firewall_rules = $allRules; storage_app = $storageAppStatus }
     Write-KvmJson (Join-Path $appRoot 'manifest.json') $manifest
     $powershell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $startScript = Join-Path $appRoot 'scripts\Start-PortableKVM.ps1'
     $baseArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $startScript)
     $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Portable KVM'
     $null = [IO.Directory]::CreateDirectory($menu)
-    New-KvmShortcut (Join-Path $menu 'KVM.lnk') $powershell ($baseArgs + '-OpenExplorer') (Join-Path $env:WINDIR 'System32\shell32.dll,9')
-    New-KvmShortcut (Join-Path $menu 'KVM Storage.lnk') $powershell ($baseArgs + '-OpenStorage') (Join-Path $env:WINDIR 'System32\shell32.dll,4')
+    if ($hasDrive) { New-KvmShortcut (Join-Path $menu 'KVM.lnk') $powershell ($baseArgs + '-OpenExplorer') (Join-Path $env:WINDIR 'System32\shell32.dll,9') }
+    if ($hasDrive) { New-KvmShortcut (Join-Path $menu 'KVM Storage.lnk') $powershell ($baseArgs + '-OpenStorage') (Join-Path $env:WINDIR 'System32\shell32.dll,4') }
     if (-not $NoAutostart) {
         New-KvmShortcut (Join-Path ([Environment]::GetFolderPath('Startup')) 'Portable KVM.lnk') $powershell $baseArgs (Join-Path $env:WINDIR 'System32\shell32.dll,9')
     }
     $stopPath = Join-Path $appRoot 'runtime\stop.request'
     if (Test-Path -LiteralPath $stopPath) { Remove-Item -LiteralPath $stopPath -Force }
     if ($ConsumeBundle -and -not [string]::Equals($BundlePath, $profilePath, [StringComparison]::OrdinalIgnoreCase)) { Remove-Item -LiteralPath $BundlePath -Force }
-    if (-not $NoStart) { $null = Start-KvmProcess $powershell ($baseArgs + '-OpenExplorer') }
+    if (-not $NoStart) { if ($hasDrive) { $baseArgs += '-OpenExplorer' }; $null = Start-KvmProcess $powershell $baseArgs }
+    if (!$hasDrive) { Write-Output 'USB host installed without a network drive.'; return }
     Write-Output ('Installed for the current Windows user. Explorer drive: ' + $mountDrive + '. USB host sharing: ' + ($null -ne $hostConfig) + '.')
     Write-Output 'Connection credentials are protected with Windows DPAPI. Upload cache is preserved across restarts.'
 } catch {

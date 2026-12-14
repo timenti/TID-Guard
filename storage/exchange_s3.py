@@ -120,7 +120,9 @@ def owner_config(path,reveal=False):
     return result
 
 
-def authenticate(method,target,headers,cfg,now=None):
+from guard_devices import Devices, client_ip
+
+def authenticate(method,target,headers,cfg,now=None,devices=None):
     """Strict SigV4 header/presigned authentication; returns body hash context."""
     if not cfg.get('enabled',True): error('AccessDenied','Access denied',403)
     now=time.time() if now is None else now
@@ -189,11 +191,17 @@ def authenticate(method,target,headers,cfg,now=None):
     canonical='\n'.join([method,canonical_uri,canonical_query,''.join(canonical_headers),signed,payload])
     scope='/'.join(parts[1:]); sts='AWS4-HMAC-SHA256\n'+amzdate+'\n'+scope+'\n'+hashlib.sha256(canonical.encode()).hexdigest()
     actual_access=hmac.compare_digest(access,cfg['access_key'])
+    device=None
+    if devices is not None:
+        device=devices.lookup(access,legacy=actual_access)
+        if device:
+            cfg=dict(secret_key=device.pop('secret'))
+            actual_access=True
     secret=cfg['secret_key'] if actual_access else '0'*len(cfg['secret_key'])
     signing=_sign(_sign(_sign(_sign(('AWS4'+secret).encode(),date),region),'s3'),'aws4_request')
     expected=hmac.new(signing,sts.encode(),hashlib.sha256).hexdigest()
     if not actual_access or not hmac.compare_digest(expected,signature.lower()): error('SignatureDoesNotMatch','Signature verification failed',403)
-    return {'access_key':access,'payload_hash':payload,'signature':signature.lower(),'signing_key':signing,'amz_date':amzdate,'scope':scope,'query':query,'path':_decode(parsed.path or '/')}
+    return {'access_key':access,'device':device,'payload_hash':payload,'signature':signature.lower(),'signing_key':signing,'amz_date':amzdate,'scope':scope,'query':query,'path':_decode(parsed.path or '/')}
 
 
 class LimitedReader:
@@ -396,6 +404,7 @@ class MultipartStore:
 class S3Application:
     def __init__(self,store,config_path,*,volume_registry=None):
         self.store,self.config_path=store,str(config_path)
+        self.devices=Devices(store)
         self.multipart=MultipartStore(store)
         from exchange_s3_namespace import KVMNamespace
         self.namespace=KVMNamespace(self,volume_registry=volume_registry)
@@ -440,7 +449,8 @@ class S3Handler(BaseHTTPRequestHandler):
     def app(self): return self.server.app
     def handle_expect_100(self):
         try:
-            cfg=self.app.config(); self.auth=authenticate(self.command,self.path,self.headers,cfg)
+            cfg=self.app.config()
+            self.auth=authenticate(self.command,self.path,self.headers,cfg,devices=self.app.devices)
             self.app.authorize(self.command)
             self._framing()
             self.send_response_only(100); self.end_headers(); return True
@@ -462,7 +472,7 @@ class S3Handler(BaseHTTPRequestHandler):
         if not hasattr(self,'request_id'): self.request_id=secrets.token_hex(12)
         if isinstance(exc,S3Error): code,status,message=exc.code,exc.status,str(exc)
         elif isinstance(exc,ExchangeError):
-            maps={'unavailable':('NoSuchKey',404),'invalid_name':('InvalidObjectName',400),'name_exists':('Conflict',409),'insufficient_space':('InsufficientStorage',507),'upload_busy':('OperationAborted',409),'hardware_busy':('SlowDown',503),'hardware_unavailable':('ServiceUnavailable',503),'file_changed':('InternalError',500),'directory_not_empty':('DirectoryNotEmpty',409)}
+            maps={'forbidden':('AccessDenied',403),'unavailable':('NoSuchKey',404),'invalid_name':('InvalidObjectName',400),'name_exists':('Conflict',409),'insufficient_space':('InsufficientStorage',507),'upload_busy':('OperationAborted',409),'hardware_busy':('SlowDown',503),'hardware_unavailable':('ServiceUnavailable',503),'file_changed':('InternalError',500),'directory_not_empty':('DirectoryNotEmpty',409)}
             maps.update({'volume_unavailable':('ServiceUnavailable',503),'volume_changed':('OperationAborted',409),
                          'volume_read_only':('AccessDenied',403),'volume_unknown':('NoSuchKey',404),
                          'staging_damaged':('InternalError',500),'unsafe_directory':('InternalError',500),
@@ -651,6 +661,8 @@ class S3Handler(BaseHTTPRequestHandler):
         original=self.auth['access_key']
         def permitted():
             try:
+                self.app.authorize('GET')
+                self.app.devices.lookup(original,legacy=True)
                 cfg=self.app.config(); return cfg.get('enabled',True) and hmac.compare_digest(cfg['access_key'],original)
             except Exception: return False
         stream=self.app.store.iter_download(object_id=info['id'],start=start,end=start if self.command=='HEAD' else stop,still_authorized=permitted)
@@ -712,17 +724,40 @@ class S3Handler(BaseHTTPRequestHandler):
     def do_POST(self): self._dispatch()
     def do_DELETE(self): self._dispatch()
     def do_OPTIONS(self): self._dispatch()
+    def _device_request(self,cfg):
+        self.operation='Device'
+        self.app.authorize('GET')
+        if not cfg.get('enabled',True) or self.headers.get_content_type()!='application/json':
+            error('AccessDenied','Access denied',403)
+        if self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length',[]))!=1:
+            error('InvalidRequest','Invalid length')
+        length=int(self.headers['Content-Length'])
+        if not 0<length<=4096: error('InvalidRequest','Invalid length')
+        data=json.loads(self.rfile.read(length))
+        if not isinstance(data,dict): error('InvalidRequest','Invalid request')
+        result=self.app.devices.windows(data,client_ip(self))
+        raw=json.dumps(result).encode()
+        self._headers(200,length=len(raw),content_type='application/json')
+        self.wfile.write(raw)
+
     def _dispatch(self):
         self.response_started=False; self.request_id=secrets.token_hex(12); self.status=500; self.error_code=''; self.operation='authenticate'; self.body_bytes=0; self.declared_body_bytes=0; self.part_count=0
         try:
-            cfg=self.app.config(); self.auth=authenticate(self.command,self.path,self.headers,cfg)
+            cfg=self.app.config()
+            if self.command=='POST' and self.path=='/tid/device':
+                return self._device_request(cfg)
+            self.auth=authenticate(self.command,self.path,self.headers,cfg,devices=self.app.devices)
             self.app.authorize(self.command)
             self._framing(); q=self._query()
             route=self.auth['path'].lstrip('/'); bucket,sep,key=route.partition('/')
+            device=self.auth['device']
+            if device:
+                if bucket and bucket!='kvm': error('AccessDenied','Device namespace only',403)
+                self.app.devices.seen(device,client_ip(self))
             if not bucket:
                 if self.command not in {'GET','HEAD'}: error('MethodNotAllowed','Bucket creation is disabled',405)
                 self.operation='ListBuckets'; self._read_body(); root=xmlroot('ListAllMyBucketsResult'); owner=child(root,'Owner'); child(owner,'ID','nanokvm-owner'); child(owner,'DisplayName','NanoKVM'); buckets=child(root,'Buckets')
-                for name in (cfg['bucket'],'kvm'):
+                for name in (('kvm',) if device else (cfg['bucket'],'kvm')):
                     b=child(buckets,'Bucket'); child(b,'Name',name); child(b,'CreationDate','2026-01-01T00:00:00.000Z')
                 self._xml(root); return
             if bucket=='kvm':

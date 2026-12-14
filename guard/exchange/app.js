@@ -702,14 +702,101 @@ async function copyText(value) {try{await navigator.clipboard.writeText(value);}
 async function shareFile(entry) {if(!state.owner||!entry||entry.type!=='file'||entry.volume!=='builtin'||!can('share','builtin'))return;const hours=await ask({title:'Поделиться файлом',iconName:'share',text:'«'+entry.name+'». По ссылке будет доступен только этот файл, без входа.',label:'Срок действия, часов',value:'24',inputType:'number',confirm:'Создать ссылку'});if(hours===null)return;const n=Number(hours);if(!Number.isFinite(n)||n<=0)throw Error('Укажите положительный срок действия.');const j=await api('/api/grants',{method:'POST',body:{file_id:entry.id,request_id:uuid(),expires_at:Math.floor(Date.now()/1000+n*3600)}});const content=el('div'),p=el('p','Ссылка действует до '+dateText(j.grant.expires_at));const t=el('textarea');t.value=j.grant.url;t.readOnly=true;t.setAttribute('aria-label','Ссылка для скачивания');const b=actionButton('Скопировать ссылку',()=>copyText(j.grant.url),{iconName:'copy'});content.append(p,t,b);await ask({title:'Ссылка готова',iconName:'link',extra:content,confirm:'Готово'});if(state.view==='links')await loadLinks();}
 async function loadLinks() {if(!state.owner)return;const ticket=navigationTicket(),j=await api('/api/grants');if(!ticketCurrent(ticket))return;const host=$('links');host.replaceChildren();if(!j.grants.length)host.append(el('p','Общих ссылок пока нет. Выберите файл и нажмите «Поделиться».','panel-empty'));for(const g of j.grants){const dead=g.revoked||Date.now()/1000>=g.expires,row=el('div',undefined,'management-row'),main=el('div',undefined,'management-main');main.append(el('div',g.name,'management-name'),el('div',dead?'Доступ закрыт':'Действует до '+dateText(g.expires),'management-meta'));row.append(icon('link'),main);if(!dead){const actions=el('div',undefined,'management-actions');actions.append(actionButton('Отозвать',async()=>{if(await ask({title:'Закрыть доступ по ссылке?',text:'Ссылка на «'+g.name+'» перестанет открываться.',iconName:'lock',confirm:'Отозвать'})){await api('/api/grants/revoke',{method:'POST',body:{request_id:g.request_id}});await loadLinks();}},{cls:'secondary danger'}));row.append(actions);}host.append(row);}}
 async function loadTokens() {if(!state.owner)return;const ticket=navigationTicket(),j=await api('/api/tokens');if(!ticketCurrent(ticket))return;const host=$('tokens');host.replaceChildren();if(!j.tokens.length)host.append(el('p','Отдельные устройства ещё не подключены. Доступ S3 настраивается в разделе «Подключить iPhone».','panel-empty'));for(const t of j.tokens){const row=el('div',undefined,'management-row'),main=el('div',undefined,'management-main');main.append(el('div',t.label,'management-name'),el('div',t.revoked?'Доступ отозван':'Доступ разрешён','management-meta'));row.append(icon('lock'),main);if(!t.revoked){const actions=el('div',undefined,'management-actions');actions.append(actionButton('Отозвать доступ',async()=>{if(await ask({title:'Отозвать доступ?',iconName:'lock',text:'Устройство «'+t.label+'» больше не сможет подключаться с этим ключом.',confirm:'Отозвать',danger:true})){await api('/api/tokens/revoke',{method:'POST',body:{token_id:t.id}});await loadTokens();}},{cls:'secondary danger'}));row.append(actions);}host.append(row);}}
-function hideSecret() {clearTimeout(state.secretTimer);state.secretTimer=null;state.s3Secret=null;if($('s3-secret-value'))$('s3-secret-value').textContent='••••••••••••••••••••••••';if($('s3-secret-copy'))$('s3-secret-copy').disabled=true;if($('s3-reveal')){$('s3-reveal').title='Показать секретный ключ';$('s3-reveal').setAttribute('aria-label','Показать секретный ключ');}}
+async function renderDevices(fields,config) {
+  const box=el('section',undefined,'tid-devices');
+  fields.prepend(box);
+  const call=body=>api('/api/devices',{method:'POST',body});
+  const data=await call({action:'list'});
+  if(!box.isConnected||state.view!=='phone')return;
+  const labels={download:'Скачивать',upload:'Загружать',mkdir:'Создавать папки',overwrite:'Перезаписывать',delete:'Удалять'};
+  const names={pending:'На подтверждении',ready:'Получите ключ',active:'Подключено',blocked:'На паузе',pair:'Ждём ноутбук'};
+  const note=text=>el('p',text,'setup-note');
+  const reload=()=>loadS3();
+  const button=(label,fn)=>actionButton(label,fn,{cls:'connection-option'});
+  function showSecret(value){
+    const area=el('textarea');area.value=value;area.readOnly=true;
+    area.className='device-secret';area.setAttribute('aria-label','Данные подключения');
+    area.onclick=()=>area.select();
+    const close=()=>{area.value='';area.remove();};
+    box.append(area,button('Скрыть и вернуться',reload));
+    state.secretTimer=setTimeout(close,120000);
+  }
+  function editor(kind,old){
+    box.replaceChildren(el('h3',old?old.name:kind==='phone'?'iPhone и S3':'Диск в Проводнике'));
+    const name=el('input');name.placeholder='Название устройства';name.maxLength=32;
+    if(!old)box.append(name);
+    const mode=el('select');
+    for(const [v,t] of Object.entries({confirm:'Свайп при подключении',hello:'Windows Hello',auto:'Автоматически'}))mode.add(new Option(t,v));
+    if(old)mode.value=old.mode;
+    if(kind==='windows')box.append(mode);
+    function checks(title,choices,defaults){
+      const group=el('fieldset');group.append(el('legend',title));
+      const inputs=Object.entries(choices).map(([v,t])=>{
+        const item=el('label'),c=el('input');c.type='checkbox';c.checked=defaults.includes(v);c.value=v;
+        item.append(c,document.createTextNode(t));group.append(item);return c;
+      });
+      box.append(group);return ()=>inputs.filter(c=>c.checked).map(c=>c.value);
+    }
+    const volumes=checks('Диски',{...Object.fromEntries((old?.volumes||[]).map(v=>[v,v])),...data.volumes},old?.volumes||['builtin']);
+    const rights=checks('Права на выбранных дисках',labels,old?.rights||['download']);
+    box.append(note('Список файлов доступен всегда. Для переименования через S3 нужны копирование и удаление.'),
+      button(old?'Отправить изменения на KVM':'Связать устройство',async()=>{
+        if(!volumes().length||(!old&&!name.value.trim()))throw Error('Укажите название и выберите диск.');
+        if(rights().includes('overwrite')&&!rights().includes('upload'))throw Error('Для замены включите загрузку.');
+        const req={mode:kind==='phone'?'auto':mode.value,volumes:volumes(),rights:rights()};
+        if(old){
+          if(!confirm('Доступ приостановится до подтверждения на KVM.'))return;
+          await call({...req,action:'edit',id:old.id,version:old.version});return reload();
+        }
+        const result=await call({...req,action:'create',kind,name:name.value.trim()});
+        if(!box.isConnected)return;
+        box.replaceChildren(el('h3','Код сверки · '+result.code),note('На корпусе откройте TID → Устройства. Сверьте код и подтвердите за 5 минут.'));
+        if(kind==='windows'){
+          box.append(note('Вставьте строку в «Удалённый диск» на ноутбуке. Сверьте адрес сервера и код. Не пересылайте эту строку.'));
+          showSecret(JSON.stringify({endpoint:config.endpoint,region:config.region,id:result.id,ticket:result.ticket,mode:req.mode}));
+        }else{
+          box.append(note('Оставьте эту вкладку открытой. Ключ выдаётся один раз.'),button('Получить ключ после свайпа',async()=>{
+            const key=await call({action:'claim',id:result.id,ticket:result.ticket});
+            box.replaceChildren(el('h3','Подключение S3 Files'),note(config.endpoint+' · '+config.region+' · Bucket kvm'),note('Access Key ID · '+key.access),note('Secret Access Key · будет скрыт через 2 минуты'));
+            showSecret(key.secret);
+          }),button('Вернуться',reload));
+        }
+      }),button('Отмена',reload));
+  }
+  box.append(el('h3','Мои устройства'),button('Добавить ноутбук',()=>editor('windows')),button('Добавить iPhone или S3',()=>editor('phone')));
+  for(const row of data.devices){
+    if(row.state==='revoked')continue;
+    const card=el('article');
+    card.append(el('strong',row.name+' · '+names[row.state]),note([row.ip,row.last_seen?new Date(row.last_seen*1000).toLocaleString():'',row.mode].filter(Boolean).join(' · ')),
+      note(row.volumes.map(x=>data.volumes[x]||x).join(', ')+' — '+(row.rights.map(x=>labels[x]).join(', ')||'Просмотр списка')));
+    const act=(label,action)=>button(label,async()=>{
+      if(!confirm(label+' · '+row.name+'?'))return;
+      await call({action,id:row.id,version:row.version});await reload();
+    });
+    if(['active','blocked'].includes(row.state))card.append(button('Права',()=>editor(row.kind,row)));
+    if(row.state==='active')card.append(act('Приостановить','block'));
+    if(row.state==='blocked')card.append(note('Возобновить можно на экране KVM.'));
+    card.append(act('Отозвать','revoke'));box.append(card);
+  }
+  box.append(button('Обновить',reload));
+  if(data.legacy){
+    box.append(note('Старый общий ключ работает. Сначала перенесите все клиенты.'),button('Отключить старый ключ',async()=>{
+      if(!confirm('Все старые подключения, включая ранее настроенный диск и телефон, перестанут работать. Продолжить?'))return;
+      await call({action:'disable_legacy'});await reload();
+    }));
+  }else box.append(note('Общий ключ отключён.'));
+  const history=el('details');history.append(el('summary','Последние события'));
+  const actions={create:'Заявка',pair:'Привязка',access:'Подключение',approve:'Разрешено',claim:'Ключ выдан',reject:'Отказ',revoke:'Отзыв',lease:'Временный доступ',block:'Пауза',close:'Отключение',edit:'Изменение прав',request:'Запрос',disable:'Старый ключ отключён'};
+  for(const e of data.events)history.append(note([new Date(e.stamp*1000).toLocaleString(),data.devices.find(d=>d.id===e.device)?.name,actions[e.action],e.ip].filter(Boolean).join(' · ')));
+  box.append(history);
+}
+function hideSecret() {document.querySelectorAll('.device-secret').forEach(x=>{x.value='';x.remove();});clearTimeout(state.secretTimer);state.secretTimer=null;state.s3Secret=null;if($('s3-secret-value'))$('s3-secret-value').textContent='••••••••••••••••••••••••';if($('s3-secret-copy'))$('s3-secret-copy').disabled=true;if($('s3-reveal')){$('s3-reveal').title='Показать секретный ключ';$('s3-reveal').setAttribute('aria-label','Показать секретный ключ');}}
 async function loadS3() {
   if(!state.owner)return;const ticket=navigationTicket();hideSecret();$('s3-setup').hidden=true;$('s3-unavailable').hidden=false;$('s3-unavailable').textContent='Загружаем параметры подключения…';
   let config;try{config=await api('/api/s3/config');}catch(e){if(!ticketCurrent(ticket))return;$('s3-unavailable').textContent=e.status===404?'Подключение S3 на NanoKVM ещё не настроено. Параметры появятся здесь после настройки.':e.message;return;}
   if(!ticketCurrent(ticket)||state.view!=='phone')return;state.s3=config;if(!config.configured){$('s3-unavailable').textContent='Подключение S3 на NanoKVM ещё не настроено. Параметры появятся здесь после настройки.';return;}
   $('s3-unavailable').hidden=true;$('s3-setup').hidden=false;const fields=$('s3-fields');fields.replaceChildren();
-  let endpoint=config.endpoint||'';try{const u=new URL(endpoint);const path=u.pathname.replace(/\/+$/,'');if(!path||path==='/'){u.pathname='/'+encodeURIComponent(config.bucket);endpoint=u.href;}}catch{}
-  for(const [label,value] of [['Endpoint · адрес сервера',endpoint],['Bucket · хранилище',config.bucket],['Region · регион',config.region],['Access Key ID · ключ доступа',config.key_id]]){const row=el('div',undefined,'connection-field'),main=el('div',undefined,'connection-field-main');main.append(el('div',label,'connection-field-label'),el('div',value||'—','connection-field-value'));const copy=iconButton('copy','Скопировать '+label.split(' · ')[0],()=>copyText(value||''));copy.disabled=!value;row.append(main,copy);fields.append(row);}
+  for(const [label,value] of [['Endpoint · адрес сервера',config.endpoint],['Bucket · хранилище','kvm'],['Region · регион',config.region]]){const row=el('div',undefined,'connection-field'),main=el('div',undefined,'connection-field-main');main.append(el('div',label,'connection-field-label'),el('div',value||'—','connection-field-value'));const copy=iconButton('copy','Скопировать '+label.split(' · ')[0],()=>copyText(value||''));copy.disabled=!value;row.append(main,copy);fields.append(row);}
   if(config.policy){
     const policy=config.policy, modes={full:'Полный доступ',read:'Только чтение',off:'Выключено'};
     const row=el('div',undefined,'connection-field'),main=el('div',undefined,'connection-field-main');
@@ -728,7 +815,7 @@ async function loadS3() {
       fields.append(b);
     }
   }
-  fields.append(el('p','Секретные ключи через этот вход не выдаются.','setup-note'));
+  await renderDevices(fields,config);
 }
 async function refreshTransfers(append=false) {
   const context=volumeContext(),ticket=navigationTicket(),j=await api(state.owner?'/api/owner/uploads?offset='+(append?state.transferOffset:0):'/api/uploads',context);

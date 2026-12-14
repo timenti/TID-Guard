@@ -72,7 +72,7 @@ class Desk:
     def buttons(self):
         if self.card:return [('dismiss',TITLE),('show',(0,46,319,171))]
         if self.log:return [('home',TITLE),('prev',L),('next',R),('detail',(0,45,319,117))]
-        return [(str(i),r) for i,r in enumerate(RECT)]
+        return [(str(i),r) for i,r in enumerate(RECT)]+[('devices',(74,1,206,42))]
     def load(self,older=False):
         self.err=False
         try:
@@ -114,8 +114,8 @@ class Desk:
         if not self.log and not self.card:
             im=draw(f).copy()
             d=ImageDraw.Draw(im)
-            d.ellipse((122,17,130,25),fill='#ff7979' if self.offline else MINT if self.live else '#67717c')
-            text(d,137,21,'нет связи' if self.offline else 'сеанс' if self.live else 'готов',70,14,GRAY)
+            d.rectangle((51,0,208,44),fill='#060708')
+            key(d,(74,1,206,42),'Устройства',f==5)
             return im
         im=Image.new('RGB',(320,172),'#07080a')
         d=ImageDraw.Draw(im)

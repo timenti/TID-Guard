@@ -19,7 +19,8 @@ jobs:
       - run: |
           python3 -m venv "$RUNNER_TEMP/tid-test-env"
           . "$RUNNER_TEMP/tid-test-env/bin/activate"
-          python3 -m pip install 'aiohttp>=3.12,<4' 'Pillow>=11,<14' 'botocore>=1.35,<2'
+          python3 -m pip install 'aiohttp>=3.12,<4' 'Pillow>=11,<14' 'botocore>=1.35,<2' 'cryptography>=43'
+          python3 -B -m unittest discover -s tests -p test_devices.py
           python3 -B guard/check.py
           python3 -B guard/check_storage.py
           python3 -B guard/panel/check.py
@@ -42,6 +43,7 @@ jobs:
       - name: Validate Windows agent and console status
         shell: powershell
         run: |
+          & windows/Remote-Drive.ps1 -BuildOnly "$env:RUNNER_TEMP/TIDDrive.exe"
           $errors = $null
           $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path windows/windows-monitor-agent.ps1),[ref]$null,[ref]$errors)
           if ($errors) { throw 'Failed parsing Windows agent' }

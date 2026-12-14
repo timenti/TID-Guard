@@ -65,6 +65,8 @@ class Application:
                 raise ValueError('Invalid Guard identity')
         self.allowed_hosts=set(allowed_hosts); self.allowed_origins=set(allowed_origins)
         self.public_origin=public_origin; self.cookie_secure=cookie_secure
+        from guard_devices import Devices
+        self.devices=Devices(store)
         self.s3_config_path=s3_config_path
         self.previews=Previews(store)
         self.volumes=volume_registry if volume_registry is not None else VolumeRegistry(store)
@@ -313,6 +315,22 @@ class Handler(BaseHTTPRequestHandler):
                 flags='; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800'+('; Secure' if self.app.cookie_secure else '')
                 self._json(200,{'ok':True,'csrf':csrf},{'Set-Cookie':COOKIE+'='+token+flags}); return
             who=self._identity(write=self.command in {'POST','PUT'})
+            if path in ('/api/guard/devices','/api/devices'):
+                self._owner(who)
+                if not self.app.guard_id or parsed.query or self.command!='POST':
+                    fail('forbidden','Требуется TID Guard')
+                data=self._body()
+                if path=='/api/guard/devices':
+                    result=self.app.devices.panel(data)
+                else:
+                    volumes={}
+                    if data.get('action') in ('list','create','edit'):
+                        for v in self.app.volumes.describe()['volumes']:
+                            if v.get('available'):
+                                from guard_devices import volume_key
+                                volumes[volume_key(v)]=v.get('namespace_path') or v.get('name') or v['id']
+                    result=self.app.devices.owner(data,volumes)
+                self._json(200,dict(ok=True,**result)); return
             if path in ('/api/guard/audit','/api/s3/policy'):
                 self._owner(who)
                 if not self.app.guard_id or parsed.query:

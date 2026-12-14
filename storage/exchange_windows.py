@@ -103,15 +103,13 @@ class WindowsSetup:
     def bundle(self):
         if not self.ready():
             fail('unavailable', 'Пакет подключения Windows ещё не установлен')
-        s3 = owner_config(self.s3_config_path, reveal=True)
+        s3 = owner_config(self.s3_config_path)
         if not s3.get('configured'):
             fail('unavailable', 'S3 ещё не настроен')
         host = self._profile()
         device_id = hashlib.sha256(s3['endpoint'].encode()).hexdigest()[:32]
         profile = {'schema': 1, 'device_id': device_id, 'label': 'Portable KVM',
                    'storage_origin': 'https://storage.example.invalid',
-                   's3': {'endpoint': s3['endpoint'], 'bucket': 'kvm', 'prefix': 'Portable KVM',
-                          'region': s3['region'], 'access_key_id': s3['key_id'], 'secret_access_key': s3['secret']},
                    'host': host, 'dependencies': DEPENDENCIES}
         output = io.BytesIO()
         with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
@@ -126,13 +124,13 @@ class WindowsSetup:
                 'KVM Storage for Windows\r\n\r\n'
                 '1. Extract this ZIP into a local folder.\r\n'
                 '2. Run Start.cmd as your ordinary Windows user.\r\n'
-                '3. Approve Windows UAC for the WinFsp filesystem driver and the USB-only firewall rule.\r\n'
-                '4. KVM appears in Explorer. KVM Storage in the Start menu supports native file/folder drag-out.\r\n\r\n'
+                '3. Approve Windows UAC for the USB-only firewall rule.\r\n'
+                '4. Open Storage in Guard. This USB profile does not mount a drive.\r\n\r\n'
                 'No VPN, subscription or separate server is needed. The connection profile is private.\r\n'
                 'The installer consumes its extracted profile after protecting the credentials with Windows DPAPI.\r\n'
                 'Keep the original ZIP private or remove it when setup is complete.\r\n'
                 'With the KVM USB network attached, ready local disks explicitly included by setup are shared\r\n'
-                'under the signed-in user permissions. Without USB, only the network KVM folder is connected.\r\n'
+                'under the signed-in user permissions. For a remote laptop use the separate device pairing option.\r\n'
                 'Drag/drop copies by default. Existing destination files are not silently replaced.\r\n'
             ).encode())
         return output.getvalue()

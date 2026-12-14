@@ -127,6 +127,14 @@ def run(focus,desk,nav,display,touch,sleeping):
             focus=nav.index
             if action is not None:break
         if action is not None:
+            if action=='devices':
+                from device_panel import manage
+                manage(desk,display,touch,nav,screen)
+                focus=-1
+                last=None
+                refresh=0
+                nav.last=time.monotonic()
+                continue
             waslog=desk.log
             if not desk.card and action=='3':
                 desk.log=True

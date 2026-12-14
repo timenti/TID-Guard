@@ -108,9 +108,18 @@ class KVMNamespace:
     def _generation(value):
         return json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(',', ':'))
 
+    device = None
+
+    def need(self, right):
+        if self.device and right not in self.device['rights']:
+            error('AccessDenied','Device operation disabled',403)
+
     def descriptors(self):
         result = []
         for raw in self.registry.describe()['volumes']:
+            from guard_devices import volume_key
+            if self.device and (not raw.get('available') or volume_key(raw) not in self.device['volumes']):
+                continue
             item = dict(raw)
             if item['id'] == 'builtin':
                 prefix = BUILTIN_ROOT
@@ -268,6 +277,7 @@ class KVMNamespace:
         if policy != WRITE_POLICY:
             error('InvalidArgument', 'Unsupported desktop write policy')
         current = self.info(selection, missing=True)
+        if current is not None: self.need('overwrite')
         if current is not None and current['type'] != 'file':
             error('Conflict', 'A directory cannot be replaced by a file', 409)
         snapshot = {'revision': None if current is None else self._revision(current)}
@@ -328,6 +338,7 @@ class KVMNamespace:
         snapshot = json.loads(row['write_snapshot']) if row.get('write_snapshot') is not None else None
         condition = self.destination_condition(headers, snapshot)
         replace = bool(headers.get('If-Match')) or (snapshot is not None and snapshot['revision'] is not None)
+        if replace: self.need('overwrite')
         if row['state'] == 'completed':
             # A retry must identify the same immutable parts even after the
             # namespace cached its result. Backend journals enforce this.
@@ -385,13 +396,27 @@ class KVMNamespace:
                                         request_id=secrets.token_hex(16))
 
     def dispatch(self, handler, key, query, cfg):
-        NamespaceHandler(self, handler, cfg).dispatch(key, query)
+        import copy
+        view = copy.copy(self)
+        view.device = handler.auth.get('device')
+        method = handler.command
+        if method == 'DELETE' or (method == 'POST' and 'delete' in query):
+            view.need('upload' if method == 'DELETE' and 'uploadId' in query else 'delete')
+        elif method in ('PUT','POST'):
+            view.need('mkdir' if key.endswith('/') and method == 'PUT' and 'uploadId' not in query else 'upload')
+            if handler.headers.get('If-Match'):
+                view.need('overwrite')
+            if handler.headers.get('x-amz-copy-source'):
+                view.need('download')
+        elif method == 'GET' and key and not key.endswith('/'):
+            view.need('download')
+        NamespaceHandler(view, handler, cfg).dispatch(key, query)
 
 
 class NamespaceHandler:
     def __init__(self, namespace, handler, cfg):
         self.ns, self.h, self.cfg = namespace, handler, cfg
-        self.actor = handler.auth['access_key']
+        self.actor = namespace.device['id'] if namespace.device else handler.auth['access_key']
 
     def _entries(self, prefix, delimiter, descriptors):
         virtual = self.ns._virtual_paths(descriptors)
@@ -546,6 +571,10 @@ class NamespaceHandler:
         def permitted():
             try:
                 cfg = self.ns.app.config()
+                self.ns.app.authorize('GET')
+                if self.ns.device:
+                    return cfg.get('enabled',True) and self.ns.app.devices.continuing(self.ns.device)
+                self.ns.app.devices.lookup(original,legacy=True)
                 return cfg.get('enabled', True) and hmac.compare_digest(cfg['access_key'], original)
             except Exception:
                 return False
@@ -627,6 +656,8 @@ class NamespaceHandler:
         bucket, slash, source_key = source.partition('/')
         if not slash or '?' in source_key or bucket not in {BUCKET, self.cfg['bucket']}:
             error('InvalidArgument', 'Copy source must be in a local bucket')
+        if self.ns.device and bucket != BUCKET:
+            error('AccessDenied','Device namespace only',403)
         if bucket == BUCKET:
             origin = self.ns.resolve(source_key)
         else:
@@ -643,9 +674,12 @@ class NamespaceHandler:
         if directive == 'COPY': ct, meta = source_info['content_type'], source_info['metadata']
         meta = {name: value for name, value in meta.items() if name != WRITE_POLICY_METADATA}
         if source_info['type'] == 'directory':
+            self.ns.need('mkdir')
             self.ns.mkdir(destination); return {'etag': EMPTY_MD5, 'mtime': time.time()}
         same_object = (origin.volume_id, origin.generation, origin.relative) == (
             destination.volume_id, destination.generation, destination.relative)
+        self.ns.need('upload')
+        if same_object: self.ns.need('overwrite')
         # S3 changes timestamps/metadata by copying an object to itself. No
         # caller-supplied bytes enter this operation. Pin the source revision
         # and compare it under publication lock, including for legacy clients.
@@ -723,7 +757,9 @@ class NamespaceHandler:
                     child(root, 'Bucket', BUCKET); child(root, 'IsTruncated', 'false')
                     with self.ns.app.store._locked() as db:
                         rows = db.execute("SELECT id,object_key,created FROM s3_namespace_uploads WHERE actor=? AND state IN ('receiving','completing') ORDER BY object_key,id LIMIT 1000", (self.actor,)).fetchall()
+                    visible=[d['prefix']+'/' for d in self.ns.descriptors()] if self.ns.device else None
                     for row in rows:
+                        if visible is not None and not any(row['object_key'].startswith(v) for v in visible):continue
                         if not row['object_key'].startswith(q.get('prefix', '')): continue
                         node = child(root, 'Upload'); child(node, 'Key', row['object_key']); child(node, 'UploadId', row['id'])
                         child(node, 'Initiated', iso(row['created'])); child(node, 'StorageClass', 'STANDARD')

@@ -24,7 +24,29 @@ def draw(focus=-1):
         x,y,u,v=RECT[i]
         tone='#72efd0'
         d.rounded_rectangle((x,y,u,v),radius=14,fill='#1c2425' if i==focus else '#16181b',outline=tone if i==focus else '#33363a',width=2 if i==focus else 1)
-        mark=Image.open(HOME/(name+'.png')).convert('RGBA')
+        icon=HOME/(name+'.png')
+        if icon.is_file():
+            mark=Image.open(icon).convert('RGBA')
+        else:
+            mark=Image.new('RGBA',(120,120))
+            pen=ImageDraw.Draw(mark)
+            white='#eeeeef'
+            if name=='Guard':
+                pen.line([(60,10),(101,25),(98,61),(86,85),(60,107),(34,85),(22,61),(19,25),(60,10)],white,7,joint='curve')
+                pen.line([(41,54),(55,68),(81,40)],white,7)
+            elif name=='Guests':
+                pen.ellipse((25,14,66,55),outline=white,width=7)
+                pen.arc((9,62,82,133),180,360,white,7)
+                pen.line((75,49,111,49),white,7)
+                pen.line((93,31,93,67),white,7)
+            elif name=='Sessions':
+                pen.rounded_rectangle((12,19,108,84),11,outline=white,width=7)
+                pen.line((60,84,60,101),white,7)
+                pen.line((36,101,84,101),white,7)
+            else:
+                pen.rounded_rectangle((23,10,97,109),10,outline=white,width=7)
+                for y0 in (36,58,80):pen.line((40,y0,79,y0),white,6)
+            mark=mark.resize((40,40),Image.Resampling.LANCZOS)
         im.paste(mark,(x+7,y+9),mark)
         d.text((x+54,(y+v)//2),'Журнал' if i==3 else name,font=font(17,True),anchor='lm',fill='#f5f6f9')
     return im
