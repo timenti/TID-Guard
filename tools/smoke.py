@@ -103,10 +103,14 @@ async def run(root):
                                          origin='https://' + hosts[1]) as ws:
                 assert (await ws.receive_json())['type']=='hello'
             api='http://127.0.0.1:28445'
-            async with client.get(api+'/', headers={'Host':hosts[1]}) as response:
-                assert response.status==403
-            async with client.post(api+'/api/login', headers={'Host':hosts[1]},json={}) as response:
-                assert response.status==403
+            # A denial closes the transport. The next POST must use a fresh connection.
+            for _ in range(5):
+                async with client.get(api+'/', headers={'Host':hosts[1]}) as response:
+                    assert response.status==403 and response.headers.get('Connection','').lower()=='close'
+                    await response.read()
+                async with client.post(api+'/api/login', headers={'Host':hosts[1]},json={}) as response:
+                    assert response.status==403 and response.headers.get('Connection','').lower()=='close'
+                    await response.read()
             # Only the disposable installer profile under this temporary directory is used.
             guard={'Host':hosts[0],'Authorization':'Bearer '+json.loads((first/'exchange-owner').read_text())['token']}
             async with client.get(api+'/api/volumes',headers=guard) as response:
