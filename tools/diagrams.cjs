@@ -3,11 +3,14 @@ const {chromium} = require("playwright");
 const fs = require("fs"), path = require("path");
 const docs = path.resolve(__dirname, "../docs");
 const text = fs.readFileSync(path.join(docs, "ARCHITECTURE.md"), "utf8");
+const version = text.match(/\*\*Ревизия (\d+\.\d+\.\d+)\./)[1];
+const sourceHash = require("node:crypto").createHash("sha256").update(text.replace(/\r\n/g,"\n")).digest("hex");
 const diagrams = [];
 for (const part of text.split(/^## /m).slice(1)) {
-  const title = part.split(/\r?\n/)[0].slice(3);
+  const [heading] = part.split(/\r?\n/);
+  const number=heading.slice(0,2), title=heading.slice(3);
   const items = part.split("```mermaid").slice(1);
-  items.forEach((v, i) => diagrams.push({title: i ? "Состояния загрузки" : title, code:v.split("```")[0]}));
+  items.forEach((v, i) => diagrams.push({number:items.length>1 ? number+"."+(i+1) : number,title: i ? "Состояния загрузки" : title, code:v.split("```")[0]}));
 }
 if(diagrams.length !== 10) throw Error("Check architecture section names");
 (async()=>{
@@ -35,12 +38,13 @@ if(diagrams.length !== 10) throw Error("Check architecture section names");
         node.removeAttribute("style");
         node.setAttribute("width","100%");
         node.setAttribute("height","100%");
-        output.push({title:list[i].title,w:box[2],h:box[3],html:node.outerHTML});
+        output.push({number:list[i].number,title:list[i].title,w:box[2],h:box[3],html:node.outerHTML});
       }
       return output;
     },diagrams);
     const html = `<!doctype html><html lang="ru"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="architecture-sha256" content="${sourceHash}">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
 <title>TID Guard — архитектура</title>
 <style>
@@ -51,20 +55,23 @@ b{font-size:23px;letter-spacing:-.7px}small{color:#adb8c7;font-weight:400}button
 button:hover,select:hover{background:#323f52}button:focus-visible,select:focus-visible{outline:2px solid #b5d9ff}
 main{position:relative;overflow:hidden;touch-action:none;cursor:grab;background:radial-gradient(#253041 0.6px,transparent 1px) 0 0/19px 19px;user-select:none}
 #graph{position:absolute;transform-origin:0 0}main:active{cursor:grabbing}a{color:#bddafd}output{min-width:45px;text-align:center}.group{gap:7px}
-@media(max-width:720px){header,footer{padding:10px 12px}b{font-size:20px}button{padding:0 10px}small,footer span{display:none}}
+@media(max-width:720px){header,footer{padding:10px 12px;gap:8px}b{font-size:18px}button{padding:0 10px}footer span{display:none}
+header .group:first-of-type{order:3;flex:1 0 100%;min-width:0}select{flex:1;min-width:0;max-width:none}output{min-width:38px}header{font-size:14px}
+}
+@media(max-width:440px){header b{font-size:16px}header small{display:none}header .group{gap:4px}button{padding:0 8px}footer{font-size:12px;padding:7px 12px}}
 </style>
-<header><b>TID Guard <small> / 0.4.8</small></b><div class="group"><button id="prev" aria-label="Назад">←</button><select id="sel" aria-label="Выбрать схему"></select><button id="next" aria-label="Далее">→</button></div>
+<header><b>TID Guard <small> / ${version}</small></b><div class="group"><button id="prev" aria-label="Назад">←</button><select id="sel" aria-label="Выбрать схему"></select><button id="next" aria-label="Далее">→</button></div>
 <div class="group"><button id="less" aria-label="Уменьшить">−</button><output id="scale"></output><button id="more" aria-label="Увеличить">+</button><button id="fit">Целиком</button></div></header>
-<main><div id="graph"></div></main>
-<footer><span>Перетаскивайте схему мышью или пальцем. Колесо меняет масштаб. Стрелки переключают схемы.</span><a href="https://github.com/timenti/TID-Guard/blob/v0.4.8/docs/ARCHITECTURE.md">Пояснения и исходники ↗</a></footer>
+<main aria-label="Область схемы"><div id="graph"></div></main>
+<footer><span>Перетаскивайте схему мышью или пальцем. Колесо меняет масштаб. Стрелки переключают схемы.</span><a id="source" href="https://github.com/timenti/TID-Guard/blob/v${version}/docs/ARCHITECTURE.md">Пояснения и исходники ↗</a></footer>
 <script>
 const data=${JSON.stringify(result).replace(/</g,"\\u003c")};
 const el=id=>document.getElementById(id),g=el("graph"),s=el("sel"),m=g.parentElement;
 let z=1,x=0,y=0,drag=null;
-data.forEach((d,i)=>s.add(new Option(String(i+1).padStart(2,'0')+'   '+d.title,i)));
+data.forEach((d,i)=>s.add(new Option(d.number+'   '+d.title,i)));
 function paint(){g.style.transform='translate('+x+'px,'+y+'px) scale('+z+')';el("scale").value=Math.round(z*100)+'%'}
 function fit(){let v=data[s.selectedIndex];z=Math.max(.05,Math.min((m.clientWidth-24)/v.w,(m.clientHeight-24)/v.h));x=(m.clientWidth-v.w*z)/2;y=(m.clientHeight-v.h*z)/2;paint()}
-function show(i){s.selectedIndex=(i+data.length)%data.length;let d=data[s.selectedIndex];g.style.width=d.w+'px';g.style.height=d.h+'px';g.innerHTML=d.html;fit()}
+function show(i){s.selectedIndex=(i+data.length)%data.length;let d=data[s.selectedIndex];g.style.width=d.w+'px';g.style.height=d.h+'px';g.innerHTML=d.html;el('source').href='https://github.com/timenti/TID-Guard/blob/v${version}/docs/ARCHITECTURE.md#'+d.number.slice(0,2)+'-'+(d.number==='08.2'?'файлы':d.title.toLowerCase());fit()}
 function zoom(f,a=m.clientWidth/2,b=m.clientHeight/2){let nz=Math.max(.05,Math.min(5,z*f));x=a-(a-x)*nz/z;y=b-(b-y)*nz/z;z=nz;paint()}
 s.onchange=()=>show(+s.value);el('prev').onclick=()=>show(+s.value-1);el('next').onclick=()=>show(+s.value+1);
 el('less').onclick=()=>zoom(.8);el('more').onclick=()=>zoom(1.25);el('fit').onclick=fit;

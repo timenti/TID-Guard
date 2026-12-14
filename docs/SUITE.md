@@ -13,12 +13,22 @@
 
 ## 1　Проверьте релиз
 
-Скачайте [исходники 0.4.8](https://github.com/timenti/TID-Guard/archive/refs/tags/v0.4.8.tar.gz) на KVM в отдельный каталог. Перед установкой проверьте файлы по манифесту. Для действующего устройства сначала прочитайте [план обновления и отката](FILE-ACCESS.md).
+Для действующей установки сначала прочитайте [план обновления и отката](FILE-ACCESS.md). В терминале NanoKVM выполните блок целиком. Он скачает [архив 0.4.9](https://github.com/timenti/TID-Guard/releases/download/v0.4.9/tid-guard-0.4.9.tar.gz) и [SHA256SUMS](https://github.com/timenti/TID-Guard/releases/download/v0.4.9/SHA256SUMS), проверит архив до распаковки и затем сверит файлы по манифесту. Нужны `curl`, `awk`, `sha256sum`, `tar` и Python 3.
 
 ```sh
-tar -xzf v0.4.8.tar.gz  # если браузер переименовал архив, укажите его фактическое имя
-cd TID-Guard-0.4.8
-python3 tools/bundle.py --check
+(
+  set -eu
+  mkdir -m 700 tid-release-0.4.9
+  cd tid-release-0.4.9
+  release=https://github.com/timenti/TID-Guard/releases/download/v0.4.9
+  archive=tid-guard-0.4.9.tar.gz
+  curl -fL "$release/$archive" -o "$archive"
+  curl -fL "$release/SHA256SUMS" -o SHA256SUMS
+  awk -v file="$archive" '$2 == file { print }' SHA256SUMS | sha256sum -c -
+  tar -xzf "$archive"
+  cd TID-Guard-0.4.9
+  python3 tools/bundle.py --check
+) && cd tid-release-0.4.9/TID-Guard-0.4.9
 ```
 
 При ошибке контрольной суммы остановитесь. Если хотите предварительно увидеть структуру установки, выполните `sh install.sh --suite --stage ../tid-preview`. Это создаст новую папку с шаблонами и без паролей. Она не предназначена для запуска служб.
@@ -59,6 +69,8 @@ sh install.sh --suite
 Мастер создаёт **один приватный архив** `/etc/tid-suite/private/Windows-Setup-private.zip`. Он уже содержит оба персональных файла для сопряжения. Перенесите его на свой ПК по доверенному каналу, распакуйте в локальную папку и запустите `Setup.cmd`. Проверьте диски и подтвердите запрос Windows для установки драйвера. При неоднозначном выборе укажите выход HDMI, к которому подключена KVM.
 
 **Не публикуйте этот ZIP и не давайте его другу для установки на другой KVM.** Каждый владелец создаёт свой архив. После установки храните резервную копию только в защищённом месте. Новый ПК и другая KVM требуют собственного согласия и сопряжения.
+
+Диск Portable KVM в Проводнике работает через rclone и WinFsp по S3. Отдельный сервер SMB ему не нужен. При проблемах с записью проверьте [режим S3](FILE-ACCESS.md) и права самого тома.
 
 Проверьте открытие разрешённых дисков и скачивание небольшого тестового файла. На двух мониторах откройте по одному окну, переключитесь через меню и убедитесь, что окна остались на местах. [Повторный запуск и выбор HDMI](../windows/Setup-README.txt).
 

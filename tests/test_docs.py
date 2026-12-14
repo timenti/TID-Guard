@@ -1,0 +1,66 @@
+"""Cross-check the source manual, the downloadable viewer and local links."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import unittest
+from urllib.parse import unquote, urlsplit
+from xml.etree import ElementTree
+
+ROOT = Path(__file__).resolve().parents[1]
+DOCS = ROOT / "docs"
+PAGES = sorted(ROOT.glob("*.md")) + sorted(DOCS.glob("*.md"))
+
+
+def read(path):
+    return path.read_text(encoding="utf-8")
+
+
+class Docs(unittest.TestCase):
+    def test_links_and_sections(self):
+        for page in PAGES:
+            body = re.sub(r"```.*?```", "", read(page), flags=re.S)
+            for path, attr in re.findall(r'\]\(([^)]+)\)|(?:src|href)="([^"]+)"', body):
+                url = urlsplit(path or attr)
+                if url.scheme or url.netloc:
+                    continue
+                target = (page.parent / unquote(url.path)).resolve() if url.path else page
+                with self.subTest(page=page.name, link=url.geturl()):
+                    self.assertTrue(target.is_relative_to(ROOT) and target.exists(), str(target))
+                    if url.fragment and target.suffix == ".md":
+                        headings = re.findall(r"^#+ +(.+)$", read(target), re.M)
+                        slugs = [re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-") for h in headings]
+                        self.assertIn(unquote(url.fragment), slugs)
+
+    def test_offline_viewer(self):
+        src = read(DOCS / "ARCHITECTURE.md")
+        html = read(DOCS / "TID-Architecture.html")
+        digest = hashlib.sha256(src.encode()).hexdigest()
+        self.assertIn(f'name="architecture-sha256" content="{digest}"', html,
+                      "Regenerate the HTML using tools/diagrams.cjs")
+        diagrams = json.loads(re.search(r"^const data=(.*);$", html, re.M)[1])
+        self.assertEqual(len(diagrams), src.count("```mermaid"))
+        self.assertEqual([d["number"] for d in diagrams],
+                         "01 02 03 04 05 06 07 08.1 08.2 09".split())
+        for d in diagrams:
+            self.assertTrue(d["w"] > 0 and d["h"] > 0 and d["html"].startswith("<svg "))
+        ElementTree.parse(ROOT / "assets/architecture.svg")
+
+    def test_release_links(self):
+        version = re.search(r"^## (\d+\.\d+\.\d+) ·", read(DOCS / "RELEASES.md"), re.M)[1]
+        base = f"https://github.com/timenti/TID-Guard/releases/download/v{version}"
+        for page in (ROOT / "README.md", DOCS / "ARCHITECTURE.md"):
+            self.assertIn(base + "/TID-Architecture.html", read(page))
+            self.assertNotRegex(read(page), r"raw[^)]*TID-Architecture\.html")
+        self.assertIn(f" / {version}</small>", read(DOCS / "TID-Architecture.html"))
+        for page in (DOCS / "SETUP.md", DOCS / "SUITE.md"):
+            text = read(page)
+            self.assertIn(f"{base}/tid-guard-{version}.tar.gz", text)
+            self.assertIn(base + "/SHA256SUMS", text)
+            self.assertLess(text.index("sha256sum -c -"), text.index("tar -xzf"))
+
+    def test_tool_counts(self):
+        rows = [r for r in read(DOCS / "TOOLS.md").splitlines() if r.startswith("| ") and "`" in r]
+        commands = {c for r in rows for c in re.findall(r"`([a-z_]+)`", r.split("|")[-2])}
+        private = {c for r in rows if r.startswith("| Частная ") for c in re.findall(r"`([a-z_]+)`", r)}
+        self.assertEqual((len(commands), len(commands - private)), (45, 41))

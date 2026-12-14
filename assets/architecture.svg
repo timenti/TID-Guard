@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1240" height="744" viewBox="0 0 1240 744" role="img" aria-labelledby="title desc">
   <title id="title">Устройство TID Guard</title>
-  <desc id="desc">ChatGPT соединяется с MCP по туннелю. Браузер работает через Guard. На NanoKVM дисплей подтверждает доступ, а Storage связывается с Windows. С ПК приходят кадры HDMI, ввод возвращается через USB.</desc>
+  <desc id="desc">ChatGPT соединяется с MCP по туннелю. Браузер работает через Guard. Владелец подтверждает доступ на дисплее. Диск Windows использует S3 с подписью SigV4 и режимом владельца. С ПК приходят кадры HDMI, ввод возвращается через USB.</desc>
   <defs>
     <radialGradient id="glow" cx=".49" cy=".35" r=".7">
       <stop stop-color="#23262d"/><stop offset="1" stop-color="#08090b"/>
@@ -55,7 +55,8 @@
   <text x="472" y="381" class="heading">Guard</text>
   <text x="472" y="413" class="small">Вход, 2FA и права гостей</text>
   <text x="472" y="441" class="small">Сеансы и журнал</text>
-  <text x="472" y="549" class="heading">KVM Storage</text>
+  <text x="472" y="535" class="heading">KVM Storage</text>
+  <text x="472" y="561" class="small">S3 · режим владельца</text>
   <path d="M618 473v32" class="line"/>
   <circle cx="619" cy="488" r="3.5" fill="#c6e5ff"/>
   <rect x="456" y="602" width="98" height="31" rx="7" fill="#050607" stroke="#484b50"/>
@@ -82,7 +83,7 @@
     <path d="M963 265H818m10-6-10 6 10 6"/>
     <path d="M818 377H963m-10-6 10 6-10 6"/>
     <path d="M794 540H963m-158-6-10 6 10 6m148-12 10 6-10 6"/>
-    <path d="M456 617H169v-59" stroke-dasharray="3 7"/>
+    <path d="M293 599H361V545H450m-147 48-10 6 10 6m137-66 10 6-10 6"/>
   </g>
   <g text-anchor="middle" class="link">
     <text x="359" y="247" class="link">Туннель</text>
@@ -91,8 +92,12 @@
     <text x="890" y="360" class="link">USB HID</text>
     <text x="890" y="524" class="link">USB-сеть</text>
   </g>
-  <use href="#dot" x="169" y="558"/><use href="#dot" x="456" y="617"/>
-  <text x="190" y="597" class="small">Подтверждение</text>
-  <text x="46" y="708" class="small">Профиль MCP и права гостей Guard настраиваются отдельно.</text>
+  <rect x="45" y="559" width="248" height="84" rx="18" class="card"/>
+  <text x="66" y="595" class="heading">Проводник</text>
+  <text x="66" y="622" class="small">Windows · rclone</text>
+  <text x="360" y="530" text-anchor="middle" class="link">S3 · SigV4</text>
+  <path d="M618 577V600" class="line" stroke-dasharray="2 6"/>
+  <use href="#dot" x="618" y="589"/>
+  <text x="46" y="708" class="small">Профиль MCP, права веб-гостя и режим S3 для диска владельца настраиваются отдельно.</text>
   <text x="1192" y="708" text-anchor="end" class="eyebrow">TIMENTI</text>
 </svg>
