@@ -143,12 +143,15 @@ async def run(root):
                     if method=='GET' and expected==200: assert await reply.read()==b'Guard test'
             await signed('PUT',200)
             await signed('DELETE',403)
+            assert (await devices('storage_info',True))['policy']['mode']=='full'
+            async with client.post(api+'/api/s3/policy',headers=guard,json={'mode':'off','revision':0}) as res:
+                assert res.status==403
             for revision,mode in enumerate(('read','off','full')):
-                async with client.post(api+'/api/s3/policy',headers=guard,json={'mode':mode,'revision':revision}) as response:
+                async with client.post(api+'/api/guard/devices',headers=guard,json={'action':'storage_mode','mode':mode,'revision':revision}) as response:
                     assert response.status==200 and (await response.json())['policy']['mode']==mode
                 await signed('GET',403 if mode=='off' else 200)
                 if mode!='full': await signed('PUT',403)
-            async with client.post(api+'/api/s3/policy',headers=guard,json={'mode':'off','revision':0}) as response:
+            async with client.post(api+'/api/guard/devices',headers=guard,json={'action':'storage_mode','mode':'off','revision':0}) as response:
                 assert response.status==409
             await signed('GET',200)
             async with client.get(api+'/api/guard/audit',headers=guard) as response:

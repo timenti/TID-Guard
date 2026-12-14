@@ -261,6 +261,8 @@ async def check():
         assert 'storage_delete' not in guest_policy.STANDARD
         assert "storage" not in guest_policy.STANDARD
         mapping = guard_storage.map_request
+        assert mapping("POST","/exchange/api/s3/policy","owner") is None
+        assert mapping("POST","/exchange/api/guard/devices","owner") is None
         assert mapping("GET", "/exchange/api/files", "guest") is None
         assert mapping("GET", "/exchange/api/files", "guest", guest_read=True) == "/api/files"
         assert mapping("GET", "/exchange/api/explorer?trash=1", "guest", guest_read=True) is None

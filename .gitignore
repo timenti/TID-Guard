@@ -37,6 +37,7 @@
 !/server/*.py
 !/tests/
 !/tests/hotkeys.mjs
+!/tests/explorer.cjs
 !/tests/test_*.py
 !/demo/
 !/demo/index.html

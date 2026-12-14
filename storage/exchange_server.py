@@ -322,7 +322,18 @@ class Handler(BaseHTTPRequestHandler):
                     fail('forbidden','Требуется TID Guard')
                 data=self._body()
                 if path=='/api/guard/devices':
-                    result=self.app.devices.panel(data)
+                    action=data.get('action')
+                    if action=='storage_info':
+                        with self.app.devices.db() as db:
+                            legacy=bool(db.execute("SELECT value FROM settings WHERE key='legacy'").fetchone()[0])
+                            migrated=bool(db.execute("SELECT 1 FROM devices WHERE state='active' AND last_seen>0").fetchone())
+                        result=dict(policy=self.app.store.file_policy(),legacy=legacy,migrated=migrated)
+                    elif action=='storage_mode':
+                        result=dict(policy=self.app.store.set_file_policy({'mode':data.get('mode'),'revision':data.get('revision')}))
+                    elif action=='disable_legacy':
+                        result=self.app.devices.owner(data,{})
+                    else:
+                        result=self.app.devices.panel(data)
                 else:
                     volumes={}
                     if data.get('action') in ('list','create','edit'):
@@ -330,15 +341,13 @@ class Handler(BaseHTTPRequestHandler):
                             if v.get('available'):
                                 from guard_devices import volume_key
                                 volumes[volume_key(v)]=v.get('namespace_path') or v.get('name') or v['id']
+                    if data.get('action')=='disable_legacy':fail('forbidden','Настройки доступны на экране KVM')
                     result=self.app.devices.owner(data,volumes)
                 self._json(200,dict(ok=True,**result)); return
             if path in ('/api/guard/audit','/api/s3/policy'):
                 self._owner(who)
                 if not self.app.guard_id or parsed.query:
                     fail('forbidden','Требуется TID Guard')
-                if path=='/api/s3/policy' and self.command=='POST':
-                    policy=self.app.store.set_file_policy(self._body())
-                    self._json(200,dict(ok=True,policy=policy)); return
                 if path=='/api/guard/audit' and self.command=='GET':
                     with self.app.store._locked() as db:
                         events=[tuple(r) for r in db.execute('SELECT id,stamp,kind FROM guard_file_events ORDER BY id')]

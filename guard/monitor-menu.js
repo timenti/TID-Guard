@@ -51,7 +51,7 @@ function TimentiDesktopMonitors({selected, select}) {
     } catch {
       if (request.current !== serial || pending.current) return;
       remember({mode:null,monitors:[]});
-      setMessage('Доступен вход HDMI. Список дисплеев Windows недоступен.');
+      setMessage('Ждём Windows. Войдите в систему и запустите Portable KVM.');
     } finally {
       if (loading.current === serial) loading.current = false;
     }

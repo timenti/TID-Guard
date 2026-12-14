@@ -226,6 +226,16 @@ class HostConnections:
             self.cached[key] = now, volumes
         return volumes
 
+    @staticmethod
+    def shortcuts(raw):
+        folders = raw.get('folders')
+        if not isinstance(folders, dict):
+            return None
+        return {key: path for key, path in folders.items()
+                if key in ('desktop','downloads','documents','pictures','music','videos')
+                and isinstance(path,str) and 0 < len(path) <= 1024 and path.isprintable()
+                and ':' not in path and '\\' not in path and all(p not in ('','.','..') for p in path.split('/'))}
+
     def describe(self):
         result = []
         for cfg in self._rows():
@@ -237,6 +247,8 @@ class HostConnections:
                 caps = raw.get('capabilities', {})
                 result.append({'id': vid, 'name': raw.get('display_label') or raw['label'], 'kind': 'host',
                                'host_id': cfg['host_id'], 'host_label': cfg['host_label'], 'disk_label': raw['label'],
+                               'computer': raw.get('computer') if available and isinstance(raw.get('computer'),str) else None,
+                               'folders': self.shortcuts(raw) if available else None,
                                'namespace_path': 'Portable KVM/Диски подключённого ПК/' + cfg['host_label'] + '/' + raw['label'],
                                'available': available, 'writable': writable, 'state': 'ready' if available else 'offline',
                                'reason': raw.get('reason', ''), 'api_base': '/api/volumes/' + vid,

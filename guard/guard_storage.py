@@ -16,10 +16,10 @@ _READ = {
     "/api/volumes", "/api/preview-capabilities", "/api/preview/capabilities",
     "/api/s3/config", "/api/windows/status", "/api/explorer", "/api/session",
     "/api/capacity", "/api/files", "/api/trash", "/api/uploads",
-    "/api/owner/uploads", "/api/grants", "/api/tokens",
+    "/api/owner/uploads", "/api/grants",
 }
 _POST = {"/api/devices", "/api/folders", "/api/entries/action", "/api/uploads", "/api/grants",
-         "/api/grants/revoke", "/api/tokens/revoke", "/api/s3/policy"}
+         "/api/grants/revoke"}
 _VOLUME_SUFFIX = re.compile(rf"/(?:explorer|capacity|files(?:/{_ID}/(?:download|preview|rename|delete|restore|purge))?|trash|uploads(?:/{_ID}(?:/(?:commit|abort))?)?|owner/uploads(?:/{_ID}/abort)?|folders|entries/action)\Z")
 
 

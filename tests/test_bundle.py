@@ -66,7 +66,9 @@ class ReleaseTests(unittest.TestCase):
         from guard_storage import map_request
         management = '/exchange/api/s3/policy'
         self.assertIsNone(map_request('POST', management, 'guest', guest_files=True))
-        self.assertEqual(map_request('POST', management, 'owner'), '/api/s3/policy')
+        self.assertIsNone(map_request('POST', management, 'owner'))
+        self.assertIsNone(map_request('POST','/exchange/api/guard/devices','owner'))
+        self.assertEqual(map_request('POST','/exchange/api/devices','owner'),'/api/devices')
         self.assertIsNone(map_request('GET', '/exchange/api/guard/audit', 'owner'))
         for volume in ('builtin', 'sd'):
             request = f"/api/volumes/{volume}/files/{'b' * 32}/download?volume_generation={'a' * 32}"

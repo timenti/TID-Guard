@@ -91,6 +91,15 @@ def check(root,device=True):
     device_panel.manage(NS(client=NS(_rpc=local)),NS(show=render),NS(rearm=lambda:None),c,ui)
     assert len(replies)==1 and replies[0]['action']=='rights' and replies[0]['version']==7
     assert replies[0]['rights']==['download','upload']
+    replies.clear()
+    def physical(packet):
+        if packet['action']=='storage_info':
+            return dict(ok=True,policy=dict(mode='full',revision=9),legacy=True,migrated=True)
+        return local(packet)
+    inputs=iter([[(145,21)],[(152,70)],[(150,100)],[(155,75)],
+                 [(42,100),(154,100),(260,100),(290,100)],[(270,21)],[(270,21)]])
+    device_panel.manage(NS(client=NS(_rpc=physical)),NS(show=render),NS(rearm=lambda:None),c,ui)
+    assert replies==[dict(op='devices',action='storage_mode',mode='read',revision=9)]
     c=Controls()
     d.log=True
     d.update(None,None,dict(at=99,ip='192.0.2.1'),100)

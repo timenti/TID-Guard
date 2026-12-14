@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id);
 const BASE = new URL('./', location.href);
 const CHUNK = 1024 * 1024;
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const viewLabels = {drives:'Portable KVM',files:'Файлы',trash:'Корзина',transfers:'Передачи',links:'Общие ссылки',connections:'Подключения',phone:'Подключить iPhone',windows:'Подключить Windows',settings:'Доступ и настройки'};
+const viewLabels = {drives:'Portable KVM',files:'Файлы',trash:'Корзина',transfers:'Передачи',links:'Мои ссылки',connections:'Подключения',phone:'Устройства',windows:'ПК по USB'};
 const state = {
   active:false, owner:false, csrf:null, view:'drives', volume:'builtin', generation:null, volumes:[], defaultVolume:'builtin', previewCapabilities:null, path:'', search:'', entries:[], total:0,
   selected:new Set(), anchor:null, focused:null, sort:'name', order:'asc', mode:'details',
@@ -270,17 +270,28 @@ async function api(path,{method='GET',body,signal,volume=state.volume,generation
 }
 function invoke(fn) {return Promise.resolve().then(fn).catch(e=>{if(e.name!=='AbortError')message(e.message||'Операция не выполнена',true);});}
 function actionButton(label,action,{iconName,cls='secondary',disabled=false}={}) {const b=el('button',undefined,cls);b.type='button';b.disabled=disabled;if(iconName)b.append(icon(iconName));if(label)b.append(el('span',label));b.addEventListener('click',()=>invoke(async()=>{b.disabled=true;try{await action();}finally{if(b.isConnected)b.disabled=disabled;}}));return b;}
-async function loadWindowsStatus() {
-  if(!state.owner)return;
-  try{const data=await api('/api/windows/status');if(!state.active)return;state.windowsStatus=data;renderWindowsStatus();}
-  catch(e){$('windows-status').textContent=e.message;throw e;}
+function livePC(){return state.volumes.filter(v=>v.kind==='host'&&v.available);}
+function hostName(){
+  const v=livePC()[0];
+  return v?.computer||v?.host_label||'Этот компьютер';
 }
-function renderWindowsStatus() {
-  const data=state.windowsStatus;if(!data)return;
-  $('windows-status').textContent=data.connected?'Windows подключена. Разрешённые диски доступны в разделе «Диски подключённого ПК».':data.reason||(data.configured?'Подключение подготовлено. Запустите комплект на Windows.':'Подключите Windows, чтобы открыть KVM в Проводнике.');
-  const host=$('windows-hosts');host.replaceChildren();
-  for(const item of Array.isArray(data.hosts)?data.hosts:[]){const row=el('div',undefined,'windows-host-row');row.append(icon('computer'),el('strong',item.label||item.host_label||item.name||'Windows'),el('span',item.connected===true||item.online===true?'Подключён':item.reason||'Не в сети','muted'));host.append(row);}
+function renderWindowsStatus(){
+  const online=livePC().length>0;
+  $('windows-status').textContent=online?'Windows подключена':'Ожидаем Windows';
+  $('usb-hint').textContent=online?hostName():'Войдите в Windows и запустите Portable KVM.';
+  $('windows-refresh').textContent=online?'Открыть диски':'Проверить';
+  $('host-connect-button').hidden=!state.owner||online;
+  $('windows-hosts').replaceChildren(...livePC().map(v=>actionButton(v.name,()=>openVolume(v.id),{iconName:'drive'})));
   renderNativeStatus();
+}
+async function connectUSB(){
+  if(!state.owner)return;
+  if(state.view!=='windows')await navigate('windows','',{volume:'builtin'});
+  else await refreshVolumes();
+  if(state.view!=='windows')return;
+  renderWindowsStatus();
+  if(livePC().length)await navigate('drives','',{volume:'builtin'});
+  else message('Ждём ПК по USB. Проверяем автоматически.');
 }
 function renderNativeStatus() {
   $('native-drag-status').textContent=nativeBridge.available?'Это окно KVM Storage поддерживает перетаскивание файлов и папок прямо на рабочий стол. Всегда создаётся копия.':nativeBridge.present?'Сетевой диск KVM пока не подключён. После подключения перетаскивание на рабочий стол станет доступно автоматически.':'В браузере сохраняйте файлы кнопкой «Скачать». Файлы и папки можно перетаскивать в хранилище; перенос на рабочий стол доступен уже подключённому приложению KVM Storage.';
@@ -381,15 +392,21 @@ async function refreshVolumes() {
 function renderDrives() {
   if(state.view==='drives')$('status-count').textContent=countLabel(state.volumes.length);
   const host=$('drives'),pcHost=$('host-drives'),signature=JSON.stringify(state.volumes);
-  if(host.dataset.signature===signature)return;host.dataset.signature=signature;host.replaceChildren();pcHost.replaceChildren();
+  if(host.dataset.signature===signature)return;
+  host.dataset.signature=signature;host.replaceChildren();pcHost.replaceChildren();
+  $('pc-title').textContent=hostName();
+  $('pc-state').textContent=livePC().length?'USB подключён':'Ожидаем ПК';
+  $('pc-state').classList.toggle('online',!!livePC().length);
+  renderWindowsStatus();
   $('drives-notice').hidden=state.volumes.length>0;$('drives-notice').textContent='Не удалось получить список накопителей. Нажмите «Обновить».';
   for(const volume of state.volumes){
+    if(volume.kind==='host'&&!volume.available||volume.id==='sd'&&volume.state==='absent')continue;
     const button=el('button',undefined,'drive-tile'+(!volume.available?' unavailable':''));button.type='button';button.dataset.volume=volume.id;button.disabled=!volume.available;button.title=volume.available?'Открыть '+volume.name:volume.reason||'Накопитель недоступен';
     const visual=el('span',undefined,'drive-visual'+(volume.kind==='removable'?' removable':''));visual.append(icon(volume.kind==='removable'?'sd':volume.kind==='host'?'computer':'drive'));
-    const body=el('span',undefined,'drive-tile-body');body.append(el('span',volume.disk_label||volume.name,'drive-name'));if(volume.kind==='host')body.append(el('span',volume.host_label||'Подключённый ПК','drive-host-name'));
+    const body=el('span',undefined,'drive-tile-body');body.append(el('span',volume.name,'drive-name'));if(volume.kind==='host')body.append(el('span',volume.host_label||'Подключённый ПК','drive-host-name'));
     if(volume.available){
       const cap=volume.capacity;
-      if(cap){const meter=el('progress');meter.max=100;meter.value=cap.filesystem_bytes?Math.min(100,(1-cap.free_bytes/cap.filesystem_bytes)*100):0;meter.setAttribute('aria-label','Использовано на '+volume.name);body.append(meter,el('span',bytes(cap.free_bytes)+' свободно из '+bytes(cap.filesystem_bytes),'drive-capacity'));}
+      if(cap){const meter=el('progress');meter.max=100;meter.value=cap.filesystem_bytes?Math.min(100,(1-cap.free_bytes/cap.filesystem_bytes)*100):0;meter.classList.toggle('low',meter.value>=90);meter.setAttribute('aria-label','Использовано на '+volume.name);body.append(meter,el('span',bytes(cap.free_bytes)+' свободно из '+bytes(cap.filesystem_bytes),'drive-capacity'));}
       else body.append(el('span','Доступен','drive-capacity'));
       if(!volume.writable)body.append(el('span','Только чтение','drive-state'));
     }else{
@@ -399,12 +416,70 @@ function renderDrives() {
     }
     button.append(visual,body);button.addEventListener('click',()=>invoke(()=>openVolume(volume.id)));(volume.kind==='host'?pcHost:host).append(button);
   }
-  $('host-drives-empty').hidden=state.volumes.some(x=>x.kind==='host');
+  $('host-drives-empty').hidden=!!livePC().length;
+}
+const shortcuts={desktop:['Рабочий стол','desktop'],downloads:['Загрузки','download'],documents:['Документы','file'],pictures:['Изображения','image'],music:['Музыка','audio'],videos:['Видео','video']};
+function folderShortcut(v,k,path){
+  if(!Object.hasOwn(shortcuts,k)||typeof path!=='string'||!path||path!==cleanPath(path)||path.includes(':'))return;
+  const [label,glyph]=shortcuts[k],ctx={volume:v.id,generation:v.generation};
+  const item=actionButton(label,async()=>{
+    const ticket=navigationTicket();await refreshVolumes();
+    if(ticketCurrent(ticket)){requireVolume(ctx);await navigate('files',path,ctx);}
+  },{iconName:glyph,cls:'nav-item quick-path'});
+  item.dataset.folder=path;item.dataset.volume=v.id;
+  item.title=v.name+' / '+path;
+  return item;
+}
+// Old USB bridges have no known-folder metadata. Only offer a verified,
+// unambiguous shell directory on a permitted disk, within this generation.
+async function legacyFolders(v,serial){
+  const ctx={volume:v.id,generation:v.generation};
+  const current=()=>state.active&&$('volume-nav').dataset.signature===serial;
+  async function dirs(path){
+    const res=await api('/api/explorer?'+new URLSearchParams({path,trash:'0',offset:'0',search:'',sort:'name',order:'asc'}),ctx);
+    if(!current()||!Array.isArray(res.entries)||res.total>res.entries.length)return [];
+    return res.entries.filter(e=>e.type==='directory'&&e.name&&cleanPath(e.name)===e.name&&!e.name.includes('/')).map(e=>e.name);
+  }
+  const profiles=(await dirs('Users')).filter(x=>! /^(default( user)?|public|all users|defaultuser0|wdagutilityaccount)$/i.test(x));
+  if(!current()||profiles.length!==1)return;
+  const base='Users/'+profiles[0],local=await dirs(base);
+  if(!current())return;
+  const quick=$('known-folders');
+  for(const key of Object.keys(shortcuts)){
+    const name=local.find(n=>n.toLowerCase()===key);
+    if(name)quick.append(folderShortcut(v,key,base+'/'+name));
+  }
+  highlightFolders();
+}
+function highlightFolders(){
+  for(const b of $('tree-children').querySelectorAll('[data-volume]')){
+    b.classList.toggle('active',state.view==='files'&&b.dataset.volume===state.volume&&(b.dataset.folder?state.path===b.dataset.folder:!state.path));
+  }
 }
 function renderVolumeNavigation() {
-  const host=$('volume-nav'),pcHost=$('host-volume-nav'),signature=JSON.stringify(state.volumes.map(x=>[x.id,x.name,x.host_id,x.host_label,x.disk_label,x.available,x.generation]));
-  if(host.dataset.signature!==signature){host.dataset.signature=signature;host.replaceChildren();pcHost.replaceChildren();const groups=new Map();for(const volume of state.volumes){let target=host;if(volume.kind==='host'){if(!groups.has(volume.host_id)){const group=el('div',undefined,'host-volume-group');group.append(el('div',volume.host_label||'Подключённый ПК','host-volume-label'));pcHost.append(group);groups.set(volume.host_id,group);}target=groups.get(volume.host_id);}const button=actionButton(volume.disk_label||volume.name,()=>openVolume(volume.id),{iconName:volume.kind==='removable'?'sd':'drive',cls:'nav-item volume-nav-item',disabled:!volume.available});button.dataset.volume=volume.id;button.title=volume.available?volume.name:volume.reason||'Накопитель недоступен';target.append(button);}if(!groups.size)pcHost.append(el('p','ПК ещё не подключён','host-volume-empty'));}
-  for(const container of [host,pcHost])container.querySelectorAll('[data-volume]').forEach(x=>x.classList.toggle('active',state.view==='files'&&x.dataset.volume===state.volume));
+  const local=$('volume-nav'),pc=$('host-volume-nav'),quick=$('known-folders');
+  const signature=JSON.stringify(state.volumes.map(x=>[x.id,x.name,x.host_id,x.host_label,x.computer,x.disk_label,x.available,x.generation,x.folders,x.state]));
+  if(local.dataset.signature!==signature){
+    local.dataset.signature=signature;
+    local.replaceChildren();pc.replaceChildren();quick.replaceChildren();
+    $('pc-label').textContent=hostName();
+    const crumb=$('breadcrumbs').querySelector('.breadcrumb');if(crumb){crumb.textContent=hostName();crumb.title=hostName();}
+    for(const v of state.volumes){
+      if(v.kind==='host'&&!v.available||v.id==='sd'&&v.state==='absent')continue;
+      const name=v.id==='builtin'?'Память KVM':v.name;
+      const b=actionButton(name,()=>openVolume(v.id),{iconName:v.id==='sd'?'sd':'drive',cls:'nav-item volume-nav-item',disabled:!v.available});
+      b.dataset.volume=v.id;b.title=v.available?v.name:v.reason||'Накопитель недоступен';
+      (v.kind==='host'?pc:local).append(b);
+    }
+    const hosts=livePC();
+    for(const k of Object.keys(shortcuts))for(const v of hosts){
+      const b=folderShortcut(v,k,v.folders?.[k]);if(b)quick.append(b);
+    }
+    const system=hosts.filter(v=>/^C:?$/i.test(v.disk_label));
+    if(state.owner&&system.length===1&&!hosts.some(v=>v.folders))legacyFolders(system[0],signature).catch(()=>{});
+    if(!hosts.length)pc.append(el('span','Нет связи','host-volume-empty'));
+  }
+  highlightFolders();
 }
 async function openVolume(id) {
   const ticket=navigationTicket();await refreshVolumes();if(!ticketCurrent(ticket))return;const volume=volumeInfo(id);if(!volume?.available)throw Error(volume?.reason||'Накопитель недоступен.');
@@ -418,9 +493,9 @@ async function refresh({quiet=false,volumes=true}={}) {
   }else if(volumeInfo()?.available){tasks.push(refreshCapacity(context));if(state.owner ? volumeInfo()?.kind!=='host'||can('upload') : state.view==='transfers'&&can('upload'))tasks.push(refreshTransfers());}
   if(state.view==='files'||state.view==='trash')tasks.push(loadEntries(false,quiet));
   if(state.view==='links')tasks.push(loadLinks());
-  if(state.view==='settings')tasks.push(loadTokens());
-  if(state.view==='phone'&&!state.s3)tasks.push(loadS3());
-  if(state.view==='windows')tasks.push(loadWindowsStatus());
+
+  if(state.view==='phone'&&!state.s3&&!document.hidden)tasks.push(loadS3());
+  if(state.view==='windows'){renderWindowsStatus();if(typeof pickerStatus==='function')tasks.push(pickerStatus().catch(()=>{}));}
   const results=await Promise.allSettled(tasks);if(!ticketCurrent(ticket))return;renderDrives();const failed=results.find(x=>x.status==='rejected');if(failed)throw failed.reason;
 }
 async function refreshCapacity(context=volumeContext()) {
@@ -431,7 +506,7 @@ async function refreshCapacity(context=volumeContext()) {
   $('reserve').textContent=(context.volume==='builtin'?'Резерв '+bytes(c.reserve_bytes)+' · ':'')+'корзина '+bytes(c.trash_bytes);
   $('storage-meter').value=c.filesystem_bytes?Math.min(100,(1-c.free_bytes/c.filesystem_bytes)*100):0;
   if(j.clock_ok!==undefined){$('clock').hidden=!!j.clock_ok;$('clock').textContent='Время NanoKVM требует синхронизации. Общие ссылки временно недоступны.';}
-  const dl=$('capacity-details');dl.replaceChildren();[['Накопитель',volumeName()],['Всего',bytes(c.filesystem_bytes)],['Свободно',bytes(c.free_bytes)],['Доступно для файлов',bytes(c.available_for_new_upload_bytes)],['Резерв',bytes(c.reserve_bytes)],['Незавершённые',bytes(c.pending_bytes)],['Корзина',bytes(c.trash_bytes)]].forEach(([a,b])=>dl.append(el('dt',a),el('dd',b)));
+
 }
 async function loadEntries(append=false,quiet=false) {
   const epoch=++state.epoch,ticket=navigationTicket(),view=state.view,path=state.path,context=volumeContext();
@@ -446,9 +521,9 @@ async function loadEntries(append=false,quiet=false) {
   renderFiles();$('status-message').textContent='';if(view==='trash')$('trash-count').textContent=state.total?String(state.total):'';
 }
 async function navigate(view,path='',{history=true,volume=state.volume,generation=volume===state.volume?state.generation:null}={}) {
-  if(!viewLabels[view])view='drives';if(!state.owner&&['connections','phone','windows','links','settings'].includes(view))view='drives';
+  if(!viewLabels[view])view='drives';if(!state.owner&&['connections','phone','windows','links' ].includes(view))view='drives';
   if(['files','trash','transfers'].includes(view)){requireVolume({volume,generation});if(view==='trash'&&!can('trash',volume))throw Error('Корзина недоступна на этом накопителе.');}
-  if(state.view==='phone'&&view!=='phone')hideSecret();
+  if(state.view==='phone'&&view!=='phone'){hideSecret();state.s3=null;}
   clearTimeout(searchTimer);navigationEpoch++;state.view=view;state.volume=volume;state.generation=generation;state.path=view==='files'?cleanPath(path):'';state.search='';$('search').value='';state.selected.clear();state.focused=null;state.anchor=null;state.entries=[];state.total=0;state.uploads=[];state.transferOffset=0;state.epoch++;
   if(history){const last=state.history[state.historyIndex];if(!last||last.view!==view||last.path!==state.path||!sameVolume(last)){state.history=state.history.slice(0,state.historyIndex+1);state.history.push({view,path:state.path,volume,generation});state.historyIndex=state.history.length-1;}}
   closeMenu();closeSidebar();renderNavigation();renderFiles();await refresh();
@@ -458,8 +533,8 @@ function renderNavigation() {
   renderTabs();document.title=state.view==='drives'?'Portable KVM':tabLabel(state)+' — Portable KVM';
   document.querySelectorAll('.nav-item[data-view]').forEach(b=>{b.classList.toggle('active',b.dataset.view===state.view||(b.dataset.view==='connections'&&['phone','windows'].includes(state.view)));if(b.dataset.view==='trash')b.disabled=!(can('trash')||can('restore'));if(b.dataset.view==='transfers')b.disabled=!volumeInfo()?.available||(volumeInfo()?.kind==='host'&&!can('upload'));});renderVolumeNavigation();
   $('files-pane').hidden=!['files','trash'].includes(state.view);
-  for(const name of ['drives','transfers','links','connections','phone','windows','settings'])$(name+'-pane').hidden=state.view!==name;
-  const crumbs=[{label:'Portable KVM',view:'drives',path:''}];
+  for(const name of ['drives','transfers','links','connections','phone','windows' ])$(name+'-pane').hidden=state.view!==name;
+  const crumbs=[{label:hostName(),view:'drives',path:''}];
   if(['files','trash','transfers'].includes(state.view))crumbs.push({label:volumeName(),view:'files',path:''});
   if(state.view==='files')state.path.split('/').filter(Boolean).forEach((part,i,a)=>crumbs.push({label:part,view:'files',path:a.slice(0,i+1).join('/')}));
   else if(state.view!=='drives'){if(['phone','windows'].includes(state.view))crumbs.push({label:viewLabels.connections,view:'connections',path:''});crumbs.push({label:viewLabels[state.view],view:null,path:''});}
@@ -700,8 +775,40 @@ function renderDetails() {
 }
 async function copyText(value) {try{await navigator.clipboard.writeText(value);}catch{const t=el('textarea');t.value=value;t.setAttribute('readonly','');t.style.position='fixed';t.style.opacity='0';document.body.append(t);t.select();const ok=document.execCommand('copy');t.remove();if(!ok)throw Error('Не удалось скопировать. Выделите значение и скопируйте вручную.');}message('Скопировано');}
 async function shareFile(entry) {if(!state.owner||!entry||entry.type!=='file'||entry.volume!=='builtin'||!can('share','builtin'))return;const hours=await ask({title:'Поделиться файлом',iconName:'share',text:'«'+entry.name+'». По ссылке будет доступен только этот файл, без входа.',label:'Срок действия, часов',value:'24',inputType:'number',confirm:'Создать ссылку'});if(hours===null)return;const n=Number(hours);if(!Number.isFinite(n)||n<=0)throw Error('Укажите положительный срок действия.');const j=await api('/api/grants',{method:'POST',body:{file_id:entry.id,request_id:uuid(),expires_at:Math.floor(Date.now()/1000+n*3600)}});const content=el('div'),p=el('p','Ссылка действует до '+dateText(j.grant.expires_at));const t=el('textarea');t.value=j.grant.url;t.readOnly=true;t.setAttribute('aria-label','Ссылка для скачивания');const b=actionButton('Скопировать ссылку',()=>copyText(j.grant.url),{iconName:'copy'});content.append(p,t,b);await ask({title:'Ссылка готова',iconName:'link',extra:content,confirm:'Готово'});if(state.view==='links')await loadLinks();}
-async function loadLinks() {if(!state.owner)return;const ticket=navigationTicket(),j=await api('/api/grants');if(!ticketCurrent(ticket))return;const host=$('links');host.replaceChildren();if(!j.grants.length)host.append(el('p','Общих ссылок пока нет. Выберите файл и нажмите «Поделиться».','panel-empty'));for(const g of j.grants){const dead=g.revoked||Date.now()/1000>=g.expires,row=el('div',undefined,'management-row'),main=el('div',undefined,'management-main');main.append(el('div',g.name,'management-name'),el('div',dead?'Доступ закрыт':'Действует до '+dateText(g.expires),'management-meta'));row.append(icon('link'),main);if(!dead){const actions=el('div',undefined,'management-actions');actions.append(actionButton('Отозвать',async()=>{if(await ask({title:'Закрыть доступ по ссылке?',text:'Ссылка на «'+g.name+'» перестанет открываться.',iconName:'lock',confirm:'Отозвать'})){await api('/api/grants/revoke',{method:'POST',body:{request_id:g.request_id}});await loadLinks();}},{cls:'secondary danger'}));row.append(actions);}host.append(row);}}
-async function loadTokens() {if(!state.owner)return;const ticket=navigationTicket(),j=await api('/api/tokens');if(!ticketCurrent(ticket))return;const host=$('tokens');host.replaceChildren();if(!j.tokens.length)host.append(el('p','Отдельные устройства ещё не подключены. Доступ S3 настраивается в разделе «Подключить iPhone».','panel-empty'));for(const t of j.tokens){const row=el('div',undefined,'management-row'),main=el('div',undefined,'management-main');main.append(el('div',t.label,'management-name'),el('div',t.revoked?'Доступ отозван':'Доступ разрешён','management-meta'));row.append(icon('lock'),main);if(!t.revoked){const actions=el('div',undefined,'management-actions');actions.append(actionButton('Отозвать доступ',async()=>{if(await ask({title:'Отозвать доступ?',iconName:'lock',text:'Устройство «'+t.label+'» больше не сможет подключаться с этим ключом.',confirm:'Отозвать',danger:true})){await api('/api/tokens/revoke',{method:'POST',body:{token_id:t.id}});await loadTokens();}},{cls:'secondary danger'}));row.append(actions);}host.append(row);}}
+async function loadLinks(){
+  if(!state.owner)return;
+  const ticket=navigationTicket(),j=await api('/api/grants');
+  if(!ticketCurrent(ticket))return;
+  const host=$('links'),now=Date.now()/1000;
+  const active=j.grants.filter(g=>!g.revoked&&g.expires>now);
+  const closed=j.grants.filter(g=>g.revoked||g.expires<=now);
+  const expanded=host.querySelector('details')?.open;
+  host.replaceChildren();
+  if(!active.length){
+    const blank=el('div',undefined,'usb-card');blank.append(icon('link'),el('h2','Нет активных ссылок'),el('p','Выберите файл в памяти KVM и нажмите «Поделиться».'));host.append(blank);
+  }else host.append(el('h2','Активные · '+active.length));
+  function linkRow(g,dead){
+    const row=el('div',undefined,'management-row'),main=el('div',undefined,'management-main');
+    main.append(el('div',g.name,'management-name'),el('div',dead?(g.revoked?'Отозвана':'Срок истёк'):'До '+dateText(g.expires),'management-meta'));
+    row.append(icon(dead?'lock':'link'),main);
+    if(!dead)row.append(actionButton('Отозвать',async()=>{
+      if(await ask({title:'Отозвать ссылку?',text:g.name,iconName:'lock',confirm:'Отозвать',danger:true})){
+        await api('/api/grants/revoke',{method:'POST',body:{request_id:g.request_id}});await loadLinks();
+      }
+    },{cls:'secondary danger'}));
+    return row;
+  }
+  for(const g of active)host.append(linkRow(g,false));
+  if(closed.length){
+    const history=el('details',undefined,'guide');history.open=!!expanded;
+    history.append(el('summary','Закрытые · '+closed.length),...closed.map(g=>linkRow(g,true)));host.append(history);
+  }
+}
+let nextDevice=null;
+async function deviceSetup(kind){
+  nextDevice=kind;state.s3=null;
+  await navigate('phone','',{volume:'builtin',generation:null});
+}
 async function renderDevices(fields,config) {
   const box=el('section',undefined,'tid-devices');
   fields.prepend(box);
@@ -711,36 +818,58 @@ async function renderDevices(fields,config) {
   const labels={download:'Скачивать',upload:'Загружать',mkdir:'Создавать папки',overwrite:'Перезаписывать',delete:'Удалять'};
   const names={pending:'На подтверждении',ready:'Получите ключ',active:'Подключено',blocked:'На паузе',pair:'Ждём ноутбук'};
   const note=text=>el('p',text,'setup-note');
-  const reload=()=>loadS3();
-  const button=(label,fn)=>actionButton(label,fn,{cls:'connection-option'});
+  const reload=()=>{nextDevice=null;return loadS3();};
+  const button=(label,fn)=>actionButton(label,fn,{cls:'connection-option'+(['Подключить','Сохранить','Скопировать'].includes(label)?' main-action':'')});
   function showSecret(value){
     const area=el('textarea');area.value=value;area.readOnly=true;
     area.className='device-secret';area.setAttribute('aria-label','Данные подключения');
-    area.onclick=()=>area.select();
+    area.onclick=()=>area.select();area.autocomplete='off';area.spellcheck=false;
     const close=()=>{area.value='';area.remove();};
-    box.append(area,button('Скрыть и вернуться',reload));
-    state.secretTimer=setTimeout(close,120000);
+    const copy=button('Скопировать',()=>copyText(area.value));
+    box.append(area,copy,button('Готово',reload));
+    state.secretTimer=setTimeout(()=>{close();copy.remove();},120000);
   }
   function editor(kind,old){
-    box.replaceChildren(el('h3',old?old.name:kind==='phone'?'iPhone и S3':'Диск в Проводнике'));
+    $('devices-title').textContent=old?'Права устройства':kind==='windows'?'Диск Windows':'iPhone и S3';
+    box.replaceChildren();
+    if(old)box.append(el('h3',old.name));
+    if(!old&&kind==='windows'){
+      const download=el('a','Скачать TID Drive','drive-download');
+      download.href='https://github.com/timenti/TID-Guard/releases/latest/download/TID-Drive-Windows.zip';
+      download.target='_blank';download.rel='noopener noreferrer';
+      download.prepend(icon('download'));
+      box.append(download,note('На ноутбуке распакуйте ZIP и запустите Setup.cmd.'));
+    }
     const name=el('input');name.placeholder='Название устройства';name.maxLength=32;
-    if(!old)box.append(name);
+    if(!old){
+      name.value=kind==='phone'?'iPhone':'Ноутбук';
+      name.setAttribute('aria-label','Название устройства');
+      box.append(name);
+    }
     const mode=el('select');
     for(const [v,t] of Object.entries({confirm:'Свайп при подключении',hello:'Windows Hello',auto:'Автоматически'}))mode.add(new Option(t,v));
     if(old)mode.value=old.mode;
-    if(kind==='windows')box.append(mode);
+    const extra=el('details',undefined,'guide');
+    extra.open=!!old;extra.append(el('summary',old?'Изменить права':'Диски и права'));
+    if(kind==='windows'){mode.setAttribute('aria-label','Способ подключения');extra.append(mode);}
     function checks(title,choices,defaults){
       const group=el('fieldset');group.append(el('legend',title));
       const inputs=Object.entries(choices).map(([v,t])=>{
         const item=el('label'),c=el('input');c.type='checkbox';c.checked=defaults.includes(v);c.value=v;
         item.append(c,document.createTextNode(t));group.append(item);return c;
       });
-      box.append(group);return ()=>inputs.filter(c=>c.checked).map(c=>c.value);
+      extra.append(group);return ()=>inputs.filter(c=>c.checked).map(c=>c.value);
     }
     const volumes=checks('Диски',{...Object.fromEntries((old?.volumes||[]).map(v=>[v,v])),...data.volumes},old?.volumes||['builtin']);
     const rights=checks('Права на выбранных дисках',labels,old?.rights||['download']);
-    box.append(note('Список файлов доступен всегда. Для переименования через S3 нужны копирование и удаление.'),
-      button(old?'Отправить изменения на KVM':'Связать устройство',async()=>{
+    const scope=note('');
+    function showScope(){
+      const selected=volumes().map(id=>data.volumes[id]||id);
+      scope.textContent=(selected.join(', ')||'Выберите диск')+' · '+(rights().map(k=>labels[k]).join(', ')||'Только список');
+    }
+    extra.onchange=showScope;showScope();
+    box.append(scope,extra,
+      button(old?'Сохранить':'Подключить',async()=>{
         if(!volumes().length||(!old&&!name.value.trim()))throw Error('Укажите название и выберите диск.');
         if(rights().includes('overwrite')&&!rights().includes('upload'))throw Error('Для замены включите загрузку.');
         const req={mode:kind==='phone'?'auto':mode.value,volumes:volumes(),rights:rights()};
@@ -749,21 +878,24 @@ async function renderDevices(fields,config) {
           await call({...req,action:'edit',id:old.id,version:old.version});return reload();
         }
         const result=await call({...req,action:'create',kind,name:name.value.trim()});
-        if(!box.isConnected)return;
-        box.replaceChildren(el('h3','Код сверки · '+result.code),note('На корпусе откройте TID → Устройства. Сверьте код и подтвердите за 5 минут.'));
+        if(!box.isConnected||state.view!=='phone'||document.hidden)return;
+        box.replaceChildren(el('h3','Код сверки · '+result.code),note('Сверьте код в TID → Устройства и подтвердите за 5 минут.'));
         if(kind==='windows'){
-          box.append(note('Вставьте строку в «Удалённый диск» на ноутбуке. Сверьте адрес сервера и код. Не пересылайте эту строку.'));
+          box.append(note('Скопируйте строку в TID Drive на ноутбуке. Не пересылайте её.'));
           showSecret(JSON.stringify({endpoint:config.endpoint,region:config.region,id:result.id,ticket:result.ticket,mode:req.mode}));
         }else{
           box.append(note('Оставьте эту вкладку открытой. Ключ выдаётся один раз.'),button('Получить ключ после свайпа',async()=>{
             const key=await call({action:'claim',id:result.id,ticket:result.ticket});
+            if(!box.isConnected||state.view!=='phone'||document.hidden)return;
             box.replaceChildren(el('h3','Подключение S3 Files'),note(config.endpoint+' · '+config.region+' · Bucket kvm'),note('Access Key ID · '+key.access),note('Secret Access Key · будет скрыт через 2 минуты'));
             showSecret(key.secret);
           }),button('Вернуться',reload));
         }
       }),button('Отмена',reload));
   }
-  box.append(el('h3','Мои устройства'),button('Добавить ноутбук',()=>editor('windows')),button('Добавить iPhone или S3',()=>editor('phone')));
+  $('devices-title').textContent='Мои устройства';
+  if(nextDevice){const kind=nextDevice;nextDevice=null;editor(kind);return;}
+  box.append(button('Диск Windows',()=>editor('windows')),button('iPhone и S3',()=>editor('phone')));
   for(const row of data.devices){
     if(row.state==='revoked')continue;
     const card=el('article');
@@ -779,43 +911,22 @@ async function renderDevices(fields,config) {
     card.append(act('Отозвать','revoke'));box.append(card);
   }
   box.append(button('Обновить',reload));
-  if(data.legacy){
-    box.append(note('Старый общий ключ работает. Сначала перенесите все клиенты.'),button('Отключить старый ключ',async()=>{
-      if(!confirm('Все старые подключения, включая ранее настроенный диск и телефон, перестанут работать. Продолжить?'))return;
-      await call({action:'disable_legacy'});await reload();
-    }));
-  }else box.append(note('Общий ключ отключён.'));
+  if(data.legacy)box.append(note('Общий ключ включён. Управление на экране KVM.'));
   const history=el('details');history.append(el('summary','Последние события'));
   const actions={create:'Заявка',pair:'Привязка',access:'Подключение',approve:'Разрешено',claim:'Ключ выдан',reject:'Отказ',revoke:'Отзыв',lease:'Временный доступ',block:'Пауза',close:'Отключение',edit:'Изменение прав',request:'Запрос',disable:'Старый ключ отключён'};
   for(const e of data.events)history.append(note([new Date(e.stamp*1000).toLocaleString(),data.devices.find(d=>d.id===e.device)?.name,actions[e.action],e.ip].filter(Boolean).join(' · ')));
   box.append(history);
 }
-function hideSecret() {document.querySelectorAll('.device-secret').forEach(x=>{x.value='';x.remove();});clearTimeout(state.secretTimer);state.secretTimer=null;state.s3Secret=null;if($('s3-secret-value'))$('s3-secret-value').textContent='••••••••••••••••••••••••';if($('s3-secret-copy'))$('s3-secret-copy').disabled=true;if($('s3-reveal')){$('s3-reveal').title='Показать секретный ключ';$('s3-reveal').setAttribute('aria-label','Показать секретный ключ');}}
+function hideSecret() {if(state.view==='phone'){state.s3=null;nextDevice=null;$('s3-fields').replaceChildren();}document.querySelectorAll('.device-secret').forEach(x=>{x.value='';x.remove();});clearTimeout(state.secretTimer);state.secretTimer=null;state.s3Secret=null;if($('s3-secret-value'))$('s3-secret-value').textContent='••••••••••••••••••••••••';if($('s3-secret-copy'))$('s3-secret-copy').disabled=true;if($('s3-reveal')){$('s3-reveal').title='Показать секретный ключ';$('s3-reveal').setAttribute('aria-label','Показать секретный ключ');}}
 async function loadS3() {
-  if(!state.owner)return;const ticket=navigationTicket();hideSecret();$('s3-setup').hidden=true;$('s3-unavailable').hidden=false;$('s3-unavailable').textContent='Загружаем параметры подключения…';
+  if(!state.owner)return;const ticket=navigationTicket(),intent=nextDevice;hideSecret();nextDevice=intent;$('s3-setup').hidden=true;$('s3-unavailable').hidden=false;$('s3-unavailable').textContent='Загружаем параметры подключения…';
   let config;try{config=await api('/api/s3/config');}catch(e){if(!ticketCurrent(ticket))return;$('s3-unavailable').textContent=e.status===404?'Подключение S3 на NanoKVM ещё не настроено. Параметры появятся здесь после настройки.':e.message;return;}
   if(!ticketCurrent(ticket)||state.view!=='phone')return;state.s3=config;if(!config.configured){$('s3-unavailable').textContent='Подключение S3 на NanoKVM ещё не настроено. Параметры появятся здесь после настройки.';return;}
   $('s3-unavailable').hidden=true;$('s3-setup').hidden=false;const fields=$('s3-fields');fields.replaceChildren();
-  for(const [label,value] of [['Endpoint · адрес сервера',config.endpoint],['Bucket · хранилище','kvm'],['Region · регион',config.region]]){const row=el('div',undefined,'connection-field'),main=el('div',undefined,'connection-field-main');main.append(el('div',label,'connection-field-label'),el('div',value||'—','connection-field-value'));const copy=iconButton('copy','Скопировать '+label.split(' · ')[0],()=>copyText(value||''));copy.disabled=!value;row.append(main,copy);fields.append(row);}
-  if(config.policy){
-    const policy=config.policy, modes={full:'Полный доступ',read:'Только чтение',off:'Выключено'};
-    const row=el('div',undefined,'connection-field'),main=el('div',undefined,'connection-field-main');
-    main.append(el('div','Доступ по S3','connection-field-label'),el('div',modes[policy.mode],'connection-field-value'));
-    row.append(main);fields.append(row);
-    fields.append(el('p','Режим действует для всех клиентов S3, включая проводник Windows. Изменения применяются к новым запросам.','setup-note'));
-    for(const [mode,label] of Object.entries(modes)){
-      if(mode===policy.mode)continue;
-      const b=el('button',label,'connection-option');b.type='button';
-      b.onclick=()=>invoke(async()=>{
-        if(!confirm('Установить режим «'+label+'» для всех клиентов S3?'))return;
-        b.disabled=true;
-        try{await api('/api/s3/policy',{method:'POST',body:{mode,revision:policy.revision}});}
-        finally{b.disabled=false;state.s3=null;if(state.view==='phone')await loadS3();}
-      });
-      fields.append(b);
-    }
-  }
-  await renderDevices(fields,config);
+  const modes={full:'Полный доступ',read:'Только чтение',off:'Выключено'};
+  if(config.policy&&config.policy.mode!=='full')fields.append(el('p','S3 · '+modes[config.policy.mode]+' · управление на экране KVM','notice-card'));
+  try{await renderDevices(fields,config);}
+  catch(e){if(ticketCurrent(ticket)){state.s3=null;$('s3-unavailable').hidden=false;$('s3-unavailable').textContent=e.message;}throw e;}
 }
 async function refreshTransfers(append=false) {
   const context=volumeContext(),ticket=navigationTicket(),j=await api(state.owner?'/api/owner/uploads?offset='+(append?state.transferOffset:0):'/api/uploads',context);
@@ -976,9 +1087,18 @@ state.favorites=preference('favorites',[]);if(!Array.isArray(state.favorites))st
 state.sources=preference('sources',[]);if(!Array.isArray(state.sources))state.sources=[];state.sources=state.sources.filter(x=>{try{return typeof x?.name==='string'&&x.name.trim().length>0&&x.name.length<=40&&sourceAddress(x.url)===x.url;}catch{return false;}}).filter((x,i,a)=>a.findIndex(y=>y.url===x.url)===i).slice(0,8);renderSources();
 $('add-source-button').addEventListener('click',()=>invoke(addSource));
 $('new-tab-button').addEventListener('click',()=>invoke(()=>newExplorerTab()));
-$('connect-iphone').addEventListener('click',()=>invoke(()=>navigate('phone')));
-for(const id of ['connect-windows','host-connect-button'])$(id).addEventListener('click',()=>invoke(()=>navigate('windows')));
-$('windows-refresh').addEventListener('click',()=>invoke(loadWindowsStatus));
+$('tree-toggle').onclick=()=>{
+  const hidden=$('tree-children').hidden=!$('tree-children').hidden;
+  $('tree-toggle').setAttribute('aria-expanded',String(!hidden));
+  $('tree-toggle').setAttribute('aria-label',hidden?'Развернуть дерево':'Свернуть дерево');
+};
+$('link-select').onclick=()=>invoke(()=>openVolume('builtin'));
+$('connect-iphone').onclick=()=>invoke(()=>deviceSetup('phone'));
+$('manage-devices').onclick=()=>invoke(()=>deviceSetup(null));
+for(const id of ['connect-remote','usb-remote'])$(id).onclick=()=>invoke(()=>deviceSetup('windows'));
+$('connect-windows').onclick=()=>invoke(()=>navigate('windows','',{volume:'builtin',generation:null}));
+for(const id of ['host-connect-button','windows-refresh'])$(id).onclick=()=>invoke(connectUSB);
+
 resetExplorerTabs();initializeNativeBridge();
 $('logout').addEventListener('click',()=>invoke(async()=>{hideSecret();clearPreviews();closeMenu();state.active=false;state.csrf=null;state.s3=null;state.clipboard=null;state.pendingAction=null;window.guardStorageLogout();$('workspace').hidden=true;$('login').hidden=false;}));
 document.querySelectorAll('.nav-item[data-view]').forEach(b=>b.addEventListener('click',()=>invoke(()=>navigate(b.dataset.view))));
@@ -1046,7 +1166,7 @@ document.addEventListener('keydown',e=>{
   if((e.key==='ArrowDown'||e.key==='ArrowUp')&&state.entries.length){e.preventDefault();let index=state.entries.findIndex(x=>key(x)===state.focused);index=Math.max(0,Math.min(state.entries.length-1,index+(e.key==='ArrowDown'?1:-1)));selectEntry(state.entries[index],e);const row=[...$('files').children].find(x=>x.dataset.key===state.focused);row?.scrollIntoView({block:'nearest'});return;}
   if(e.key===' '&&state.focused){e.preventDefault();if(state.selected.has(state.focused))state.selected.delete(state.focused);else state.selected.add(state.focused);syncSelection();}
 });
-document.addEventListener('visibilitychange',()=>{if(document.hidden){hideSecret();closeMenu();}else if(state.active){runPreviewQueue();pollDevices().catch(()=>{});if(!state.uploading&&!$('file-preview').open&&!internalDrag)invoke(()=>refresh({quiet:true}));}});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){if(document.querySelector('.device-secret'))hideSecret();closeMenu();}else if(state.active){runPreviewQueue();pollDevices().catch(()=>{});if(!state.uploading&&!$('file-preview').open&&!internalDrag)invoke(()=>refresh({quiet:true}));}});
 window.addEventListener('beforeunload',e=>{hideSecret();if(state.uploading){e.preventDefault();e.returnValue='';}});
 window.addEventListener('focus',()=>pollDevices().catch(()=>{}));
 window.addEventListener('pageshow',()=>pollDevices().catch(()=>{}));

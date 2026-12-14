@@ -263,10 +263,33 @@ namespace PortableKVM {
             lock (indexGate) pending = uploads.Values.Where(u => !u.multipart && (u.state == "receiving" || u.state == "verifying")).Sum(u => Math.Max(0, u.size - u.offset));
             return J.Obj("filesystem_bytes", d.TotalSize, "free_bytes", d.AvailableFreeSpace, "reserve_bytes", Reserve, "pending_bytes", pending, "trash_bytes", 0, "available_for_new_upload_bytes", Math.Max(0, d.AvailableFreeSpace - Reserve - pending));
         }
+        Dictionary<string,string> KnownFolders() {
+            var result = new Dictionary<string,string>();
+            string[] keys = {"desktop","downloads","documents","pictures","music","videos"};
+            string[] names = {"Desktop","{374DE290-123F-4565-9164-39C4925E467B}","Personal","My Pictures","My Music","My Video"};
+            try {
+                using (var shell = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders")) {
+                    if (shell == null) return result;
+                    for (int i = 0; i < names.Length; i++) {
+                        string path = shell.GetValue(names[i]) as string;
+                        if (String.IsNullOrEmpty(path) || !path.StartsWith(Root, StringComparison.OrdinalIgnoreCase)) continue;
+                        try {
+                            string full = Path.GetFullPath(path);
+                            if (!full.StartsWith(Root, StringComparison.OrdinalIgnoreCase)) continue;
+                            string rel = Clean(full.Substring(Root.Length).TrimEnd('\\').Replace('\\','/'));
+                            using (var g = new Guard(this, rel)) {
+                                if (Native.IsDirectory(g.Final.Value)) result[keys[i]] = rel;
+                            }
+                        } catch (Exception) { /* Optional, unavailable or outside the export. */ }
+                    }
+                }
+            } catch (Exception) { /* A missing Windows profile must not hide a disk. */ }
+            return result;
+        }
         public object Descriptor() {
             bool available = false; string reason = ""; object capacity = null;
             try { Check(); capacity = Capacity(); available = true; } catch (Exception ex) { reason = ex is BridgeError ? ex.Message : "The approved Windows disk is unavailable."; }
-            return J.Obj("id", Id, "label", Label, "display_label", DisplayLabel, "generation", Generation, "available", available, "writable", available && Writable, "reason", reason, "capacity", capacity, "capabilities", J.Obj("preview", true, "download", true, "upload", Writable, "mkdir", Writable, "rename", Writable, "copy", Writable, "move", Writable, "trash", Writable, "restore", Writable, "purge", false, "share", false, "cross_volume", false));
+            return J.Obj("id", Id, "computer", Environment.MachineName, "folders", available ? KnownFolders() : null, "label", Label, "display_label", DisplayLabel, "generation", Generation, "available", available, "writable", available && Writable, "reason", reason, "capacity", capacity, "capabilities", J.Obj("preview", true, "download", true, "upload", Writable, "mkdir", Writable, "rename", Writable, "copy", Writable, "move", Writable, "trash", Writable, "restore", Writable, "purge", false, "share", false, "cross_volume", false));
         }
         object Explorer(Dictionary<string, object> a) {
             Check(); string path = Clean(J.Str(a, "path"), true); bool deleted = J.Bool(a, "deleted"); int offset = (int)J.Num(a, "offset"), limit = (int)J.Num(a, "limit", 200);
