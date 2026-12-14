@@ -44,6 +44,7 @@
 !/.github/
 !/.github/workflows/
 !/.github/workflows/check.yml
+!/.github/workflows/release.yml
 !/guard/UPSTREAM_LICENSE
 !/guard/web/
 !/guard/web/index.html

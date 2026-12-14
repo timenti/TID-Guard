@@ -1,0 +1,43 @@
+name: Publish existing release tag
+on:
+  push:
+    branches: ['publish/v*']
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'timenti/TID-Guard' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check tagged commit and prepare release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#publish/}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version="${tag#v}"
+          commit=$(git rev-parse --verify "refs/tags/$tag^{commit}")
+          git merge-base --is-ancestor "$commit" origin/main
+          git merge-base --is-ancestor "$commit" HEAD
+          run=$(gh run list --workflow check.yml --commit "$commit" --branch "$tag" --event push --limit 1 --json conclusion --jq '.[0].conclusion')
+          test "$run" = success
+          awk -v v="$version" '/^## / {active=($2==v);next} active' docs/RELEASES.md > "$RUNNER_TEMP/notes.md"
+          title=$(awk -v v="$version" '$1=="##" && $2==v {print substr($0,4)}' docs/RELEASES.md)
+          test -s "$RUNNER_TEMP/notes.md" && test -n "$title"
+          mkdir "$RUNNER_TEMP/assets"
+          out="$RUNNER_TEMP/assets"
+          git archive --format=tar.gz --prefix="TID-Guard-$version/" "$commit" > "$out/tid-guard-$version.tar.gz"
+          git show "$commit:docs/TID-Architecture.html" > "$out/TID-Architecture.html"
+          grep -Fq " / $version</small>" "$out/TID-Architecture.html"
+          (cd "$out" && sha256sum tid-guard-*.tar.gz TID-Architecture.html > SHA256SUMS)
+          gh release create "$tag" --verify-tag --title "TID Guard $title" --notes-file "$RUNNER_TEMP/notes.md" "$out"/*
