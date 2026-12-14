@@ -1,4 +1,4 @@
-# Interactive setup. Only the normal Windows installer can request elevation.
+﻿# Interactive setup. Only the normal Windows installer can request elevation.
 [CmdletBinding()]
 param([switch]$Install,[string]$BuildOnly)
 $ErrorActionPreference='Stop'
