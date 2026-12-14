@@ -2,13 +2,13 @@
 
 # Изменения по версиям
 
-## 0.5.1 · Повторные запросы Storage
+## 0.5.2 · Повторные запросы Storage
 
 После отказа Storage явно сообщает клиенту, что закрывает соединение. Следующий запрос открывает новое соединение. Это устраняет случайный обрыв при двух быстрых обращениях подряд. Проверка на Linux повторяет такую последовательность пять раз.
 
-Изменился только сервер Storage. Для перехода с 0.5.0 не требуется переустанавливать TID Drive, менять ключи на телефоне или заново привязывать устройства. Права доступа сохранены.
+Версию 0.5.1 пропустили при публикации из-за несоответствия контрольной суммы схемы. В 0.5.2 схема пересобрана. Из работающих служб изменился только сервер Storage. Для перехода с 0.5.0 не требуется переустанавливать TID Drive, менять ключи на телефоне или заново привязывать устройства. Права доступа сохранены.
 
-[Подключение устройств и откат](https://github.com/timenti/TID-Guard/blob/v0.5.1/docs/FILE-ACCESS.md) · [TID Drive для Windows](https://github.com/timenti/TID-Guard/releases/download/v0.5.1/TID-Drive-Windows.zip) · [Интерактивная архитектура](https://github.com/timenti/TID-Guard/releases/download/v0.5.1/TID-Architecture.html)
+[Подключение устройств и откат](https://github.com/timenti/TID-Guard/blob/v0.5.2/docs/FILE-ACCESS.md) · [TID Drive для Windows](https://github.com/timenti/TID-Guard/releases/download/v0.5.2/TID-Drive-Windows.zip) · [Интерактивная архитектура](https://github.com/timenti/TID-Guard/releases/download/v0.5.2/TID-Architecture.html)
 
 ## 0.5.0 · Диски для каждого устройства
 
