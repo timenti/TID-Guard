@@ -2,6 +2,14 @@
 
 # Изменения по версиям
 
+## 0.5.8 · Подтверждение и повтор в TID Drive
+
+[Скачать TID Drive для Windows x64](https://github.com/timenti/TID-Guard/releases/download/v0.5.8/TIDDrive.exe) · [Инструкция](https://github.com/timenti/TID-Guard/blob/v0.5.8/docs/FILE-ACCESS.md#удалённый-ноутбук)
+
+Когда время истекло, TID Drive показывает одну кнопку. На привязанном компьютере нажмите **Запросить снова**. При первой привязке получите новый код в Storage и нажмите **Вставить новый код**. Поле ввода скрыто до следующего шага.
+
+В Guard и Storage кнопки повтора и возврата одного размера, подписи выровнены по центру. На дисплее KVM остаётся короткое сообщение «Время истекло». Правила доступа и срок подтверждения не изменились.
+
 ## 0.5.7 · Повтор подтверждения
 
 [Скачать TID Drive для Windows x64](https://github.com/timenti/TID-Guard/releases/download/v0.5.7/TIDDrive.exe) · [Инструкция](https://github.com/timenti/TID-Guard/blob/v0.5.7/docs/FILE-ACCESS.md#удалённый-ноутбук)

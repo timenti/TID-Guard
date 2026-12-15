@@ -132,7 +132,7 @@ def run(peer,ui,touch,display):
             if mode not in editing:
                 if not req:
                     if last and last[1] and mode not in ('listen','accounts') and now>=expiry-.6:
-                        display.show(ui.notice('Время истекло',('Повторите запрос на сайте.',)))
+                        display.show(ui.notice('Время истекло',()))
                         time.sleep(2)
                         last=frame=None
                     mode='listen'

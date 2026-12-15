@@ -79,20 +79,20 @@ function Portal({api,route,nav,state,form,submit,busy,setBusy,error,setError}){
     }finally{data.password=data.confirm=data.code="";if(turn===run.current)setBusy(false)}
   }
   const title={expired:"Время истекло",guest:"Гостевой доступ",pending:"Сверьте код",signup:"Гостевой аккаунт",password:"Задайте пароль",mail:"Проверьте почту",totp:"Аутентификатор",signin:"Вход в NanoKVM"}[mode];
-  const sub={expired:"Подтверждение не получено за минуту.",guest:"",pending:"Сверьте код с владельцем.",signup:"Введите почту для регистрации.",password:"Придумайте уникальный пароль от 12 символов.",mail:"Введите код из письма на "+email,totp:"Подключите приложение-аутентификатор и введите первый код.",signin:"Управление удалённым компьютером"}[mode];
-  const option=(kind,label,detail,icon)=>el('button',{type:'button',className:'tid-option',disabled:busy||checking,onClick:()=>begin(kind)},
+  const sub={expired:"",guest:"",pending:"Сверьте код с владельцем.",signup:"Введите почту для регистрации.",password:"Придумайте уникальный пароль от 12 символов.",mail:"Введите код из письма на "+email,totp:"Подключите приложение-аутентификатор и введите первый код.",signin:"Управление удалённым компьютером"}[mode];
+  const option=(kind,label,icon)=>el('button',{type:'button',className:'tid-option',disabled:busy||checking,onClick:()=>begin(kind)},
     el('svg',{viewBox:"0 0 24 24",width:23,height:23,fill:"none",stroke:"currentColor",strokeWidth:1.55,strokeLinecap:"round"},el('path',{d:icon})),
-    el('span',null,el('b',null,label),el('small',null,detail)),el('i',{'aria-hidden':true},'→'));
+    el('span',null,label));
   return el(Frame,{screen:state.guestWait?'wait':mode,title:state.guestWait?'Подтверждение входа':title,
       description:state.guestWait?'Сверьте код с владельцем.':sub,
       online:['authorized','challenge','authenticating'].includes(state.state),
       error:hint||error||(mode==='signin'&&state.error),notice:mode==='signin'&&route.state?.notice},
-        mode==='expired'?el('div',{className:'tid-options'},
+        mode==='expired'?el('div',{className:'tid-options tid-expired'},
           button('Запросить снова','nk-primary',()=>retryAddress.current?visit(retryAddress.current):begin('once'),busy||checking),
           button('Вернуться ко входу','nk-link',cancel)):
         mode==='guest'?el('div',{className:'tid-options','aria-busy':checking},
-          option('once','Разовый доступ','На один сеанс','M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M12 7v5l3 2'),
-          option('signup','Создать гостевой аккаунт','Для регулярного входа','M14 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M3 20v-1a6 5 0 0 1 6-5h2a6 5 0 0 1 6 5v1 M19 8v6 M16 11h6'),
+          option('once','Разовый доступ','M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M12 7v5l3 2'),
+          option('signup','Создать гостевой аккаунт','M14 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M3 20v-1a6 5 0 0 1 6-5h2a6 5 0 0 1 6 5v1 M19 8v6 M16 11h6'),
           button('Вернуться ко входу','nk-link',cancel)):
         pending?el('div',null,
           el(WaitDial,{until:state.confirmEnd,code:state.guestWait?state.visitCode:code}),

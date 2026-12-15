@@ -872,7 +872,6 @@ async function renderDevices(fields,config) {
     manual.append(el('summary','Скопировать вручную'),area);
     const pairing=value.startsWith('{');
     if(pairing)copy.textContent='Скопировать код';
-    copy.prepend(icon('copy'));
     const controls=el('div',undefined,'secret-tools');
     controls.append(copy,manual);
     host.append(controls);
@@ -923,13 +922,14 @@ async function renderDevices(fields,config) {
       badge.classList.toggle('soon',remaining<=10);
       label.textContent=phase==='pair'?'На перенос кода':'На подтверждение';
       heading.textContent=phase==='pair'?'Перенесите код':'Ждём подтверждения';
-      help.textContent=phase==='pair'?'Скопируйте данные и нажмите «Вставить код» в TID Drive. Шесть цифр нужны только для сверки.':'Сверьте цифры на экране KVM и подтвердите запрос в «Устройствах».';
+      help.textContent=phase==='pair'?'Скопируйте код и вставьте его в TID Drive.':'Сверьте цифры и подтвердите запрос на KVM.';
     }
     function finish(ok,text,explanation,retry=false){
       clearInterval(clock);scrub();
       left.replaceChildren(icon(ok?'hardware':kind==='phone'?'mobile':'laptop','product'));
       heading.textContent=text;help.textContent=explanation;
-      right.replaceChildren(heading,help);
+      right.replaceChildren(heading);
+      if(explanation)right.append(help);
       if(ok&&kind==='phone'&&!editing){
         right.append(button('Получить ключ',async()=>{
           const key=await call({action:'claim',id:result.id,ticket:result.ticket});
@@ -939,7 +939,6 @@ async function renderDevices(fields,config) {
         }));
       }else if(retry){
         const again=button('Запросить снова',repeat);
-        again.prepend(icon('refresh'));
         right.append(again);
       }
       right.append(button('Мои устройства',reload));
@@ -957,7 +956,7 @@ async function renderDevices(fields,config) {
         }
         if(!row||['blocked','revoked'].includes(row.state)){
           const expired=Date.now()>=end-1250||list.server_time>=result.until;
-          finish(false,expired?'Время истекло':'Запрос завершён',expired?(phase==='pair'?'Код переноса больше не действует.':'Запрос не подтверждён за минуту.'):'Доступ не предоставлен.',expired);return;
+          finish(false,expired?'Время истекло':'Запрос завершён',expired?'':'Доступ не предоставлен.',expired);return;
         }
         if(row.state==='pending'||row.state==='pair'){
           const next=(row.approval_until||row.until)-list.server_time;
@@ -980,7 +979,7 @@ async function renderDevices(fields,config) {
       setup.append(icon(windows?'laptop':'mobile','product'),el('strong',windows?'1. Установите TID Drive':'Подключите iPhone'));
       if(windows){
         const download=el('a','Скачать для Windows','drive-download');
-        download.href='https://github.com/timenti/TID-Guard/releases/download/v0.5.7/TIDDrive.exe';
+        download.href='https://github.com/timenti/TID-Guard/releases/download/v0.5.8/TIDDrive.exe';
         download.target='_blank';download.rel='noopener noreferrer';
         download.prepend(icon('download'));
         setup.append(note('Откройте TIDDrive.exe на ноутбуке и нажмите «Установить».'),download);

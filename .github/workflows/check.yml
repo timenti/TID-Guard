@@ -44,6 +44,7 @@ jobs:
         shell: powershell
         run: |
           & windows/Remote-Drive.ps1 -BuildOnly "$env:RUNNER_TEMP/TIDDrive.exe"
+          & tests/drive-layout.ps1 -Executable "$env:RUNNER_TEMP/TIDDrive.exe"
           $errors = $null
           $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path windows/windows-monitor-agent.ps1),[ref]$null,[ref]$errors)
           if ($errors) { throw 'Failed parsing Windows agent' }

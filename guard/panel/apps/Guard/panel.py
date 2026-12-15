@@ -138,7 +138,7 @@ class Screen(Renderer):
     def notice(self, title, lines):
         self.img = self.Image.new('RGB',(320,172),DARK)
         self.draw = self.ImageDraw.Draw(self.img)
-        self.label((160,38),title,21,WHITE,True,center=True)
+        self.label((160,38 if lines else 86),title,21 if lines else 24,WHITE,True,center=True)
         for n,line in enumerate(lines):
             self.label((160,78+n*26),line,18,WHITE,center=True)
         return self.img

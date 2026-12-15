@@ -24,15 +24,37 @@ export {Login};`;
     return r.fulfill({contentType:'text/javascript',body:source})}
    return r.fulfill({path:f});
  });
+ async function checkButtons(count){
+   const bounds=await p.locator('.tid-options > button').evaluateAll(nodes=>nodes.map(el=>{
+     const b=el.getBoundingClientRect(),r=document.createRange();
+     r.selectNodeContents(el.querySelector('span')||el);
+     const t=r.getBoundingClientRect();
+     return [b.width,b.height,b.left,Math.abs((b.left+b.right-t.left-t.right)/2),Math.abs((b.top+b.bottom-t.top-t.bottom)/2)];
+   }));
+   assert.equal(bounds.length,count);
+   for(const [w,h,x,dx,dy] of bounds){
+     assert.deepEqual([w,h,x],bounds[0].slice(0,3));
+     assert.ok(dx<1.6&&dy<3,JSON.stringify(bounds));
+   }
+ }
  for(const signup of [false,true]){
  await p.goto('https://test.invalid/?signup='+signup+'#/auth/login');
  const click=name=>p.getByRole('button',{name}).first().click();
  await click('Запросить доступ');
+ await p.locator('.tid-option').first().waitFor();await p.waitForTimeout(620);
+ await checkButtons(3);
+ if(process.env.TID_SHOTS)await p.screenshot({path:process.env.TID_SHOTS+'/guest-menu.png'});
  if(signup){await click('Создать гостевой аккаунт');await p.locator('input').first().fill('guest@example.org');await click('Запросить регистрацию')}
  else await click('Разовый доступ');
  const again=p.getByRole('button',{name:'Запросить снова'});
  await again.waitFor();await p.waitForTimeout(600);
  if(process.env.TID_SHOTS)await p.screenshot({path:process.env.TID_SHOTS+'/guest-expired.png'});
+ for(const width of [1250,390,320,768,1250]){
+    await p.setViewportSize({width,height:770});
+    await checkButtons(2);
+    assert.equal(await p.locator('.tid-expired').locator('..').locator('.nk-copy').count(),0);
+    if(width===390&&process.env.TID_SHOTS)await p.screenshot({path:process.env.TID_SHOTS+'/guest-phone.png'});
+ }
  await again.click();
  await p.waitForFunction(()=>window.testVisits.length===2);
  await again.waitFor();

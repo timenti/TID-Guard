@@ -96,6 +96,19 @@ await p.evaluate(()=>{window.fixtureDevice=null;window.fixtureExpired=true});
 await p.getByText('Время истекло',{exact:true}).waitFor();
 assert.equal(await p.locator('.verify-code').count(),0);
 await shot('expired');
+assert.equal(await p.locator('.approval-copy p').count(),0);
+for(const width of [1200,390,320,1200]){
+ await p.setViewportSize({width,height:740});
+ const actions=await p.locator('.approval-copy button').evaluateAll(nodes=>nodes.map(el=>{
+   const b=el.getBoundingClientRect(),t=el.querySelector('span').getBoundingClientRect();
+   return [b.width,b.height,b.left,Math.abs((b.left+b.right-t.left-t.right)/2),Math.abs((b.top+b.bottom-t.top-t.bottom)/2)];
+ }));
+ assert.equal(actions.length,2);
+ for(const [w,h,x,dx,dy] of actions){
+   assert.deepEqual([w,h,x],actions[0].slice(0,3));
+   assert.ok(dx<=1&&dy<=2,JSON.stringify(actions));
+ }
+}
 assert.equal(await p.locator('.approval-copy>.main-action').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(244, 246, 251)');
 assert.equal(await p.locator('.approval-visual use').getAttribute('href'),'#i-mobile');
 await p.evaluate(()=>{window.fixtureExpired=false});

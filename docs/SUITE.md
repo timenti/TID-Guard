@@ -13,22 +13,22 @@
 
 ## 1　Проверьте релиз
 
-Для действующей установки сначала прочитайте [план обновления и отката](FILE-ACCESS.md). В терминале NanoKVM выполните блок целиком. Он скачает [архив 0.5.7](https://github.com/timenti/TID-Guard/releases/download/v0.5.7/tid-guard-0.5.7.tar.gz) и [SHA256SUMS](https://github.com/timenti/TID-Guard/releases/download/v0.5.7/SHA256SUMS), проверит архив до распаковки и затем сверит файлы по манифесту. Нужны `curl`, `awk`, `sha256sum`, `tar` и Python 3.
+Для действующей установки сначала прочитайте [план обновления и отката](FILE-ACCESS.md). В терминале NanoKVM выполните блок целиком. Он скачает [архив 0.5.8](https://github.com/timenti/TID-Guard/releases/download/v0.5.8/tid-guard-0.5.8.tar.gz) и [SHA256SUMS](https://github.com/timenti/TID-Guard/releases/download/v0.5.8/SHA256SUMS), проверит архив до распаковки и затем сверит файлы по манифесту. Нужны `curl`, `awk`, `sha256sum`, `tar` и Python 3.
 
 ```sh
 (
   set -eu
-  mkdir -m 700 tid-release-0.5.7
-  cd tid-release-0.5.7
-  release=https://github.com/timenti/TID-Guard/releases/download/v0.5.7
-  archive=tid-guard-0.5.7.tar.gz
+  mkdir -m 700 tid-release-0.5.8
+  cd tid-release-0.5.8
+  release=https://github.com/timenti/TID-Guard/releases/download/v0.5.8
+  archive=tid-guard-0.5.8.tar.gz
   curl -fL "$release/$archive" -o "$archive"
   curl -fL "$release/SHA256SUMS" -o SHA256SUMS
   awk -v file="$archive" '$2 == file { print }' SHA256SUMS | sha256sum -c -
   tar -xzf "$archive"
-  cd TID-Guard-0.5.7
+  cd TID-Guard-0.5.8
   python3 tools/bundle.py --check
-) && cd tid-release-0.5.7/TID-Guard-0.5.7
+) && cd tid-release-0.5.8/TID-Guard-0.5.8
 ```
 
 При ошибке контрольной суммы остановитесь. Если хотите предварительно увидеть структуру установки, выполните `sh install.sh --suite --stage ../tid-preview`. Это создаст новую папку с шаблонами и без паролей. Она не предназначена для запуска служб.
@@ -72,7 +72,7 @@ sh install.sh --suite
 
 **Не публикуйте этот ZIP и не давайте его другу для установки на другой KVM.** Каждый владелец создаёт свой архив. После установки храните резервную копию только в защищённом месте. Новый ПК и другая KVM требуют собственного согласия и сопряжения.
 
-Для удалённого ноутбука используйте [установщик TID Drive](https://github.com/timenti/TID-Guard/releases/download/v0.5.7/TIDDrive.exe) без профиля USB. В Проводнике он работает через rclone и WinFsp по S3. Отдельный сервер SMB ему не нужен. При проблемах с записью проверьте [режим S3](FILE-ACCESS.md) и права самого тома.
+Для удалённого ноутбука используйте [установщик TID Drive](https://github.com/timenti/TID-Guard/releases/download/v0.5.8/TIDDrive.exe) без профиля USB. В Проводнике он работает через rclone и WinFsp по S3. Отдельный сервер SMB ему не нужен. При проблемах с записью проверьте [режим S3](FILE-ACCESS.md) и права самого тома.
 
 Проверьте открытие разрешённых дисков и скачивание небольшого тестового файла. На двух мониторах откройте по одному окну, переключитесь через меню и убедитесь, что окна остались на местах. [Повторный запуск и выбор HDMI](../windows/Setup-README.txt).
 
