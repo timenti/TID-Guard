@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id);
 const BASE = new URL('./', location.href);
 const CHUNK = 1024 * 1024;
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const viewLabels = {drives:'Portable KVM',files:'Файлы',trash:'Корзина',transfers:'Передачи',links:'Мои ссылки',connections:'Подключения',phone:'Устройства',windows:'ПК по USB'};
+const viewLabels = {drives:'Portable KVM',files:'Файлы',trash:'Корзина',transfers:'Передачи',links:'Мои ссылки',connections:'Подключения',phone:'Устройства',windows:'Подключённый компьютер'};
 const state = {
   active:false, owner:false, csrf:null, view:'drives', volume:'builtin', generation:null, volumes:[], defaultVolume:'builtin', previewCapabilities:null, path:'', search:'', entries:[], total:0,
   selected:new Set(), anchor:null, focused:null, sort:'name', order:'asc', mode:'details',
@@ -25,7 +25,7 @@ let folderPickerPending=false;
 const uuid = () => crypto.randomUUID();
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 function el(tag, text, cls) { const n=document.createElement(tag); if(text!==undefined)n.textContent=text; if(cls)n.className=cls; return n; }
-function icon(name, cls='') {const s=document.createElementNS(SVG_NS,'svg');s.setAttribute('class','icon'+(cls?' '+cls:''));s.setAttribute('aria-hidden','true');const u=document.createElementNS(SVG_NS,'use');u.setAttribute('href','#i-'+name);s.append(u);return s;}
+function icon(name, cls='') {const s=document.createElementNS(SVG_NS,'svg');s.setAttribute('class','icon'+(cls?' '+cls:''));s.dataset.glyph=name;s.setAttribute('aria-hidden','true');const u=document.createElementNS(SVG_NS,'use');u.setAttribute('href','#i-'+name);s.append(u);return s;}
 function initializeIcons(root=document) {root.querySelectorAll('[data-icon]').forEach(n=>{const s=icon(n.dataset.icon,n.className);if(n.id)s.id=n.id;n.replaceWith(s);});}
 function bytes(n) {n=Number(n)||0;if(n<1024)return n.toLocaleString('ru-RU')+' Б';const a=['КиБ','МиБ','ГиБ','ТиБ'];let u=-1;do{n/=1024;u++;}while(n>=1024&&u<a.length-1);return n.toLocaleString('ru-RU',{maximumFractionDigits:n>=100?0:1})+' '+a[u];}
 function countLabel(n) {const t=n%100,k=n%10;return n.toLocaleString('ru-RU')+' '+(t>=11&&t<=14?'элементов':k===1?'элемент':k>=2&&k<=4?'элемента':'элементов');}
@@ -50,7 +50,10 @@ function storagePath(path,volume=state.volume) {if(!validVolumeId(volume))throw 
 function storageRequest(path) {return /^\/api\/(?:explorer|capacity|files|trash|uploads|owner\/uploads|folders|entries\/action)(?:[/?]|$)/.test(path);}
 function volumeHeaders(context) {return context.volume!=='builtin'?{'X-Volume-Generation':context.generation||''}:{};}
 function invalidateVolume(id,reason) {
-  navigationEpoch++;state.epoch++;for(const tab of state.tabs){if(tab.id===state.activeTab)continue;tab.history=tab.history.filter(x=>x.volume!==id);tab.historyIndex=Math.max(0,Math.min(tab.historyIndex,tab.history.length-1));if(tab.volume===id){const fresh=blankTab();Object.assign(tab,{...fresh,id:tab.id});}}
+  const affected=state.volume===id||viewerEntry?.volume===id||state.clipboard?.volume===id||
+    state.pendingAction?.context?.volume===id||state.uploadInputContext?.volume===id||state.uploadContext?.volume===id;
+  if(state.volume===id){navigationEpoch++;state.epoch++;}
+  for(const tab of state.tabs){if(tab.id===state.activeTab)continue;tab.history=tab.history.filter(x=>x.volume!==id);tab.historyIndex=Math.max(0,Math.min(tab.historyIndex,tab.history.length-1));if(tab.volume===id){const fresh=blankTab();Object.assign(tab,{...fresh,id:tab.id});}}
   if(state.clipboard?.volume===id)state.clipboard=null;
   if(state.pendingAction?.context?.volume===id)state.pendingAction=null;
   if(state.uploadInputContext?.volume===id)state.uploadInputContext=null;
@@ -63,7 +66,7 @@ function invalidateVolume(id,reason) {
     if(!state.history.length||state.history[state.historyIndex]?.view!=='drives'){state.history.push({view:'drives',path:'',volume:'builtin',generation:null});state.historyIndex=state.history.length-1;}
     closeMenu();renderNavigation();renderFiles();renderTransfers();
   }
-  renderTabs();renderPendingAction();message(reason||'Накопитель отключён или заменён. Незавершённые действия остановлены; откройте его заново.',true);
+  renderTabs();renderPendingAction();if(affected)message(reason||'Накопитель отключён или заменён. Незавершённые действия остановлены; откройте его заново.',true);
 }
 function invalidateSD(reason) {invalidateVolume('sd',reason);}
 const TAB_FIELDS=['view','volume','generation','path','search','entries','total','selected','anchor','focused','sort','order','mode','history','historyIndex','capacity','uploads','transferOffset'];
@@ -193,7 +196,10 @@ async function fetchPreview(entry,kind,signal) {
     if(signal.aborted||(kind==='thumbnail'&&!currentThumbnail(entry)))throw abortPreviewError();
     let response;try{response=await window.guardStorageFetch(url,{credentials:'same-origin',cache:'no-store',signal,headers:volumeHeaders(context)});}catch(e){if(e.name==='AbortError')throw e;throw Error('Не удалось загрузить предпросмотр. Проверьте соединение и повторите.');}
     if(response.status===429&&attempt<2){const delay=Math.max(1,Math.min(3,Number(response.headers.get('Retry-After'))||1));await response.body?.cancel();await wait(delay*1000);continue;}
-    if(!response.ok){let data;try{data=await response.json();}catch{}const e=Error(data?.error?.message||'Предпросмотр недоступен. Файл можно скачать.');e.code=data?.error?.code;e.status=response.status;if(context.volume!=='builtin'&&['volume_changed','volume_unavailable'].includes(e.code)){invalidateVolume(context.volume,e.message);refreshVolumes().catch(()=>{});}if(response.status===401&&state.active){state.active=false;hideSecret();clearPreviews();closeMenu();$('workspace').hidden=true;$('login').hidden=false;}throw e;}
+    if(!response.ok){let data;try{data=await response.json();}catch{}const e=Error(data?.error?.message||'Предпросмотр недоступен. Файл можно скачать.');e.code=data?.error?.code;e.status=response.status;if(context.volume!=='builtin'&&['volume_changed','volume_unavailable'].includes(e.code)){if(volumeInfo(context.volume)?.generation===context.generation){
+      if(e.code==='volume_changed') invalidateVolume(context.volume,e.message);
+      refreshVolumes().catch(()=>{});
+    }}if(response.status===401&&state.active){state.active=false;hideSecret();clearPreviews();closeMenu();$('workspace').hidden=true;$('login').hidden=false;}throw e;}
     const mime=(response.headers.get('Content-Type')||'').split(';')[0].trim().toLowerCase();
     if(kind==='text'){
       if(mime!=='text/plain'){await response.body?.cancel();throw Error('Сервер не вернул безопасный текстовый предпросмотр.');}
@@ -246,7 +252,11 @@ function fileVisual(entry,kind) {
   return box;
 }
 function fileKind(entry) {
-  if(entry.type==='directory')return {icon:'folder',cls:'type-folder',label:'Папка'};
+  if(entry.type==='directory'){
+    const volume=volumeInfo(entry.volume||state.volume);
+    const match=volume?.kind==='host'&&Object.entries(volume.folders||{}).find(([k,path])=>path===entry.path&&Object.hasOwn(shortcuts,k));
+    return {icon:match?shortcuts[match[0]][1]:'folder',cls:'type-folder',label:'Папка'};
+  }
   const ext=entry.name.includes('.')?entry.name.split('.').pop().toLowerCase():'';
   if(/^(png|jpe?g|gif|webp|heic|heif|avif|bmp|tiff?|svg)$/.test(ext))return {icon:'image',cls:'type-image',label:ext.toUpperCase()+' · изображение'};
   if(/^(mp4|mov|mkv|avi|webm|m4v|mpeg|mpg)$/.test(ext))return {icon:'video',cls:'type-video',label:ext.toUpperCase()+' · видео'};
@@ -265,7 +275,10 @@ async function api(path,{method='GET',body,signal,volume=state.volume,generation
   let raw=body;if(body!==undefined&&!(body instanceof Blob)){headers['Content-Type']='application/json';raw=JSON.stringify(body);}else if(body instanceof Blob)headers['Content-Type']='application/octet-stream';
   let response;try{response=await window.guardStorageFetch(new URL(path.replace(/^\//,''),BASE),{method,headers,body:raw,signal,credentials:'same-origin',cache:'no-store'});}catch(e){if(e.name==='AbortError')throw e;if(e.status===403||e.code==='forbidden'||/нет доступа|доступ запрещён/i.test(e.message))throw Error('Для этого действия нет доступа.');connection(false);const error=Error('Соединение с NanoKVM прервалось. Обновите список, чтобы проверить результат операции.');error.code='connection_lost';throw error;}
   let data;try{data=await response.json();}catch{connection(false);throw Error('Сервер не ответил в ожидаемом формате. Обновите страницу и проверьте состояние файлов.');}
-  if(!response.ok||!data.ok){const e=Error(data.error?.message||'Операция не выполнена');e.code=data.error?.code;e.status=response.status;e.result=data.result;if(scoped&&volume!=='builtin'&&['volume_changed','volume_unavailable'].includes(e.code)){invalidateVolume(volume,e.message);refreshVolumes().catch(()=>{});}if(response.status===401&&state.active){state.active=false;hideSecret();clearPreviews();closeMenu();$('workspace').hidden=true;$('login').hidden=false;}throw e;}
+  if(!response.ok||!data.ok){const e=Error(data.error?.message||'Операция не выполнена');e.code=data.error?.code;e.status=response.status;e.result=data.result;if(scoped&&volume!=='builtin'&&['volume_changed','volume_unavailable'].includes(e.code)){if(volumeInfo(context.volume)?.generation===context.generation){
+      if(e.code==='volume_changed') invalidateVolume(context.volume,e.message);
+      refreshVolumes().catch(()=>{});
+    }}if(response.status===401&&state.active){state.active=false;hideSecret();clearPreviews();closeMenu();$('workspace').hidden=true;$('login').hidden=false;}throw e;}
   connection(true);return data;
 }
 function invoke(fn) {return Promise.resolve().then(fn).catch(e=>{if(e.name!=='AbortError')message(e.message||'Операция не выполнена',true);});}
@@ -291,7 +304,7 @@ async function connectUSB(){
   if(state.view!=='windows')return;
   renderWindowsStatus();
   if(livePC().length)await navigate('drives','',{volume:'builtin'});
-  else message('Ждём ПК по USB. Проверяем автоматически.');
+  else message('Ищем компьютер по USB…');
 }
 function renderNativeStatus() {
   $('native-drag-status').textContent=nativeBridge.available?'Это окно KVM Storage поддерживает перетаскивание файлов и папок прямо на рабочий стол. Всегда создаётся копия.':nativeBridge.present?'Сетевой диск KVM пока не подключён. После подключения перетаскивание на рабочий стол станет доступно автоматически.':'В браузере сохраняйте файлы кнопкой «Скачать». Файлы и папки можно перетаскивать в хранилище; перенос на рабочий стол доступен уже подключённому приложению KVM Storage.';
@@ -372,7 +385,12 @@ function setBusy(value) {state.busy=value;$('workspace').classList.toggle('busy'
 async function session() {
   $('loading').hidden=false;
   try {
-    const j=window.guardStorageSession();state.csrf=null;state.owner=j.role==='owner';state.active=true;$('login').hidden=true;$('workspace').hidden=false;$('logout').hidden=false;document.querySelectorAll('.owner-only').forEach(n=>n.hidden=!state.owner);
+    const j=window.guardStorageSession();state.csrf=null;state.owner=j.role==='owner';state.active=true;$('login').hidden=true;$('workspace').hidden=false;$('logout').hidden=false;
+    if(window.frameElement?.dataset.screen==='yes'){
+      $('logout').title='Вернуться к экрану';
+      $('logout').setAttribute('aria-label',$('logout').title);
+    }
+    document.querySelectorAll('.owner-only').forEach(n=>n.hidden=!state.owner);
     await Promise.all([refreshVolumes(),loadPreviewCapabilities()]);renderFavorites();renderNavigation();await refresh({volumes:false});
   }catch(e){if(!state.active){$('login').hidden=false;$('workspace').hidden=true;}if(e.status!==401)message(e.message,true);}
   finally{$('loading').hidden=true;}
@@ -380,11 +398,25 @@ async function session() {
 async function refreshVolumes() {
   if(volumesPromise)return volumesPromise;
   volumesPromise=(async()=>{
-    const data=await api('/api/volumes');if(!state.active)return;const previous=state.volumes;
+    let data=await api('/api/volumes');if(!state.active)return;
+    const previous=state.volumes;
+    // Confirm only a transient status. Never retry file operations or reuse a generation.
+    const sd=data.volumes?.find(v=>v.id==='sd');
+    if(sd&&!sd.available&&previous.some(v=>v.id==='sd'&&v.available)&&
+       ['broker_unavailable','mount_preparing','card_check_failed'].includes(sd.reason_code)){
+      await wait(350);if(!state.active)return;
+      try{data=await api('/api/volumes');}catch{ /* keep the first, unavailable response */ }
+      if(!state.active)return;
+    }
     const volumes=(data.volumes||[]).filter(x=>validVolumeId(x.id)&&(x.id==='builtin'||x.id==='sd'||x.kind==='host')).map(x=>({...x,available:x.available===true,writable:x.writable===true,capabilities:x.capabilities||{},capacity:x.capacity||(x.generation===volumeInfo(x.id)?.generation?volumeInfo(x.id)?.capacity:undefined)}));
     if(!volumes.some(x=>x.id==='builtin'))throw Error('Сервер не вернул встроенный накопитель. Повторите обновление.');
     state.volumes=volumes;state.defaultVolume=['builtin','sd'].includes(data.default_volume)?data.default_volume:'builtin';
-    for(const old of previous){const current=volumeInfo(old.id);if(old.id!=='builtin'&&old.available&&old.generation&&(!current?.available||current.generation!==old.generation))invalidateVolume(old.id,'«'+old.name+'»: подключение изменилось. Незавершённые действия остановлены; откройте накопитель заново.');}
+    for(const old of previous){
+      if(old.id==='builtin'||!old.available||!old.generation)continue;
+      const current=volumeInfo(old.id);
+      if(!current?.available)invalidateVolume(old.id,'«'+old.name+'» сейчас недоступна. '+(current?.reason||'Проверьте подключение.'));
+      else if(current.generation!==old.generation)invalidateVolume(old.id,'«'+old.name+'» подключена заново. Откройте её ещё раз.');
+    }
     renderDrives();renderVolumeNavigation();updateCommands();
   })();
   try{await volumesPromise;}finally{volumesPromise=null;}
@@ -395,14 +427,12 @@ function renderDrives() {
   if(host.dataset.signature===signature)return;
   host.dataset.signature=signature;host.replaceChildren();pcHost.replaceChildren();
   $('pc-title').textContent=hostName();
-  $('pc-state').textContent=livePC().length?'USB подключён':'Ожидаем ПК';
-  $('pc-state').classList.toggle('online',!!livePC().length);
   renderWindowsStatus();
   $('drives-notice').hidden=state.volumes.length>0;$('drives-notice').textContent='Не удалось получить список накопителей. Нажмите «Обновить».';
   for(const volume of state.volumes){
     if(volume.kind==='host'&&!volume.available||volume.id==='sd'&&volume.state==='absent')continue;
     const button=el('button',undefined,'drive-tile'+(!volume.available?' unavailable':''));button.type='button';button.dataset.volume=volume.id;button.disabled=!volume.available;button.title=volume.available?'Открыть '+volume.name:volume.reason||'Накопитель недоступен';
-    const visual=el('span',undefined,'drive-visual'+(volume.kind==='removable'?' removable':''));visual.append(icon(volume.kind==='removable'?'sd':volume.kind==='host'?'computer':'drive'));
+    const visual=el('span',undefined,'drive-visual'+(volume.kind==='removable'?' removable':''));visual.append(icon(volume.kind==='removable'?'sd':volume.kind==='host'?'drive':'memory'));
     const body=el('span',undefined,'drive-tile-body');body.append(el('span',volume.name,'drive-name'));if(volume.kind==='host')body.append(el('span',volume.host_label||'Подключённый ПК','drive-host-name'));
     if(volume.available){
       const cap=volume.capacity;
@@ -418,7 +448,7 @@ function renderDrives() {
   }
   $('host-drives-empty').hidden=!!livePC().length;
 }
-const shortcuts={desktop:['Рабочий стол','desktop'],downloads:['Загрузки','download'],documents:['Документы','file'],pictures:['Изображения','image'],music:['Музыка','audio'],videos:['Видео','video']};
+const shortcuts={desktop:['Рабочий стол','desktop'],downloads:['Загрузки','downloads'],documents:['Документы','documents'],pictures:['Изображения','pictures'],music:['Музыка','audio'],videos:['Видео','video']};
 function folderShortcut(v,k,path){
   if(!Object.hasOwn(shortcuts,k)||typeof path!=='string'||!path||path!==cleanPath(path)||path.includes(':'))return;
   const [label,glyph]=shortcuts[k],ctx={volume:v.id,generation:v.generation};
@@ -467,7 +497,7 @@ function renderVolumeNavigation() {
     for(const v of state.volumes){
       if(v.kind==='host'&&!v.available||v.id==='sd'&&v.state==='absent')continue;
       const name=v.id==='builtin'?'Память KVM':v.name;
-      const b=actionButton(name,()=>openVolume(v.id),{iconName:v.id==='sd'?'sd':'drive',cls:'nav-item volume-nav-item',disabled:!v.available});
+      const b=actionButton(name,()=>openVolume(v.id),{iconName:v.id==='sd'?'sd':v.id==='builtin'?'memory':'drive',cls:'nav-item volume-nav-item',disabled:!v.available});
       b.dataset.volume=v.id;b.title=v.available?v.name:v.reason||'Накопитель недоступен';
       (v.kind==='host'?pc:local).append(b);
     }
@@ -819,39 +849,52 @@ async function renderDevices(fields,config) {
   const names={pending:'На подтверждении',ready:'Получите ключ',active:'Подключено',blocked:'На паузе',pair:'Ждём ноутбук'};
   const note=text=>el('p',text,'setup-note');
   const reload=()=>{nextDevice=null;return loadS3();};
-  const button=(label,fn)=>actionButton(label,fn,{cls:'connection-option'+(['Подключить','Сохранить','Скопировать'].includes(label)?' main-action':'')});
+  const button=(label,fn)=>actionButton(label,fn,{cls:'connection-option'+(['Подключить','Сохранить','Скопировать','Получить код'].includes(label)?' main-action':'')});
   function showSecret(value){
     const area=el('textarea');area.value=value;area.readOnly=true;
     area.className='device-secret';area.setAttribute('aria-label','Данные подключения');
     area.onclick=()=>area.select();area.autocomplete='off';area.spellcheck=false;
     const close=()=>{area.value='';area.remove();};
-    const copy=button('Скопировать',()=>copyText(area.value));
-    box.append(area,copy,button('Готово',reload));
-    state.secretTimer=setTimeout(()=>{close();copy.remove();},120000);
+    const copy=button('Скопировать',async()=>{await copyText(area.value);copy.textContent='Скопировано';});
+    if(value.startsWith('{')){
+      copy.textContent='Скопировать код';
+      const manual=el('details',undefined,'guide pairing-manual');
+      manual.append(el('summary','Скопировать вручную'),area);
+      box.append(copy,manual,button('Готово',reload));
+    }else box.append(area,copy,button('Готово',reload));
+    state.secretTimer=setTimeout(()=>{close();copy.remove();if(box.isConnected)box.prepend(note('Данные скрыты. Проверьте статус в «Моих устройствах».'));},120000);
   }
   function editor(kind,old){
-    $('devices-title').textContent=old?'Права устройства':kind==='windows'?'Диск Windows':'iPhone и S3';
+    $('devices-title').textContent=old?'Права устройства':kind==='windows'?'Диск в Проводнике':'iPhone и S3';
     box.replaceChildren();
+    box.classList.add('pair-editor');
     if(old)box.append(el('h3',old.name));
-    if(!old&&kind==='windows'){
-      const download=el('a','Скачать TID Drive','drive-download');
-      download.href='https://github.com/timenti/TID-Guard/releases/latest/download/TID-Drive-Windows.zip';
-      download.target='_blank';download.rel='noopener noreferrer';
-      download.prepend(icon('download'));
-      box.append(download,note('На ноутбуке распакуйте ZIP и запустите Setup.cmd.'));
+    const setup=el('div',undefined,'drive-step');
+    if(!old){
+      const windows=kind==='windows';
+      setup.append(icon(windows?'laptop':'mobile','product'),el('strong',windows?'1. Установите TID Drive':'Подключите iPhone'));
+      if(windows){
+        const download=el('a','Скачать для Windows','drive-download');
+        download.href='https://github.com/timenti/TID-Guard/releases/download/v0.5.5/TIDDrive.exe';
+        download.target='_blank';download.rel='noopener noreferrer';
+        download.prepend(icon('download'));
+        setup.append(note('Откройте TIDDrive.exe на ноутбуке и нажмите «Установить».'),download);
+      }else setup.append(note('Создайте ключ для приложения S3. Подтвердите его на экране KVM.'));
+      box.append(setup,el('strong',windows?'2. Подключите диск':'Доступ к файлам','setup-title'));
     }
     const name=el('input');name.placeholder='Название устройства';name.maxLength=32;
     if(!old){
       name.value=kind==='phone'?'iPhone':'Ноутбук';
       name.setAttribute('aria-label','Название устройства');
-      box.append(name);
+      const title=el('label','Название устройства','device-name');
+      title.append(name);box.append(title);
     }
     const mode=el('select');
     for(const [v,t] of Object.entries({confirm:'Свайп при подключении',hello:'Windows Hello',auto:'Автоматически'}))mode.add(new Option(t,v));
     if(old)mode.value=old.mode;
     const extra=el('details',undefined,'guide');
     extra.open=!!old;extra.append(el('summary',old?'Изменить права':'Диски и права'));
-    if(kind==='windows'){mode.setAttribute('aria-label','Способ подключения');extra.append(mode);}
+    if(kind==='windows'){mode.setAttribute('aria-label','Способ подключения');const verification=el('label','При подключении','mode-field');verification.append(mode);extra.append(verification);}
     function checks(title,choices,defaults){
       const group=el('fieldset');group.append(el('legend',title));
       const inputs=Object.entries(choices).map(([v,t])=>{
@@ -862,14 +905,14 @@ async function renderDevices(fields,config) {
     }
     const volumes=checks('Диски',{...Object.fromEntries((old?.volumes||[]).map(v=>[v,v])),...data.volumes},old?.volumes||['builtin']);
     const rights=checks('Права на выбранных дисках',labels,old?.rights||['download']);
-    const scope=note('');
+    const scope=note('');scope.classList.add('scope-summary');
     function showScope(){
       const selected=volumes().map(id=>data.volumes[id]||id);
       scope.textContent=(selected.join(', ')||'Выберите диск')+' · '+(rights().map(k=>labels[k]).join(', ')||'Только список');
     }
     extra.onchange=showScope;showScope();
-    box.append(scope,extra,
-      button(old?'Сохранить':'Подключить',async()=>{
+    box.append(extra,scope,
+      button(old?'Сохранить':kind==='windows'?'Получить код':'Подключить',async()=>{
         if(!volumes().length||(!old&&!name.value.trim()))throw Error('Укажите название и выберите диск.');
         if(rights().includes('overwrite')&&!rights().includes('upload'))throw Error('Для замены включите загрузку.');
         const req={mode:kind==='phone'?'auto':mode.value,volumes:volumes(),rights:rights()};
@@ -881,7 +924,7 @@ async function renderDevices(fields,config) {
         if(!box.isConnected||state.view!=='phone'||document.hidden)return;
         box.replaceChildren(el('h3','Код сверки · '+result.code),note('Сверьте код в TID → Устройства и подтвердите за 5 минут.'));
         if(kind==='windows'){
-          box.append(note('Скопируйте строку в TID Drive на ноутбуке. Не пересылайте её.'));
+          box.replaceChildren(el('h3','3. Вставьте код в TID Drive'),note('Нажмите «Скопировать код», затем «Вставить код» в приложении на ноутбуке.'),el('strong',result.code,'match-digits'),note('Эти цифры нужны только для сверки. Подтвердите их на KVM в разделе «Устройства» в течение 5 минут.'));
           showSecret(JSON.stringify({endpoint:config.endpoint,region:config.region,id:result.id,ticket:result.ticket,mode:req.mode}));
         }else{
           box.append(note('Оставьте эту вкладку открытой. Ключ выдаётся один раз.'),button('Получить ключ после свайпа',async()=>{
@@ -891,11 +934,11 @@ async function renderDevices(fields,config) {
             showSecret(key.secret);
           }),button('Вернуться',reload));
         }
-      }),button('Отмена',reload));
+      }),button('Назад',()=>navigate('connections','',{volume:'builtin'})));
   }
   $('devices-title').textContent='Мои устройства';
   if(nextDevice){const kind=nextDevice;nextDevice=null;editor(kind);return;}
-  box.append(button('Диск Windows',()=>editor('windows')),button('iPhone и S3',()=>editor('phone')));
+  box.append(button('Диск в Проводнике',()=>editor('windows')),button('iPhone и S3',()=>editor('phone')));
   for(const row of data.devices){
     if(row.state==='revoked')continue;
     const card=el('article');
@@ -1100,7 +1143,9 @@ $('connect-windows').onclick=()=>invoke(()=>navigate('windows','',{volume:'built
 for(const id of ['host-connect-button','windows-refresh'])$(id).onclick=()=>invoke(connectUSB);
 
 resetExplorerTabs();initializeNativeBridge();
-$('logout').addEventListener('click',()=>invoke(async()=>{hideSecret();clearPreviews();closeMenu();state.active=false;state.csrf=null;state.s3=null;state.clipboard=null;state.pendingAction=null;window.guardStorageLogout();$('workspace').hidden=true;$('login').hidden=false;}));
+$('logout').addEventListener('click',()=>invoke(async()=>{hideSecret();clearPreviews();closeMenu();state.active=false;state.csrf=null;state.s3=null;state.clipboard=null;state.pendingAction=null;
+  if(window.frameElement?.dataset.screen==='yes'){parent.location.hash='#/';return;}
+  window.guardStorageLogout();$('workspace').hidden=true;$('login').hidden=false;}));
 document.querySelectorAll('.nav-item[data-view]').forEach(b=>b.addEventListener('click',()=>invoke(()=>navigate(b.dataset.view))));
 document.querySelectorAll('[data-command]').forEach(b=>b.addEventListener('click',()=>invoke(()=>command(b.dataset.command))));
 $('back-button').addEventListener('click',()=>invoke(()=>travel(-1)));$('forward-button').addEventListener('click',()=>invoke(()=>travel(1)));$('up-button').addEventListener('click',()=>invoke(upOneLevel));

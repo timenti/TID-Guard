@@ -1,6 +1,6 @@
 ﻿# Interactive setup. Only the normal Windows installer can request elevation.
 [CmdletBinding()]
-param([switch]$Install,[string]$BuildOnly)
+param([switch]$Install,[string]$BuildOnly,[string]$Prebuilt)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'Storage\Install-PortableKVM.ps1') -LibraryOnly
 $root=Join-Path $env:LOCALAPPDATA 'TID Guard\Remote'
@@ -10,6 +10,9 @@ else {
     Protect-KvmDirectory $root
     $target=Join-Path $root 'TIDDrive.exe'
 }
+if (!$Prebuilt) {
+$files=@('Remote-Drive.ps1','Storage\PortableKVM.Common.ps1','Storage\Install-PortableKVM.ps1')
+$resources=@($files | ForEach-Object { "/resource:$(Join-Path $PSScriptRoot $_),$(Split-Path $_ -Leaf)" })
 $compiler=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $meta=Join-Path $env:WINDIR 'System32\WinMetadata'
 $lib=Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL'
@@ -18,17 +21,29 @@ foreach ($name in 'System.Runtime','System.Runtime.WindowsRuntime') {
     $refs+=(Get-ChildItem "$lib\$name\*\$name.dll" | Select-Object -First 1).FullName
 }
 $refs=@($refs|ForEach-Object { "/reference:$_" })
-& $compiler @refs /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ /reference:System.Web.Extensions.dll /reference:System.Security.dll /reference:System.Net.Http.dll "/out:$target" (Join-Path $PSScriptRoot 'TIDDrive.cs')
+& $compiler @refs @resources /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ /reference:System.Web.Extensions.dll /reference:System.Security.dll /reference:System.Net.Http.dll "/out:$target" (Join-Path $PSScriptRoot 'TIDDrive.cs')
 if ($LASTEXITCODE) {throw 'Не удалось собрать TID Drive. Закройте предыдущую версию.'}
 if ($BuildOnly) {return}
+}
+if ($Prebuilt -and !$Install) {throw 'Expected interactive install.'}
+Write-Output 'RCLONE'
 $archive=Get-KvmDependency @{url='https://downloads.rclone.org/v1.76.0/rclone-v1.76.0-windows-amd64.zip';sha256='8b4fd2737ade4e70c057ef4a49deb7cffe94b0fb9d7587c189d149823f21a1dc'} 'rclone' $root
 Install-KvmRclone $archive (Join-Path $root 'rclone.exe')
 if (!(Test-KvmWinFsp)) {
+    Write-Output 'WINFSP'
     $msi=Get-KvmDependency @{url='https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi';sha256='36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19'} 'winfsp' $root
     if ((Get-AuthenticodeSignature -LiteralPath $msi).Status -ne 'Valid') {throw 'Подпись WinFsp не подтверждена.'}
     # Display the interactive driver wizard so the user can review and approve it.
     & (Join-Path $env:WINDIR 'System32\msiexec.exe') /i $msi /norestart | Out-Null
     if (!(Test-KvmWinFsp)) {throw 'Завершите установку WinFsp и повторите запуск.'}
+}
+if ($Prebuilt) {
+    $incoming=$target+'.'+[guid]::NewGuid().ToString('N')
+    try {
+        [IO.File]::Copy($Prebuilt,$incoming)
+        if ([IO.File]::Exists($target)) { [IO.File]::Replace($incoming,$target,($target+'.previous')) }
+        else { [IO.File]::Move($incoming,$target) }
+    } finally { if ([IO.File]::Exists($incoming)) { [IO.File]::Delete($incoming) } }
 }
 $menu=Join-Path ([Environment]::GetFolderPath('Programs')) 'TID Drive.lnk'
 New-KvmShortcut $menu $target @() ''
@@ -36,4 +51,4 @@ $shell=New-Object -ComObject WScript.Shell
 $shortcut=$shell.CreateShortcut($menu)
 $shortcut.WindowStyle=1
 $shortcut.Save()
-$null=Start-KvmProcess $target @() @{} -Visible
+if (!$Prebuilt) { $null=Start-KvmProcess $target @() @{} -Visible }

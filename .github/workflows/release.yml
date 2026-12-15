@@ -6,7 +6,28 @@ permissions:
   contents: read
 
 jobs:
+  drive:
+    if: github.repository == 'timenti/TID-Guard' && !github.event.deleted
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build TID Drive with the interactive installer
+        shell: powershell
+        run: |
+          & windows/Remote-Drive.ps1 -BuildOnly "$env:RUNNER_TEMP/TIDDrive.exe"
+          $resources=[Reflection.Assembly]::LoadFrom("$env:RUNNER_TEMP/TIDDrive.exe").GetManifestResourceNames()
+          if ($resources.Count -ne 3) { throw 'Incomplete TID Drive package' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: TIDDrive
+          path: ${{ runner.temp }}/TIDDrive.exe
+          if-no-files-found: error
+          retention-days: 1
   publish:
+    needs: drive
     if: github.repository == 'timenti/TID-Guard' && !github.event.deleted
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -18,6 +39,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: TIDDrive
+          path: ${{ runner.temp }}/drive
       - name: Check tagged commit and prepare release assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -41,5 +66,6 @@ jobs:
           grep -Fq " / $version</small>" "$out/TID-Architecture.html"
           test "$(git rev-parse HEAD)" = "$commit"
           python3 -B -c 'from tools.bundle import remote_zip; import sys; remote_zip(sys.argv[1])' "$out/TID-Drive-Windows.zip"
-          (cd "$out" && sha256sum tid-guard-*.tar.gz TID-Drive-Windows.zip TID-Architecture.html > SHA256SUMS)
+          cp "$RUNNER_TEMP/drive/TIDDrive.exe" "$out/TIDDrive.exe"
+          (cd "$out" && sha256sum tid-guard-*.tar.gz TIDDrive.exe TID-Drive-Windows.zip TID-Architecture.html > SHA256SUMS)
           gh release create "$tag" --verify-tag --title "TID Guard $title" --notes-file "$RUNNER_TEMP/notes.md" "$out"/*

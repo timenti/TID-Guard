@@ -14,12 +14,17 @@ await p.route('**/*',route=>{
  return route.fulfill({contentType:f.endsWith('.html')?'text/html; charset=utf-8':f.endsWith('.js')?'application/javascript; charset=utf-8':'text/css',body:f==='guard-bridge.js'?'':fs.readFileSync('guard/exchange/'+f)})
 });
 await p.addInitScript(()=>{
+ window.guardStorageLogout=()=>{window.loggedOut=true};
  window.guardStorageSession=()=>({role:location.search.includes('guest')?'guest':'owner'});
  window.online= !location.search.includes('offline');
  window.guardStorageFetch=async(url,o)=>{
  const cap={filesystem_bytes:1024**3*512,free_bytes:1024**3*360,available_for_new_upload_bytes:1024**3*358,trash_bytes:0,reserve_bytes:0},host='host_'+'a'.repeat(32)+'_';
  function volume(id,name,kind,fields={}){return {id,name,kind,available:true,writable:true,generation:'b'.repeat(32),capacity:cap,capabilities:{read:true,download:true,upload:true,share:true,trash:true,mkdir:true},...fields}}
  let result={ok:true,entries:[],total:0,capacity:cap,volumes:[volume('builtin','Встроенный накопитель','builtin'),volume('sd','SD-карта','removable')],grants:[{name:'Договор.pdf',expires:Date.now()/1000+3600},{name:'Тест.txt',revoked:true,expires:1000}],configured:true,policy:{mode:'full'}};
+ if(url.pathname.endsWith('/volumes')){
+   if(window.checking){window.checking--;Object.assign(result.volumes[1],{available:false,reason_code:'mount_preparing'});}
+   if(window.changed)result.volumes[1].generation=window.changed;
+ }
  if(window.online)for(let d of ['C','D'])result.volumes.push(volume(host+d.toLowerCase(),d+':','host',{computer:'HOME-PC',host_label:'Windows PC',disk_label:d,folders:d==='C'?{desktop:'Users/test/Desktop',downloads:'Users/test/Downloads',documents:'Users/test/Documents',pictures:'Users/test/Pictures'}:{}}));
  if(url.pathname.endsWith('/devices')){
  const r=JSON.parse(o.body);
@@ -35,6 +40,18 @@ await p.goto('https://fixture.invalid/exchange/');
 await p.locator('#host-drives button').first().waitFor();
 await p.waitForTimeout(300);
 await shot('desk');
+assert.equal(await p.locator('#pc-state').count(),0);
+for(const glyph of ['downloads','documents','pictures'])assert.equal(await p.locator('#known-folders [data-glyph="'+glyph+'"]').count(),1);
+await p.evaluate(async()=>{
+ window.changed='c'.repeat(32);await refreshVolumes();
+ if(document.body.innerText.includes('подключена заново'))throw Error('idle SD notice');
+ await openVolume('sd');window.checking=1;await refreshVolumes();
+ if(state.volume!=='sd'||!volumeInfo('sd').available)throw Error('temporary SD status');
+ window.changed='d'.repeat(32);await refreshVolumes();
+ if(state.volume==='sd'||state.view!=='drives')throw Error('real SD replacement');
+});
+await p.reload();
+await p.locator('#host-drives button').first().waitFor();
 assert.equal(await p.locator('#host-drives button').count(),2);
 await click('#known-folders button:first-child');
 await p.locator('[data-view="files"]#workspace').waitFor();
@@ -48,6 +65,10 @@ await p.locator('.tid-devices input').first().waitFor();
 await p.waitForTimeout(300);
 await shot('remote');
 await click('.tid-devices .main-action');
+await p.locator('.device-secret').waitFor({state:'attached'});
+assert.equal(await p.locator('.device-secret').isVisible(),false);
+await shot('code');
+await click('.pairing-manual summary');
 await p.locator('.device-secret').waitFor();
 await click('button[data-view="connections"]');
 assert.equal(await p.locator('.device-secret').count(),0);
@@ -81,6 +102,18 @@ await p.waitForTimeout(250);
 console.log(width,over);
 assert.equal(over.length,0);
 }
+await p.setViewportSize({width:1150,height:760});
+await p.route('**/shell',r=>r.fulfill({contentType:'text/html',body:'<iframe data-screen="yes" width="1000" height="660" src="/exchange/"></iframe>'}));
+await p.goto('https://fixture.invalid/shell#/storage');
+const app=p.frameLocator('iframe');
+await app.locator('#host-drives button').first().waitFor();
+await app.locator('#logout').click();
+await p.waitForURL('**/shell#/');
+assert.equal(await app.locator('body').evaluate(()=>!!window.loggedOut),false);
+await p.goto('https://fixture.invalid/exchange/');
+await p.locator('#host-drives button').first().waitFor();
+await click('#logout');
+await p.waitForFunction(()=>window.loggedOut);
 assert.deepEqual(errs,[]);
 console.log('PASS');
 }finally{await b.close()}})().catch(e=>{console.error(e);process.exit(1)})
