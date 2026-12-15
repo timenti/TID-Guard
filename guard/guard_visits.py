@@ -84,32 +84,62 @@ def disable_guest(store, key, revision):
 import guest_policy as policy
 
 class VisitLimit:
-    """Bounded process-local guard for guest requests only. No account lockout."""
-    def __init__(self):
+    """Guest requests only. Keep bursts in RAM and persist only penalties."""
+    def __init__(self,store=None):
         self.rows=OrderedDict()
+        self.store=store if hasattr(store,'_db') else None
+        self.penalties={}
+        if self.store:
+            with self.store._db() as db:
+                db.execute("CREATE TABLE IF NOT EXISTS guest_cooldown(ip TEXT PRIMARY KEY,strikes INTEGER,until INTEGER,last INTEGER)")
+                db.execute("DELETE FROM guest_cooldown WHERE strikes<3 AND last<=?",(time.time()-7*86400,))
+                for ip,n,end,last in db.execute("SELECT * FROM guest_cooldown"):
+                    self.penalties[ip]=(n,end,last)
+
+    def lift(self,ip):
+        if ip not in self.penalties:return False
+        if self.store:
+            with self.store._db() as db:db.execute("DELETE FROM guest_cooldown WHERE ip=?",(ip,))
+        self.penalties.pop(ip,None)
+        self.rows.pop(ip,None)
+        return True
+
+    def blocked(self):
+        return [ip for ip,(n,end,_) in self.penalties.items() if n==3 or time.time()<end]
 
     def accept(self,source,now):
         try:
             ip=str(ipaddress.ip_address(source))
         except (ValueError,TypeError):
             return False
-        start,count,strikes,until,last=self.rows.get(ip,(now,0,0,0,now))
-        if now<until:return False
+        strikes,until,last=self.penalties.get(ip,(0,0,now))
+        if strikes==3 or now<until:return False
         if now-last>=7*86400:strikes=0
+        start,count=self.rows.get(ip,(now,0))
         if now-start>=10:start,count=now,0
         count+=1
         if count>=5:
-            strikes=min(3,strikes+1)
-            until=now+(60,86400,7*86400)[strikes-1]
-        self.rows[ip]=(start,count,strikes,until,now)
+            strikes+=1
+            until=now+(60,86400,0)[strikes-1]
+            if len(self.penalties)>=2048 and ip not in self.penalties:
+                for key,(n,end,_) in list(self.penalties.items()):
+                    if n<3 and end<=now:
+                        self.lift(key)
+                        break
+                else:return False
+            self.penalties[ip]=(strikes,until,now)
+            if self.store:
+                with self.store._db() as db:
+                    db.execute("INSERT OR REPLACE INTO guest_cooldown VALUES(?,?,?,?)",(ip,strikes,until,now))
+        self.rows[ip]=(start,count)
         self.rows.move_to_end(ip)
         if len(self.rows)>2048:self.rows.popitem(last=False)
-        return now>=until
+        return strikes<3 and now>=until
 
 
 class Visitors:
     def __init__(self, gateway):
-        self.guest_limit=VisitLimit()
+        self.guest_limit=VisitLimit(getattr(gateway,'auth',None))
         self.gateway=gateway
         self.reader=self.writer=self.pending=None
         self.until=self.next_allowed=0
@@ -158,7 +188,7 @@ class Visitors:
         return self.live()
 
     async def request(self,ch,email=None,member=None):
-        if not self.guest_limit.accept(ch.source,time.monotonic()):
+        if not self.guest_limit.accept(ch.source,time.time()):
             raise AuthError('visit_denied')
         if not self.live() and not ch.closing and ch.deadline>time.monotonic():
             self.knock(ch.source)
@@ -301,6 +331,15 @@ class Visitors:
                     result={'ok':await self.decide(p['id'],True,p['minutes'],tools=p['tools'])}
                 elif set(p) in ({'op','id'},{'op','id','minutes'}) and p['op'] in ('allow','deny'):
                     result={'ok':await self.decide(p['id'],p['op']=='allow',p.get('minutes'))}
+                elif p=={'op':'bans'} and not self.ready and self.gateway.physical._active() is None:
+                    self.ban_views={ip:self.guest_limit.penalties[ip] for ip in self.guest_limit.blocked()[:64]}
+                    result=dict(ok=True,rows=list(self.ban_views))
+                elif p.get('op')=='unban' and not self.ready and self.gateway.physical._active() is None:
+                    ip=p.get('id')
+                    views=getattr(self,'ban_views',{})
+                    result=dict(ok=isinstance(ip,str) and ip in views and views[ip]==self.guest_limit.penalties.get(ip)
+                                and self.guest_limit.lift(ip))
+                    self.ban_views={}
                 elif p=={'op':'directory'} and not self.ready and self.gateway.physical._active() is None:
                     rows=await asyncio.to_thread(policy.accounts,self.gateway.auth)
                     self.account_views={(r['id'],r['version']):r for r in rows}

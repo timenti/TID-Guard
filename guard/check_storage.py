@@ -58,6 +58,7 @@ class Storage:
 def connect(storage, tools, role='guest', uid=5):
     cfg=NS(native_tls_fingerprint=None,exchange_base='http://storage.invalid',exchange_headers={})
     ch=Channel.__new__(Channel)
+    ch.display_id="test-visit"
     ch.gateway=NS(config=cfg,http=storage)
     ch.principal=NS(role=role,user_id=uid)
     ch.tid_tools=tools
@@ -91,13 +92,23 @@ async def run():
     except ProtocolError: pass
     else: raise AssertionError('Storage not granted')
     assert not service.calls
+    from guard_storage import GuestTransfers,map_request
+    for route,method,perm in [('grants','POST','guest_links'),('devices','POST','guest_devices'),('s3/config','GET','guest_devices')]:
+        url='/exchange/api/'+route
+        assert map_request(method,url,'guest',guest_files=True) is None
+        assert map_request(method,url,'guest',guest_files=True,**{perm:True})=='/api/'+route
+    queue=GuestTransfers('test')
+    ticket,_=queue.prepare('GET','/api/grants',{},b'',False,links=True,download=True)
+    data=dict(ok=True,grants=[dict(request_id='g.test.123'),dict(request_id='g.another.123')])
+    queue.observe(ticket,data)
+    assert data['grants']==[dict(request_id='123')]
     for uid in (12,-1):
         view=connect(service,['storage'],uid=uid)
         for volume in (await view('volumes'))['volumes']:
             assert not any(volume['capabilities'].get(k) for k in ('download','upload','mkdir','preview','trash'))
             await view('volumes/'+volume['id']+'/folders','POST',dict(path='folder',request_id='folder'),403)
-        api=connect(service,['storage','storage_upload','storage_download'],uid=uid)
-        other=connect(service,['storage','storage_download','storage_upload','storage_delete'],uid=9)
+        api=connect(service,['storage','storage_upload','storage_download','storage_transfers'],uid=uid)
+        other=connect(service,['storage','storage_download','storage_upload','storage_delete','storage_transfers'],uid=9)
         for volume in (await api('volumes'))['volumes']:
             caps=volume['capabilities']
             assert caps['upload'] and caps['mkdir'] and not any(caps[k] for k in ('trash','purge','share'))

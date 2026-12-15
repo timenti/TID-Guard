@@ -20,7 +20,7 @@ using Microsoft.Win32;
 
 
 [assembly: AssemblyTitle("Tid Drive")]
-[assembly: AssemblyVersion("0.7.1.0")]
+[assembly: AssemblyVersion("0.7.2.0")]
 sealed class TIDDrive : Form {
     public sealed class Profile {
         public string id, endpoint, region, mode;
@@ -143,6 +143,13 @@ sealed class TIDDrive : Form {
     readonly Button details=new ActionKey(382,380,50,false){Text="ⓘ",AccessibleName="Об обновлении",Visible=false};
     NotifyIcon tray;
     string mapped;
+    string lastDriveState="Нет подключения";
+    string kvmHost="";
+    ToolStripItem driveSummary,driveOpen,driveStart,driveStop;
+    static bool HasDriver(){
+        return File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),"WinFsp","bin","winfsp-x64.dll"))
+            || File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"WinFsp","bin","winfsp-x64.dll"));
+    }
     bool modal;
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern bool SetProcessDpiAwarenessContext(IntPtr context);
@@ -199,7 +206,14 @@ sealed class TIDDrive : Form {
         shortcuts[3].Text="Запрос при старте   "+(ask?"Вкл":"Выкл");
         for(int i=0;i<4;i++){shortcuts[i].Selected=i==selected;shortcuts[i].Invalidate();}
         art.Sync(Dashboard,selected,auto,ask,probe);
-        if(tray!=null)tray.Text=mapped!=null?"Tid Drive · Диск "+mapped:active!=null?"Tid Drive · Подключение":"Tid Drive · Нет диска";
+        if(tray!=null){
+            string info=mapped!=null?"Диск "+mapped:active!=null?"Подключение…":lastDriveState;
+            driveSummary.Text=(kvmHost.Length==0?"Tid Drive":kvmHost)+"  ·  "+info;
+            tray.Text=driveSummary.Text.Substring(0,Math.Min(63,driveSummary.Text.Length));
+            driveStart.Enabled=active==null&&!modal&&Dashboard;
+            driveStop.Enabled=active!=null&&!modal;
+            driveOpen.Enabled=mapped!=null;
+        }
     }
     void Choose(int n){
         if(!Dashboard||modal||n<0||n>3)return;
@@ -228,10 +242,13 @@ sealed class TIDDrive : Form {
         string line;
         try{
             var p=LoadProfile();
+            kvmHost=new Uri(p.endpoint).IdnHost;
             var watch=Stopwatch.StartNew();
             var answer=await Request(p,"status",RandomId());
             if(String.IsNullOrEmpty(answer.mode))throw new InvalidOperationException();
-            probe="ok";line=answer.mode=="confirm"?"Ответ Guard за "+watch.ElapsedMilliseconds+" мс":"Нужно обновить режим входа на KVM";
+            bool ready=File.Exists(Path.Combine(Root,"rclone.exe"))&&HasDriver();
+            probe=ready?"ok":"failed";
+            line=!ready?"Guard на связи. Проверьте WinFsp и Tid Drive.":answer.mode=="confirm"?"Ответ Guard за "+watch.ElapsedMilliseconds+" мс":"Нужно обновить режим входа на KVM";
         }catch(CryptographicException){probe="failed";line="Проверьте ключ устройства в Windows.";}
         catch(InvalidOperationException){probe="failed";line="Guard отклонил проверку.";}
         catch{probe="failed";line="Нет ответа. Проверьте сеть.";}
@@ -260,14 +277,17 @@ sealed class TIDDrive : Form {
     }
     void SetupTray(){
         var menu=new ContextMenuStrip{BackColor=Ink,ForeColor=Color.White,ShowImageMargin=false,RenderMode=ToolStripRenderMode.System};
-        menu.Items.Add("Открыть диск",null,delegate{if(mapped!=null)Process.Start("explorer.exe",mapped+"\\");else Reveal();});
+        driveSummary=menu.Items.Add("Tid Drive",null,delegate{Reveal();});
+        menu.Items.Add(new ToolStripSeparator());
+        driveOpen=menu.Items.Add("Открыть диск",null,delegate{if(mapped!=null)Process.Start("explorer.exe",mapped+"\\");else Reveal();});
         menu.Items.Add("Проверить связь",null,async delegate{Reveal();await RunAction(0);});
         menu.Items.Add("Права доступа",null,async delegate{Reveal();await RunAction(1);});
-        menu.Items.Add("Подключить",null,async delegate{Reveal();if(Dashboard&&active==null&&!modal)await Toggle();});
-        menu.Items.Add("Отключить",null,delegate{if(!modal){Stop();Reveal();}});
+        driveStart=menu.Items.Add("Подключить",null,async delegate{Reveal();if(Dashboard&&active==null&&!modal)await Toggle();});
+        driveStop=menu.Items.Add("Отключить",null,delegate{if(!modal){Stop();Reveal();}});
         menu.Items.Add("Выйти",null,delegate{Reveal();Close();});
         tray=new NotifyIcon{Icon=Icon,Text="Tid Drive",ContextMenuStrip=menu,Visible=true};
         tray.DoubleClick+=delegate{Reveal();};
+        menu.Opening+=delegate{SyncArt();};
         FormClosed+=delegate{tray.Dispose();menu.Dispose();};
     }
     Panel Sheet(){
@@ -399,7 +419,7 @@ sealed class TIDDrive : Form {
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         DoubleBuffered=true;
         MouseDown+=Drag;art.MouseDown+=Drag;title.MouseDown+=Drag;
-        closeButton.Click+=delegate {if(mapped!=null)Hide();else Close();};
+        closeButton.Click+=delegate {if(installApproved&&File.Exists(FileName)&&!modal)Hide();else if(!modal)Close();};
         terms.LinkClicked+=delegate {Process.Start("https://github.com/winfsp/winfsp/blob/v2.2/License.txt");};
         MaximizeBox=false;
         Controls.AddRange(new Control[]{closeButton,art,title,state,connect,terms,details,settings});
@@ -421,9 +441,9 @@ sealed class TIDDrive : Form {
         if(setup){
             bool installed=File.Exists(Target);
             title.Text=installed?"Обновление Tid Drive":"Tid Drive";
-            state.Text="Версия 0.7.1";
+            state.Text="Версия 0.7.2";
             details.Visible=true;connect.Width=340;
-            details.Click+=delegate{Process.Start("https://github.com/timenti/TID-Guard/releases/tag/v0.7.1");};
+            details.Click+=delegate{Process.Start("https://github.com/timenti/TID-Guard/releases/tag/v0.7.2");};
             connect.Text=installed?"Обновить":"Установить";
             connect.Top=380;
             ClientSize=new Size(462,458);
@@ -466,7 +486,8 @@ sealed class TIDDrive : Form {
             }
         };
         SystemEvents.SessionSwitch+=OnSwitch;
-        FormClosing+=delegate {Stop();SystemEvents.SessionSwitch-=OnSwitch;};
+        SystemEvents.PowerModeChanged+=OnPower;
+        FormClosing+=delegate {Stop();SystemEvents.SessionSwitch-=OnSwitch;SystemEvents.PowerModeChanged-=OnPower;};
         ResetUI();
         Shown+=async delegate {
             if (File.Exists(FileName)) try {if(Option(3))await Toggle();else if(Environment.GetCommandLineArgs().Contains("--tray"))Hide();} catch {state.Text="Не удалось прочитать профиль Windows.\nВыберите «Забыть устройство» для новой привязки.";}
@@ -586,6 +607,9 @@ sealed class TIDDrive : Form {
         DashboardLayout(known);
         state.Text=known?"Диск отключён":"Storage → Подключения → Диск в Проводнике\nНажмите «Получить код», затем «Скопировать код».";
     }
+    void OnPower(object source,PowerModeChangedEventArgs e) {
+        if(e.Mode==PowerModes.Suspend&&!IsDisposed)BeginInvoke((Action)Stop);
+    }
     void OnSwitch(object source,SessionSwitchEventArgs e) {
         if (e.Reason==SessionSwitchReason.SessionLock || e.Reason==SessionSwitchReason.RemoteDisconnect ||
             e.Reason==SessionSwitchReason.ConsoleDisconnect || e.Reason==SessionSwitchReason.SessionLogoff)
@@ -645,6 +669,7 @@ sealed class TIDDrive : Form {
         try {
             state.Text="Связываемся с Guard…";
             p=fresh?await Pair(mount):LoadProfile();
+            kvmHost=new Uri(p.endpoint).IdnHost;
             token.ThrowIfCancellationRequested();
             var info=await Request(p,"status",mount);
             if (info.mode!=p.mode) {p.mode=info.mode;if(!fresh)Save(p);}
@@ -677,8 +702,19 @@ sealed class TIDDrive : Form {
             mapped=letter;state.Text="Диск подключён";DashboardLayout(true);Hide();
             while (!worker.HasExited) {
                 await Task.Delay(15000,token);
-                var status=await Request(p,"status",mount);
-                if (status.mode!=p.mode || status.wait) break;
+                Reply status=null;
+                try {status=await Request(p,"status",mount);}
+                catch(Exception error) {
+                    if(!(error is HttpRequestException || error is TaskCanceledException))throw;
+                }
+                if(status==null){
+                    // Retry a read-only heartbeat once. Never replay a mount or a file operation.
+                    await Task.Delay(1500,token);
+                    if(worker.HasExited || mapped!=letter)break;
+                    status=await Request(p,"status",mount);
+                }
+                token.ThrowIfCancellationRequested();
+                if (status.mode!=p.mode || status.wait) {message="Нужно подтверждение KVM.";break;}
             }
         } catch (OperationCanceledException) { message="Подключение остановлено."; }
           catch (CryptographicException) { message="Требуется доступный TPM с поддержкой RSA 2048."; }
@@ -688,6 +724,7 @@ sealed class TIDDrive : Form {
         finally {
             Stop();
             mapped=null;
+            lastDriveState=message;
             if (worker!=null) {worker.Dispose();worker=null;}
             if (p!=null){
                 if(fresh&&!paired)DiscardAttempt(p,mount);

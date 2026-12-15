@@ -60,7 +60,8 @@ async def check_visits(gateway):
         assert not limiter.accept('192.0.2.1',when+wait-1)
         assert limiter.accept('192.0.2.2',when)
         when+=wait
-    assert limiter.accept('192.0.2.1',when)
+    assert not limiter.accept('192.0.2.1',when)
+    assert limiter.lift('192.0.2.1') and limiter.accept('192.0.2.1',when)
     for i in range(2300):limiter.accept('2001:db8::'+format(i,'x'),when)
     assert len(limiter.rows)==2048
     from guard_visits import Visitors
@@ -277,7 +278,7 @@ async def check():
         assert (await gateway.physical.local_session(all_sessions,0))['ok']
         for c in gateway.controllers.values():c.close.assert_awaited_once_with('revoked')
         assert any(r.canonical == "/guard/channel" for r in app.router.resources())
-        assert len(set(guest_policy.TOOLS)) == 15
+        assert len(set(guest_policy.TOOLS)) == 18
         assert {'storage_download','storage_upload','storage_delete'} <= set(guest_policy.OPTIONAL)
         assert 'storage_delete' not in guest_policy.STANDARD
         assert "storage" not in guest_policy.STANDARD

@@ -271,13 +271,13 @@ def check(root,device=True):
     assert visit.items[visit.focus][0]=='storage_delete' and visit.offset==visit.limit
     visit.turn('click')
     assert 'storage_delete' not in visit.draft
-    for _ in range(3):visit.turn(-1)
+    for _ in range(6):visit.turn(-1)
     visit.turn('click')
     assert 'storage' in visit.draft and 'storage' not in editor.Editor.visit().draft
-    for _ in range(3):
+    for _ in range(6):
         visit.turn(1)
         visit.turn('click')
-    assert {'storage_delete','storage_upload','storage_download'} <= visit.draft
+    assert {'storage_delete','storage_upload','storage_download','storage_links','storage_devices','storage_transfers'} <= visit.draft
     visit.choose('storage')
     assert not any(t.startswith('storage') for t in visit.draft)
     ed=guest.Editor(Peer().call('directory')['rows'][0])

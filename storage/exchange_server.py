@@ -260,7 +260,7 @@ class Handler(BaseHTTPRequestHandler):
         def authorized():
             if who is None: return self.app.auth.clock_ok()
             return bool(self.app.auth.bearer(who['credential']) if who['kind']=='token' else self.app.auth.session(who['credential']))
-        stream=store.iter_download(token,object_id=oid,start=start,end=start if self.command=='HEAD' else stop,still_authorized=authorized)
+        stream=store.iter_download(token,object_id=oid,start=start,end=start if self.command=='HEAD' else stop,still_authorized=authorized,**({'head':self.command=='HEAD'} if token is not None else {}))
         try:
             # Validate identity/guard before promising response headers.
             first=next(stream,b'')
@@ -322,7 +322,7 @@ class Handler(BaseHTTPRequestHandler):
                 flags='; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800'+('; Secure' if self.app.cookie_secure else '')
                 self._json(200,{'ok':True,'csrf':csrf},{'Set-Cookie':COOKIE+'='+token+flags}); return
             who=self._identity(write=self.command in {'POST','PUT'})
-            if path in ('/api/guard/devices','/api/devices'):
+            if path in ('/api/guard/devices','/api/guard/client','/api/devices'):
                 self._owner(who)
                 if not self.app.guard_id or parsed.query or self.command!='POST':
                     fail('forbidden','Требуется TID Guard')
@@ -354,6 +354,11 @@ class Handler(BaseHTTPRequestHandler):
                             if action in ('hosts','label_host'):result=self.app.devices.hosts(hosts,data if action=='label_host' else None)
                             else:result['labels']=labels
                 else:
+                    client={}
+                    if path=='/api/guard/client':
+                        if not data.get('scope'):fail('forbidden','Нет доступа')
+                        client=dict(guest=data['scope'],ceiling=data['ceiling'],valid=data['valid'])
+                        data=data['request']
                     volumes={}
                     if data.get('action') in ('list','create','edit'):
                         for v in self.app.volumes.describe()['volumes']:
@@ -362,7 +367,7 @@ class Handler(BaseHTTPRequestHandler):
                                 volumes[volume_key(v)]=((v.get('computer') or v.get('host_label') or 'ПК')+' / '+v['disk_label']
                                     if v.get('disk_label') else v.get('namespace_path') or v.get('name') or v['id'])
                     if data.get('action')=='disable_legacy':fail('forbidden','Настройки доступны на экране KVM')
-                    result=self.app.devices.owner(data,volumes)
+                    result=self.app.devices.owner(data,volumes,**client)
                 self._json(200,dict(ok=True,**result)); return
             if path in ('/api/guard/audit','/api/s3/policy'):
                 self._owner(who)
@@ -434,7 +439,7 @@ class Handler(BaseHTTPRequestHandler):
                         item.update(own=source==actor,source_label=credential.get('label','Владелец в браузере' if source=='owner' else 'Устройство'),source_revoked=bool(credential.get('revoked')))
                         uploads.append(upload_result(item))
                     self._json(200,{'ok':True,'uploads':uploads,'offset':offset}); return
-                if path=='/api/grants': self._owner(who); self._json(200,{'ok':True,'grants':store.grants()}); return
+                if path=='/api/grants': self._owner(who); self._json(200,{'ok':True,'grants':store.grants(self.headers.get('X-Tid-Grant-Prefix',''))}); return
                 if path=='/api/tokens': self._owner(who); self._json(200,{'ok':True,'tokens':self.app.auth.tokens()}); return
                 match=re.fullmatch(r'/api/uploads/([a-f0-9]{32})',path)
                 if match: self._json(200,{'ok':True,'upload':upload_result(store.status(actor,match[1]))}); return
@@ -503,7 +508,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._owner(who)
                     if not self.app.public_origin: fail('public_not_configured','Публичные ссылки ещё не настроены')
                     if not self.app.auth.clock_ok(): fail('clock_unhealthy','Синхронизируйте время NanoKVM')
-                    grant=store.create_grant(body.get('file_id'),request_id=body.get('request_id'),expires_at=body.get('expires_at'))
+                    grant=store.create_grant(body.get('file_id'),request_id=body.get('request_id'),expires_at=body.get('expires_at'),once=body.get('once',False))
                     grant['url']=self.app.public_origin+'/s/'+grant.pop('token')
                     self._json(201,{'ok':True,'grant':grant}); return
                 if path=='/api/grants/revoke': self._owner(who); self._json(200,{'ok':True,'result':store.revoke_grant(body.get('request_id'))}); return

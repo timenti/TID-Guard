@@ -389,6 +389,37 @@ class Gateway:
         self.http: aiohttp.ClientSession | None = None
         self.connection_rates = OrderedDict()
         self.file_audit_task = None
+        self.guest_task = None
+        self.guest_sync_lock = asyncio.Lock()
+        self.guest_wake = asyncio.Event()
+
+    async def sync_guests(self):
+        if not self.config.exchange_base or not self.http:return False
+        async with self.guest_sync_lock:
+            try:
+                now=int(time.time())
+                accounts=await asyncio.to_thread(policy.accounts,self.auth)
+                scopes={policy.scope(r['id'],r['version'],r['name']):now+30 for r in accounts
+                        if r['enabled'] and 'storage_devices' in r['tools'] and 'storage' in r['tools']}
+                for ch in self.controllers.values():
+                    if ch.visit_end and not ch.closing and policy.enabled(ch,'storage_devices'):
+                        scopes[policy.channel_scope(ch)]=int(time.time()+ch.visit_end-time.monotonic())
+                url=self.config.exchange_base.rstrip('/')+'/api/guard/devices'
+                async with self.http.post(url,headers=self.config.exchange_headers,
+                        json=dict(action='guest_sync',scopes=scopes),allow_redirects=False,
+                        timeout=aiohttp.ClientTimeout(total=4)) as response:
+                    if response.status==200:
+                        return (await response.json()).get('active',True)
+            except (OSError,aiohttp.ClientError,TimeoutError,ValueError,tid_events.sqlite3.Error):
+                pass
+            return True
+
+    async def guest_renew(self):
+        while True:
+            self.guest_wake.clear()
+            active=await self.sync_guests()
+            try:await asyncio.wait_for(self.guest_wake.wait(),10 if active else 120)
+            except TimeoutError:pass
 
     async def file_audit(self):
         url = self.config.exchange_base.rstrip('/') + '/api/guard/audit'
@@ -420,10 +451,15 @@ class Gateway:
             await self.mail.start()
         self.physical.gateway = self
         await self.physical.start()
+        if self.config.exchange_base:
+            self.guest_task=asyncio.create_task(self.guest_renew())
         if self.config.storage_origin and self.history is not None:
             self.file_audit_task = asyncio.create_task(self.file_audit())
 
     async def shutdown(self, _app):
+        if self.guest_task:
+            self.guest_task.cancel()
+            await asyncio.gather(self.guest_task,return_exceptions=True)
         if self.file_audit_task:
             self.file_audit_task.cancel()
             await asyncio.gather(self.file_audit_task,return_exceptions=True)
@@ -465,6 +501,8 @@ class Gateway:
         if not self.owns(ch):
             return False
         del self.controllers[self.slot(ch.principal)]
+        if getattr(ch,'visit_end',None) and policy.enabled(ch,'storage_devices'):
+            self.guest_wake.set()
         return True
 
     def attach(self,ch):
@@ -1195,7 +1233,10 @@ class Channel:
                 raise ProtocolError("forbidden") from None
             if not policy.enabled(self,'storage'):raise ProtocolError('forbidden')
             guest = self.principal.role == "guest"
-            suffix = map_request(method, target, self.principal.role, guest_files=guest)
+            links=policy.enabled(self,'storage_links') and policy.enabled(self,'storage_download')
+            devices=policy.enabled(self,'storage_devices')
+            suffix = map_request(method, target, self.principal.role, guest_files=guest,
+                                 guest_links=links,guest_devices=devices)
             if config.exchange_base is None or suffix is None or not validate_body(method, suffix, body):
                 if guest:
                     return await self.storage_denied(identifier, streaming, path)
@@ -1203,12 +1244,24 @@ class Channel:
             if guest:
                 from guard_storage import GuestTransfers
                 if not hasattr(self, 'guest_transfers'):
-                    self.guest_transfers = GuestTransfers()
+                    self.guest_transfers = GuestTransfers(policy.channel_scope(self))
                 try:
                     ticket, body = self.guest_transfers.prepare(
                         method, suffix, headers, body, policy.enabled(self, 'storage_delete'),
                         download=policy.enabled(self,'storage_download'),
-                        upload=policy.enabled(self,'storage_upload'))
+                        upload=policy.enabled(self,'storage_upload'),links=links,devices=devices,
+                        transfers=policy.enabled(self,'storage_transfers'))
+                    if suffix=='/api/devices':
+                        end=getattr(self,'visit_end',None)
+                        valid=int(time.time()+(end-time.monotonic() if end else 30))
+                        req=json.loads(body)
+                        body=json.dumps(dict(request=req,scope=policy.channel_scope(self),
+                            ceiling=policy.file_ceiling(self),valid=valid)).encode()
+                        suffix='/api/guard/client'
+                        if req.get('action')=='create':
+                            asyncio.get_running_loop().call_later(3,self.gateway.guest_wake.set)
+                    elif suffix.startswith('/api/grants'):
+                        headers['x-tid-grant-prefix']=self.guest_transfers.prefix
                 except (TypeError, ValueError, RecursionError):
                     return await self.storage_denied(identifier, streaming, path)
             checked_target(suffix)

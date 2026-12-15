@@ -56,6 +56,8 @@ class Devices:
         os.close(fd)
         with self.db() as db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS guest_devices(
+                    device TEXT PRIMARY KEY, scope TEXT NOT NULL, ceiling TEXT NOT NULL, valid INTEGER NOT NULL);
               CREATE TABLE IF NOT EXISTS devices(
                 id TEXT PRIMARY KEY, name TEXT, kind TEXT, mode TEXT, state TEXT,
                 version INTEGER DEFAULT 1, policy TEXT, ticket TEXT, code TEXT, pub TEXT,
@@ -166,10 +168,40 @@ class Devices:
         db.execute('INSERT INTO credentials VALUES(?,?,?,?)', (access, did, secret, expires))
         return dict(access=access, secret=secret, expires=expires)
 
-    def owner(self, data, volumes):
+    @staticmethod
+    def guest_valid(db, did, rights=()):
+        grant=db.execute("SELECT ceiling,valid FROM guest_devices WHERE device=?",(did,)).fetchone()
+        return grant is None or (grant['valid']>time.time() and set(rights)<=set(json.loads(grant['ceiling'])))
+
+    def sync_guests(self, scopes):
+        now=int(time.time())
+        active=False
+        with self.db() as db:
+            for r in db.execute("SELECT g.*,d.state FROM guest_devices g LEFT JOIN devices d ON g.device=d.id").fetchall():
+                did,scope=r['device'],r['scope']
+                if not r['state'] or r['state']=='revoked':
+                    db.execute('DELETE FROM guest_devices WHERE device=?',(did,))
+                elif scope not in scopes:
+                    self.change(db,self.get(db,did),'revoke')
+                    self.event(db,did,'revoke')
+                else:
+                    active=True
+                    db.execute('UPDATE guest_devices SET valid=? WHERE device=?',(min(now+30,scopes[scope]),did))
+        return dict(active=active)
+
+    def owner(self, data, volumes, *, guest=None, ceiling=(), valid=None):
         action, did, now = data.get('action'), data.get('id'), int(time.time())
         with self.db() as db:
             self.clean(db, now)
+            if guest is not None:
+                require(isinstance(guest,str) and len(guest)==40 and all(c in '0123456789abcdef' for c in guest))
+                require(set(ceiling)<=set(RIGHTS) and action in ('list','create','claim','block','revoke'))
+                if action=='list':
+                    rows=db.execute("SELECT d.* FROM devices d JOIN guest_devices g ON d.id=g.device WHERE g.scope=? AND g.valid>? AND d.state!='revoked' ORDER BY d.rowid DESC",(guest,now))
+                    return dict(server_time=now,devices=[dict(public(r),connected=self.connected(r,now)) for r in rows],
+                                volumes=volumes,ceiling=list(ceiling),events=[])
+                if action!='create':
+                    require(db.execute("SELECT 1 FROM guest_devices WHERE device=? AND scope=? AND valid>?",(did,guest,now)).fetchone())
             if action == 'list':
                 return dict(server_time=now,devices=[dict(public(r),connected=self.connected(r,now)) for r in db.execute('SELECT * FROM devices ORDER BY rowid DESC')],
                             volumes=volumes, legacy=bool(db.execute('SELECT value FROM settings').fetchone()[0]),
@@ -185,6 +217,9 @@ class Devices:
                 until = now + (TRANSFER_SECONDS if kind=='windows' else APPROVAL_SECONDS)
                 db.execute('INSERT INTO devices(id,name,kind,mode,state,policy,ticket,code,until) VALUES(?,?,?,?,?,?,?,?,?)',
                            (did,name.strip(),kind,mode,'pair' if kind=='windows' else 'pending',policy,digest(ticket),code,until))
+                if guest is not None:
+                    require(set(data['rights'])<=set(ceiling) and type(valid)==int and valid>now)
+                    db.execute("INSERT INTO guest_devices VALUES(?,?,?,?)",(did,guest,json.dumps(ceiling),min(valid,now+30)))
                 self.event(db,did,'create')
                 return dict(id=did,ticket=ticket,code=code,until=until,server_time=now)
             if action == 'disable_legacy':
@@ -202,6 +237,7 @@ class Devices:
             require(data.get('version') == row['version'] and row['state']!='revoked')
             if action == 'edit':
                 policy = self.policy(data, set(volumes) | set(public(row)['volumes']))
+                require(self.guest_valid(db,did,data['rights']))
                 mode = data.get('mode')
                 require(mode in (('confirm',) if row['kind']=='windows' else ('auto',)))
                 # Any expansion must be approved again on the panel.
@@ -246,6 +282,7 @@ class Devices:
 
     def panel(self,data):
         action, now = data.get('action'), int(time.time())
+        if action=='guest_sync':return self.sync_guests(data['scopes'])
         if action=='overview':
             with self.db(False) as db:
                 rows=db.execute("""SELECT id,version,state,kind,mount,last_seen,mode,until,pending,deadline
@@ -280,6 +317,7 @@ class Devices:
                             change=dict(mode=change['mode'],rights=json.loads(change['policy'])['rights']) if change else None,
                             request=bool(row['pending']))
             row=self.get(db,data.get('id'))
+            if action not in ('block','revoke','reject'):require(self.guest_valid(db,row['id'],data.get('rights',())))
             require(row['version']==data.get('version'))
             change=self.proposal(db,row,now)
             if change:
@@ -354,6 +392,7 @@ class Devices:
         with self.db() as db:
             self.clean(db,now)
             row=self.get(db,did)
+            require(self.guest_valid(db,did))
             require(row['kind']=='windows')
             if action=='pair':
                 require(row['state']=='pair' and hmac.compare_digest(digest(str(data.get('ticket'))),row['ticket']))
@@ -380,6 +419,7 @@ class Devices:
                     return dict(mode=row['mode'],rights=public(row)['rights'],revision=row['version'])
                 if action=='settings':
                     require(not row['pending'] and row['mount']!=mount)
+                    require(self.guest_valid(db,did,rights))
                     volumes=public(row)['volumes']
                     policy=self.policy(dict(rights=rights,volumes=volumes),volumes)
                     code='%06d'%secrets.randbelow(1000000)
@@ -461,12 +501,13 @@ class Devices:
             info=public(row)
             if info.get('volume_rights'):
                 info['rights']=sorted({right for values in info['volume_rights'].values() for right in values})
+            require(self.guest_valid(db,row['id'],info['rights']))
             return dict(secret=row['secret'],mount=row['mount'],**info)
 
     def continuing(self,device):
         with self.db(False) as db:
             row=self.get(db,device['id'])
-            return (row['state']=='active' and row['version']==device['version']
+            return (self.guest_valid(db,row['id']) and row['state']=='active' and row['version']==device['version']
                     and row['mount']==device['mount'] and
                     (row['mode']!='confirm' or row['until']>time.time()))
 

@@ -33,7 +33,7 @@ def _route(method: str, suffix: str) -> bool:
     return False
 
 
-def map_request(method: str, target: str, role: str, *, guest_read=False, guest_files=False) -> str | None:
+def map_request(method: str, target: str, role: str, *, guest_read=False, guest_files=False, guest_links=False, guest_devices=False) -> str | None:
     """Return upstream /api/... including validated query, or None on denial."""
     files = role == "guest" and guest_files is True
     visitor = role == "guest" and (files or (guest_read is True and method in {"GET", "HEAD"}))
@@ -65,7 +65,9 @@ def map_request(method: str, target: str, role: str, *, guest_read=False, guest_
                 (method == "POST" and logical in {"/api/folders", "/api/entries/action"}) or
                 (method in {"POST", "GET", "PUT"} and
                  re.fullmatch(rf"/api/uploads(?:/{_ID}(?:/(?:commit|abort))?)?", logical)))
-            if not (read or file_op):
+            links=files and guest_links and logical in ('/api/grants','/api/grants/revoke')
+            clients=files and guest_devices and logical in ('/api/devices','/api/s3/config')
+            if not (read or file_op or links or clients):
                 return None
         if not _route(method, logical):
             return None
@@ -135,23 +137,45 @@ class GuardStorage:
 
 # Storage uses one service account upstream. Never return its global queue to a guest.
 class GuestTransfers:
-    def __init__(self):
+    def __init__(self,scope=None):
         import uuid
         self.namespace = uuid.uuid4()
         self.pending = {}
+        self.prefix='g.'+(scope or self.namespace.hex)+'.'
 
-    def prepare(self, method, suffix, headers, body, delete, *, download=False, upload=False):
+    def prepare(self, method, suffix, headers, body, delete, *, download=False, upload=False, transfers=False, links=False, devices=False):
         import uuid
         path = urlsplit(suffix).path
+        links=bool(links and download)
+        if path in ('/api/grants','/api/grants/revoke'):
+            if not links:raise ValueError('sharing denied')
+            if method=='GET':return ('links',None,None),body
+            if method!='POST':raise ValueError('sharing denied')
+            data=json.loads(body)
+            if not isinstance(data,dict):raise ValueError('request')
+            rid=data.get('request_id')
+            if not isinstance(rid,str) or not re.fullmatch('[a-zA-Z0-9_-]{1,60}',rid):raise ValueError('request id')
+            data['request_id']=self.prefix+rid
+            return ('grant',None,None) if path=='/api/grants' else None,json.dumps(data).encode()
+        if path in ('/api/devices','/api/s3/config') and (not devices or method!=('POST' if path=='/api/devices' else 'GET')):raise ValueError('device denied')
+        if path=='/api/s3/config' and devices and method=='GET':
+            return ('endpoint',None,None),body
+        if path=='/api/devices' and devices and method=='POST':
+            data=json.loads(body)
+            if not isinstance(data,dict) or data.get('action') not in ('list','create','claim','revoke','block'):raise ValueError('owner only')
+            return None,body
         if path == '/api/volumes' and method == 'GET':
             allowed={'read','browse','list'}
             if download:allowed.update({'preview','download'})
             if upload:allowed.update({'upload','mkdir','copy','restore'})
             if delete:allowed.update({'trash','purge','rename','move'})
-            return ('volumes', allowed, None), body
+            if links:allowed.add('share')
+            return ('volumes', allowed, dict(transfers=transfers,links=links,connections=devices)), body
         if not download and path.endswith(('/preview','/download')):
             raise ValueError('download not granted')
-        if not upload and (path.endswith('/folders') or '/uploads' in path):
+        listing=method=='GET' and path.endswith('/uploads')
+        if listing and not transfers:raise ValueError('transfers not granted')
+        if not upload and not listing and (path.endswith('/folders') or '/uploads' in path):
             raise ValueError('upload not granted')
         if path.endswith('/entries/action'):
             data = json.loads(body)
@@ -197,9 +221,25 @@ class GuestTransfers:
         action, scope, uid = ticket
         if not isinstance(payload, dict) or payload.get('ok') is not True:
             raise ValueError('invalid storage reply')
+        if action=='endpoint':
+            clean={k:payload[k] for k in ('ok','configured','endpoint','region') if k in payload}
+            payload.clear();payload.update(clean)
+            return
+        if action=='links':
+            filtered=[dict(r,request_id=r['request_id'][len(self.prefix):]) for r in payload['grants']
+                      if r['request_id'].startswith(self.prefix)]
+            payload.clear();payload.update(ok=True,grants=filtered)
+            return
+        if action=='grant':
+            rid=payload['grant']['request_id']
+            if not rid.startswith(self.prefix):raise ValueError('scope changed')
+            payload['grant']['request_id']=rid[len(self.prefix):]
+            return
         if action == 'volumes':
+            payload['sections']=uid
             for volume in payload['volumes']:
                 caps = volume.get('capabilities') or {}
+                volume['browse_trash']=bool(caps.get('trash') or caps.get('restore'))
                 volume['capabilities'] = {key: value is True and
                     key in scope for key,value in caps.items()}
             return

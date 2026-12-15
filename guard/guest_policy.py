@@ -1,7 +1,7 @@
 """Local Guest controls. Persistent permissions attach only to a guest and one revision."""
 import json,asyncio,time
 STANDARD=('monitors','video','volume','keyboard','mouse','fullscreen','collapse')
-OPTIONAL=('microphone','power','wol','image','storage','storage_download','storage_upload','storage_delete')
+OPTIONAL=('microphone','power','wol','image','storage','storage_download','storage_upload','storage_delete','storage_transfers','storage_links','storage_devices')
 TOOLS=STANDARD+OPTIONAL
 
 def selected(values):
@@ -12,7 +12,27 @@ def selected(values):
         raise ValueError('Invalid guest permissions')
     if any(t.startswith('storage_') for t in values) and 'storage' not in values:
         raise ValueError('Storage required')
+    if 'storage_links' in values and 'storage_download' not in values:
+        raise ValueError('Download required for sharing')
     return tuple(t for t in TOOLS if t in values)
+
+def scope(uid,revision,name):
+    import hashlib
+    return hashlib.sha256(json.dumps([uid,revision,name]).encode()).hexdigest()[:40]
+
+def channel_scope(ch):
+    u=ch.principal
+    name=ch.display_id if u.user_id<0 else getattr(u,'email',None) or getattr(u,'username','')
+    return scope(u.user_id,getattr(u,'revision',0),name)
+
+def file_ceiling(ch):
+    rights=[]
+    if enabled(ch,'storage_download'):rights.append('download')
+    if enabled(ch,'storage_upload'):rights.extend(('upload','mkdir'))
+    if enabled(ch,'storage_delete'):
+        rights.append('delete')
+        if 'upload' in rights:rights.append('overwrite')
+    return rights
 
 def listed(db,name):
     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(name,)).fetchone())
@@ -102,6 +122,7 @@ async def manage(vis,p):
     if not row or vis.ready or g.physical._active() is not None:return False
     async with g.control_lock:
         if not await asyncio.to_thread(change,g.auth,p,row):return False
+        if hasattr(g,'sync_guests'):await g.sync_guests()
         for ch in tuple(g.channels):
             u=ch.principal or getattr(ch,'waiting_guest',None)
             if u and u.role=='guest' and u.user_id==k:await ch.close('revoked')

@@ -113,6 +113,9 @@ class Exchange:
             CREATE TABLE IF NOT EXISTS grants(request_id TEXT PRIMARY KEY,digest TEXT UNIQUE NOT NULL,
               object_id TEXT NOT NULL,expires REAL NOT NULL,revoked INTEGER NOT NULL DEFAULT 0,
               FOREIGN KEY(object_id) REFERENCES objects(id));
+            CREATE TABLE IF NOT EXISTS single_downloads(
+              request_id TEXT PRIMARY KEY,used INTEGER NOT NULL DEFAULT 0,
+              FOREIGN KEY(request_id) REFERENCES grants(request_id));
             CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY,kind TEXT NOT NULL,
               object_id TEXT NOT NULL,old_name TEXT NOT NULL,new_name TEXT,state TEXT NOT NULL);
             CREATE UNIQUE INDEX IF NOT EXISTS pending_operation ON operations(object_id) WHERE state='pending';
@@ -549,21 +552,25 @@ class Exchange:
     def _token(self,request_id):
         return base64.urlsafe_b64encode(hmac.new(self.key,b'exchange-link\0'+request_id.encode(),hashlib.sha256).digest()).decode().rstrip('=')
 
-    def create_grant(self,oid,*,request_id,expires_at):
+    def create_grant(self,oid,*,request_id,expires_at,once=False):
+        if type(once)!=bool:fail('invalid_grant','Неверный тип ссылки')
         if not isinstance(request_id,str) or not 1<=len(request_id)<=128 or type(expires_at) not in {int,float}: fail('invalid_grant','Нужны срок и идентификатор ссылки')
         with self._locked() as db:
             self._object(db,oid)
             prior=db.execute('SELECT * FROM grants WHERE request_id=?',(request_id,)).fetchone()
-            if prior and (prior['object_id'],prior['expires'])!=(oid,expires_at): fail('idempotency_conflict','Идентификатор ссылки уже занят')
+            limit=db.execute('SELECT used FROM single_downloads WHERE request_id=?',(request_id,)).fetchone()
+            if prior and (prior['object_id'],prior['expires'],limit is not None)!=(oid,expires_at,once): fail('idempotency_conflict','Идентификатор ссылки уже занят')
             token=self._token(request_id)
             if not prior:
                 if expires_at<=self.clock() or expires_at!=expires_at or expires_at==float('inf'): fail('invalid_expiry','Нужен конечный срок в будущем')
-                db.execute('INSERT INTO grants(request_id,digest,object_id,expires) VALUES(?,?,?,?)',(request_id,hashlib.sha256(token.encode()).hexdigest(),oid,expires_at)); db.commit()
-            return {'token':token,'expires_at':expires_at,'revoked':bool(prior and prior['revoked']),'object_id':oid,'request_id':request_id}
+                db.execute('INSERT INTO grants(request_id,digest,object_id,expires) VALUES(?,?,?,?)',(request_id,hashlib.sha256(token.encode()).hexdigest(),oid,expires_at))
+                if once:db.execute('INSERT INTO single_downloads(request_id) VALUES(?)',(request_id,))
+                db.commit()
+            return {'once':once,'used':bool(limit and limit[0]),'token':token,'expires_at':expires_at,'revoked':bool(prior and prior['revoked']),'object_id':oid,'request_id':request_id}
 
-    def grants(self):
+    def grants(self,prefix=""):
         with self._locked() as db:
-            return [dict(r) for r in db.execute('SELECT g.request_id,g.object_id,g.expires,g.revoked,o.name FROM grants g JOIN objects o ON o.id=g.object_id ORDER BY g.rowid DESC LIMIT 200').fetchall()]
+            return [dict(r) for r in db.execute('SELECT g.request_id,g.object_id,g.expires,g.revoked,o.name,s.used IS NOT NULL AS "once",coalesce(s.used,0) AS used FROM grants g JOIN objects o ON o.id=g.object_id LEFT JOIN single_downloads s USING(request_id) WHERE substr(g.request_id,1,length(?))=? ORDER BY g.rowid DESC LIMIT 200',(prefix,prefix)).fetchall()]
 
     def revoke_grant(self,request_id):
         with self._locked() as db:
@@ -571,10 +578,12 @@ class Exchange:
             db.execute('UPDATE grants SET revoked=1 WHERE request_id=?',(request_id,)); db.commit()
             return {'revoked':True}
 
-    def _grant_object(self,db,token):
+    def _grant_object(self,db,token,*,streaming=False):
         if not isinstance(token,str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}',token): fail('unavailable','Ссылка истекла или недоступна')
         row=db.execute('SELECT * FROM grants WHERE digest=?',(hashlib.sha256(token.encode()).hexdigest(),)).fetchone()
         if row is None or row['revoked']: fail('unavailable','Ссылка истекла или недоступна')
+        if not streaming and db.execute('SELECT 1 FROM single_downloads WHERE request_id=? AND used=1',(row['request_id'],)).fetchone():
+            fail('unavailable','Ссылка уже использована')
         if self.clock()>=row['expires']:
             db.execute('UPDATE grants SET revoked=1 WHERE request_id=?',(row['request_id'],)); db.commit(); fail('unavailable','Ссылка истекла или недоступна')
         return self._object(db,row['object_id'])
@@ -584,7 +593,7 @@ class Exchange:
             row=self._grant_object(db,token)
             return {k:row[k] for k in ('id','name','size','sha')}
 
-    def iter_download(self,token=None,*,object_id=None,start=0,end=None,still_authorized=lambda:True):
+    def iter_download(self,token=None,*,object_id=None,start=0,end=None,still_authorized=lambda:True,head=False):
         with self.download_guard():
             with self._locked() as db:
                 row=self._grant_object(db,token) if token is not None else self._object(db,object_id)
@@ -593,12 +602,21 @@ class Exchange:
                 fd=open_regular(self.objects/row['id'])
                 if identity(os.fstat(fd))!=(row['dev'],row['ino'],row['size'],row['mtime']):
                     os.close(fd); fail('file_changed','Опубликованный объект изменился')
+                if token is not None and not head:
+                    try:
+                        if not still_authorized():fail('unavailable','Доступ отозван')
+                        # The exchange lock spans validation and the first GET, including an empty file.
+                        db.execute('UPDATE single_downloads SET used=1 WHERE request_id=(SELECT request_id FROM grants WHERE digest=?)',(hashlib.sha256(token.encode()).hexdigest(),))
+                        db.commit()
+                    except BaseException:
+                        os.close(fd)
+                        raise
             try:
                 os.lseek(fd,start,os.SEEK_SET); left=stop-start
                 while left:
                     if not still_authorized(): fail('unavailable','Доступ отозван')
                     with self._locked() as db:
-                        if token is not None: self._grant_object(db,token)
+                        if token is not None: self._grant_object(db,token,streaming=True)
                         else: self._object(db,row['id'])
                     block=os.read(fd,min(BLOCK,left))
                     if not block: fail('file_changed','Опубликованный объект усечён')

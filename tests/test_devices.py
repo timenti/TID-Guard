@@ -96,6 +96,50 @@ class DeviceTest(unittest.TestCase):
             worker.join(2)
         self.assertFalse((self.root/'.lcd-s3').exists())
 
+    def test_guest_binding(self):
+        scope='a'*40
+        options=dict(guest=scope,ceiling=['download'],valid=int(time.time())+30)
+        create=dict(action='create',name='Test',kind='phone',mode='auto',rights=['download'],volumes=['builtin'])
+        with self.assertRaises(ExchangeError):
+            self.db.owner(dict(create,rights=['upload']),self.dirs,**options)
+        item=self.db.owner(create,self.dirs,**options)
+        other=dict(options,guest='b'*40)
+        self.assertEqual(self.db.owner(dict(action='list'),self.dirs,**other)['devices'],[])
+        self.decide()
+        with self.assertRaises(ExchangeError):
+            self.db.owner(dict(item,action='claim'),{},**other)
+        phone=self.db.owner(dict(item,action='claim'),{},**options)
+        device=self.db.lookup(phone['access'])
+        self.assertTrue(self.db.continuing(device))
+        with self.assertRaises(ExchangeError):
+            self.db.panel(dict(action='volume_rights',id=item['id'],version=device['version'],volume='builtin',rights=['upload']))
+        with patch('guard_devices.time.time',return_value=time.time()+40):
+            self.assertFalse(self.db.continuing(device))
+        self.assertTrue(self.db.sync_guests({scope:int(time.time())+30})['active'])
+        self.db.sync_guests({})
+        self.assertFalse(self.db.continuing(device))
+        with self.assertRaises(ExchangeError):self.db.lookup(phone['access'])
+
+    @unittest.skipIf(os.name=='nt','POSIX file store')
+    def test_single_download(self):
+        import hashlib,io
+        from exchange_core import Exchange
+        store=Exchange(self.root/'links',reserve_bytes=0)
+        for payload in (b'',b'abc'):
+            name=str(len(payload))
+            upload=store.begin('local',name,name,len(payload),hashlib.sha256(payload).hexdigest())
+            if payload:store.append('local',upload['id'],0,io.BytesIO(payload),len(payload))
+            store.commit('local',upload['id'])
+            oid=next(r['id'] for r in store.list_files() if r['name']==name)
+            args=dict(request_id='g.test.'+name,expires_at=int(time.time())+1000,once=True)
+            token=store.create_grant(oid,**args)['token']
+            self.assertEqual(b''.join(store.iter_download(token,head=True,end=0)),b'')
+            self.assertEqual(b''.join(store.iter_download(token)),payload)
+            self.assertTrue(store.create_grant(oid,**args)['used'])
+            with self.assertRaises(ExchangeError):list(store.iter_download(token))
+        self.assertEqual(len(store.grants('g.test.')),2)
+        self.assertEqual(store.grants('g.other.'),[])
+
     def test_owner(self):
         url='/exchange/api/devices'
         self.assertEqual(map_request('POST',url,'owner'),'/api/devices')

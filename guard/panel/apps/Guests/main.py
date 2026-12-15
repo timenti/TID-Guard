@@ -111,15 +111,25 @@ def account_menu(peer,ui,touch,display,nav,user=None):
         if time.monotonic()-last>.65:
             if not peer.call('pause').get('ok'):raise ApprovalError('panel_offline')
             last=time.monotonic()
-    def choose(title,options):
+    def choose(title,options,tool=None):
         return choose_row(nav,display,touch,ui,title,options,position=position,pulse=pulse,
-                          empty='Нет гостевых аккаунтов')
+                          empty='Нет гостевых аккаунтов',tool=tool)
     selected=user
     while True:
         pulse()
         rows=peer.call('directory')['rows']
         if selected is None:
-            selected=choose('Гости',[(r['id'],r['name'],'person','Постоянный гость' if r['enabled'] else 'Заблокирован') for r in rows])
+            selected=choose('Гости',[(r['id'],r['name'],'person','Постоянный гость' if r['enabled'] else 'Заблокирован') for r in rows],tool=('bans','ban'))
+            if selected=='bans':
+                selected=None
+                while True:
+                    ips=peer.call('bans')['rows']
+                    ip=choose_row(nav,display,touch,ui,'Блокировки',[(ip,ip,'ban') for ip in ips],
+                                  empty='Нет блокировок',pulse=pulse)
+                    if ip=='back':break
+                    if ip in ips and confirm(nav,display,touch,ui,'Снять блокировку?',ip,True,pulse=pulse):
+                        peer.call('unban',id=ip)
+                continue
             if selected=='back':return
         row=next((r for r in rows if r['id']==selected),None)
         if row is None:
