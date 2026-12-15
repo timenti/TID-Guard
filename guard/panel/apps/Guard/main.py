@@ -87,7 +87,7 @@ def run_app(sessions_only=False):
         if display is not None and renderer is not None:
             try:
                 if str(err)=='expired':
-                    display.show(renderer.notice('Время истекло',('Подтверждение не получено.', 'Повторите запрос.')))
+                    display.show(renderer.notice('Время истекло',('Подтверждение не получено.', 'Повторите запрос на сайте.')))
                 else:
                     display.show(renderer.notice('Проверьте сенсор' if touch is None else 'Проверка прервана',
                         ('Результат не подтверждён.', 'Проверьте страницу браузера.', 'Возврат к экрану устройства.')))

@@ -120,7 +120,7 @@ def manage(desk,display,touch,nav,screen):
             while action is None:
                 events,turns=nav.read(touch,.2 if end else .75)
                 if end and time.time()>=end:
-                    display.show(screen.notice('Время истекло',('Подтверждение не получено.', 'Повторите запрос.')))
+                    display.show(screen.notice('Время истекло',('Подтверждение не получено.', 'Повторите на устройстве.')))
                     time.sleep(2)
                     decision=None
                     editing=False

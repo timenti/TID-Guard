@@ -30,8 +30,9 @@ await p.addInitScript(()=>{
  const r=JSON.parse(o.body);
  if(r.action==='list')Object.assign(result,{volumes:{builtin:'Память KVM',sd:'SD-карта'},devices:[],events:[],legacy:true});
  else if(r.action==='create'){
-   window.fixtureDevice={id:'example',state:r.kind==='windows'?'pair':'pending',until:Math.floor(Date.now()/1000)+(r.kind==='windows'?120:60)};
-   Object.assign(result,{code:'010101',ticket:'sample',id:'example',until:window.fixtureDevice.until,server_time:Math.floor(Date.now()/1000)});
+   (window.fixtureRequests??=[]).push(r);
+   window.fixtureDevice={id:'example'+window.fixtureRequests.length,state:r.kind==='windows'?'pair':'pending',until:Math.floor(Date.now()/1000)+(r.kind==='windows'?120:60)};
+   Object.assign(result,{code:'010101',ticket:'sample',id:window.fixtureDevice.id,until:window.fixtureDevice.until,server_time:Math.floor(Date.now()/1000)});
  }
  if(window.fixtureExpired)result.server_time=Date.now()/1000+180;
  if(r.action==='list'&&window.fixtureDevice){result.devices=[window.fixtureDevice];result.server_time=Math.floor(Date.now()/1000);}
@@ -94,6 +95,14 @@ await p.locator('.verify-code').waitFor();
 await p.evaluate(()=>{window.fixtureDevice=null;window.fixtureExpired=true});
 await p.getByText('Время истекло',{exact:true}).waitFor();
 assert.equal(await p.locator('.verify-code').count(),0);
+await shot('expired');
+assert.equal(await p.locator('.approval-copy>.main-action').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(244, 246, 251)');
+assert.equal(await p.locator('.approval-visual use').getAttribute('href'),'#i-mobile');
+await p.evaluate(()=>{window.fixtureExpired=false});
+await p.getByRole('button',{name:'Запросить снова'}).click();
+await p.locator('.verify-code').waitFor();
+const sent=await p.evaluate(()=>window.fixtureRequests);
+assert.equal(sent.length,3);assert.deepEqual(sent[2],sent[1]);
 await click('button[data-view="connections"]');
 await click('#connect-iphone');
 await p.locator('.tid-devices .main-action').waitFor();

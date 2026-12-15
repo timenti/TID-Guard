@@ -858,7 +858,7 @@ async function renderDevices(fields,config) {
   const names={pending:'На подтверждении',ready:'Получите ключ',active:'Подключено',blocked:'На паузе',pair:'Ждём ноутбук'};
   const note=text=>el('p',text,'setup-note');
   const reload=()=>{nextDevice=null;return loadS3();};
-  const button=(label,fn)=>actionButton(label,fn,{cls:'connection-option'+(['Подключить','Сохранить','Скопировать','Получить код','Получить ключ','Новый запрос'].includes(label)?' main-action':'')});
+  const button=(label,fn)=>actionButton(label,fn,{cls:'connection-option'+(['Подключить','Сохранить','Скопировать','Получить код','Получить ключ','Запросить снова'].includes(label)?' main-action':'')});
   function showSecret(value,host=box){
     const area=el('textarea');area.value=value;area.readOnly=true;
     area.className='device-secret';area.setAttribute('aria-label','Данные подключения');
@@ -879,7 +879,22 @@ async function renderDevices(fields,config) {
     if(!pairing)host.append(button('Готово',reload));
     state.secretTimer=setTimeout(()=>{area.value='';controls.remove();if(!pairing&&box.isConnected)box.prepend(note('Данные скрыты.'));},120000);
   }
-  function waitForApproval(kind,result,editing=false){
+  function waitForApproval(kind,result,request){
+    const editing=request.action==='edit';
+    async function repeat(){
+      if(!alive()||document.hidden)return;
+      const latest=await call({action:'list'});
+      if(!alive()||document.hidden)return;
+      const previous=latest.devices.find(item=>item.id===result.id);
+      if(editing){
+        if(previous?.state!=='blocked'||previous.version!==request.version+2)return reload();
+        if(!confirm('Снова запросить подтверждение прав на KVM?'))return;
+      }else if(previous)return reload();
+      const next=editing?{...request,version:previous.version}:request;
+      const fresh=await call(next);
+      if(!alive()||document.hidden)return;
+      waitForApproval(kind,{...fresh,id:fresh.id||next.id,mode:next.mode},next);
+    }
     const laptop=kind==='windows'&&!editing;
     let phase=laptop?'pair':'pending',end=Date.now()+1000*(result.until-(result.server_time||Date.now()/1000)|| (laptop?120:60));
     const badge=el('div',undefined,'verify-code'),time=el('strong'),heading=el('h3'),help=note('');
@@ -910,9 +925,9 @@ async function renderDevices(fields,config) {
       heading.textContent=phase==='pair'?'Перенесите код':'Ждём подтверждения';
       help.textContent=phase==='pair'?'Скопируйте данные и нажмите «Вставить код» в TID Drive. Шесть цифр нужны только для сверки.':'Сверьте цифры на экране KVM и подтвердите запрос в «Устройствах».';
     }
-    function finish(ok,text,explanation){
+    function finish(ok,text,explanation,retry=false){
       clearInterval(clock);scrub();
-      left.replaceChildren(icon(ok?'hardware':'laptop','product'));
+      left.replaceChildren(icon(ok?'hardware':kind==='phone'?'mobile':'laptop','product'));
       heading.textContent=text;help.textContent=explanation;
       right.replaceChildren(heading,help);
       if(ok&&kind==='phone'&&!editing){
@@ -922,7 +937,11 @@ async function renderDevices(fields,config) {
           right.replaceChildren(el('strong','Подключение S3','setup-title'),note(config.endpoint+' · '+config.region+' · Bucket kvm'),note('Access Key ID · '+key.access),note('Secret Access Key · будет скрыт через 2 минуты'));
           showSecret(key.secret,right);
         }));
-      }else if(!ok&&!editing)right.append(button('Новый запрос',()=>deviceSetup(kind)));
+      }else if(retry){
+        const again=button('Запросить снова',repeat);
+        again.prepend(icon('refresh'));
+        right.append(again);
+      }
       right.append(button('Мои устройства',reload));
     }
     const clock=setInterval(draw,250);
@@ -938,14 +957,14 @@ async function renderDevices(fields,config) {
         }
         if(!row||['blocked','revoked'].includes(row.state)){
           const expired=Date.now()>=end-1250||list.server_time>=result.until;
-          finish(false,expired?'Время истекло':'Запрос завершён',expired?'Время на подтверждение вышло.':'Доступ не предоставлен.');return;
+          finish(false,expired?'Время истекло':'Запрос завершён',expired?(phase==='pair'?'Код переноса больше не действует.':'Запрос не подтверждён за минуту.'):'Доступ не предоставлен.',expired);return;
         }
         if(row.state==='pending'||row.state==='pair'){
           const next=(row.approval_until||row.until)-list.server_time;
-          if(row.state!==phase){phase=row.state;scrub();end=Date.now()+1000*Math.max(0,next);draw();}
+          if(row.state!==phase){phase=row.state;result.until=row.approval_until||row.until;scrub();end=Date.now()+1000*Math.max(0,next);draw();}
           else if(Number.isFinite(next))end=Math.min(end,Date.now()+1000*Math.max(0,next));
         }
-      }catch{if(Date.now()>=end&&alive()){finish(false,'Время истекло','Проверьте статус в «Моих устройствах».');return;}}
+      }catch{if(Date.now()>=end&&alive()){finish(false,'Время истекло','Проверьте статус в «Моих устройствах».',true);return;}}
       if(alive())setTimeout(poll,1200);
     }
     setTimeout(poll,1200);
@@ -961,7 +980,7 @@ async function renderDevices(fields,config) {
       setup.append(icon(windows?'laptop':'mobile','product'),el('strong',windows?'1. Установите TID Drive':'Подключите iPhone'));
       if(windows){
         const download=el('a','Скачать для Windows','drive-download');
-        download.href='https://github.com/timenti/TID-Guard/releases/download/v0.5.6/TIDDrive.exe';
+        download.href='https://github.com/timenti/TID-Guard/releases/download/v0.5.7/TIDDrive.exe';
         download.target='_blank';download.rel='noopener noreferrer';
         download.prepend(icon('download'));
         setup.append(note('Откройте TIDDrive.exe на ноутбуке и нажмите «Установить».'),download);
@@ -1006,12 +1025,13 @@ async function renderDevices(fields,config) {
         if(old){
           if(!confirm('Доступ приостановится до подтверждения на KVM.'))return;
           const answer=await call({...req,action:'edit',id:old.id,version:old.version});
-          if(box.isConnected&&state.view==='phone')waitForApproval(kind,{...answer,id:old.id},true);
+          if(box.isConnected&&state.view==='phone')waitForApproval(kind,{...answer,id:old.id},{...req,action:'edit',id:old.id,version:old.version});
           return;
         }
-        const result=await call({...req,action:'create',kind,name:name.value.trim()});
+        const request={...req,action:'create',kind,name:name.value.trim()};
+        const result=await call(request);
         if(!box.isConnected||state.view!=='phone'||document.hidden)return;
-        waitForApproval(kind,{...result,mode:req.mode});
+        waitForApproval(kind,{...result,mode:req.mode},request);
       }),button('Назад',()=>navigate('connections','',{volume:'builtin'})));
   }
   $('devices-title').textContent='Мои устройства';

@@ -20,7 +20,7 @@ using Microsoft.Win32;
 using Windows.Security.Credentials.UI;
 
 [assembly: AssemblyTitle("TID Drive")]
-[assembly: AssemblyVersion("0.5.6.0")]
+[assembly: AssemblyVersion("0.5.7.0")]
 sealed class TIDDrive : Form {
     public sealed class Profile {
         public string id, endpoint, region, mode;
@@ -175,6 +175,7 @@ sealed class TIDDrive : Form {
         closeButton.BringToFront();
         connect.Click+=async delegate {
             if(driverConsent!=null){var accepted=driverConsent;accepted.TrySetResult(true);return;}
+            if(newCode){ResetUI();paste.PerformClick();return;}
             if(setup&&!installApproved)await Install();else await Toggle();
         };
         FormClosing+=delegate(object sender,FormClosingEventArgs e){
@@ -300,7 +301,21 @@ sealed class TIDDrive : Form {
             try {Directory.Delete(temp,true);} catch(IOException){} catch(UnauthorizedAccessException){}
         }
     }
+    bool newCode;
+    void ShowExpiry(bool fresh) {
+        title.Text="Время истекло";art.Idle();art.Countdown(0);
+        newCode=fresh;
+        if(fresh){
+            invite.Clear();field.Visible=invite.Visible=paste.Visible=false;
+            state.Text="В Storage нажмите «Запросить снова»,\nзатем скопируйте новый код.";
+            connect.Text="Вставить новый код";
+        }else{
+            state.Text="Запрос больше не действует.\nМожно отправить новый на KVM.";
+            connect.Text="Запросить снова";
+        }
+    }
     void ResetUI() {
+        newCode=false;
         art.Idle();
         connect.Text="Подключить";
         bool known=File.Exists(FileName);
@@ -421,7 +436,7 @@ sealed class TIDDrive : Form {
             active=null;
             if(!IsDisposed){
                 ResetUI();state.Text=message;
-                if(message.StartsWith("Время подтверждения")){title.Text="Время истекло";art.Countdown(0);}
+                if(message.StartsWith("Время подтверждения"))ShowExpiry(fresh&&!paired);
             }
         }
     }

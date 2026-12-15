@@ -292,7 +292,9 @@ progress::-moz-progress-bar{background:#d6d6da;border-radius:10px}
 #phone-pane .approval-stage .approval-visual,#phone-pane .approval-stage .approval-copy{display:flex;flex-direction:column;gap:15px;align-items:start;grid-column:auto;min-width:0}
 #phone-pane .approval-stage .approval-visual{align-items:center}
 #phone-pane .approval-visual .product{width:min(300px,100%);height:170px}
-#phone-pane .approval-copy>.connection-option{background:transparent;padding:0;border:0;font-size:13px;color:#b2b9c3;min-height:32px}
+#phone-pane .approval-copy>.main-action{width:100%}
+#phone-pane .approval-copy>.main-action .icon{width:18px;height:18px;color:inherit!important;opacity:1;margin:0}
+#phone-pane .approval-copy>.connection-option:not(.main-action){background:transparent;padding:0;border:0;font-size:13px;color:#b2b9c3;min-height:32px}
 #phone-pane .approval-copy button>span{flex:initial;text-align:center}
 .verify-code{width:min(100%,390px);position:relative;text-align:center;font-size:clamp(28px,5.3cqw,46px);font-weight:550;letter-spacing:.13em;font-variant-numeric:tabular-nums;padding:.48em 0;line-height:1.3}
 .verify-code svg{position:absolute;inset:0;width:100%;height:100%;fill:none;stroke-width:2;stroke:#31363d;pointer-events:none}

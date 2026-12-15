@@ -10,6 +10,7 @@ function Portal({api,route,nav,state,form,submit,busy,setBusy,error,setError}){
   const [hint,setHint]=h.useState("");
   const pending=mode==="pending"||state.guestWait===true;
   const [checking,setChecking]=h.useState(false);
+  const retryAddress=h.useRef(null);
   const run=h.useRef(0);
   h.useEffect(()=>()=>{run.current++},[]);
   const change=m=>{setHint("");setError("");setMode(m)};
@@ -49,7 +50,10 @@ function Portal({api,route,nav,state,form,submit,busy,setBusy,error,setError}){
     }catch(err){
       if(turn!==run.current)return;
       denied();
-      if(err?.message?.includes('Время подтверждения'))setHint('Время подтверждения истекло. Повторите запрос.')
+      if(err?.message?.includes('Время подтверждения')){
+        retryAddress.current=address||null;
+        setMode("expired");setHint("Время истекло");
+      }
     }finally{if(turn===run.current)setBusy(false)}
   };
   function cancel(){
@@ -74,8 +78,8 @@ function Portal({api,route,nav,state,form,submit,busy,setBusy,error,setError}){
       if(turn===run.current)setHint(err.message||"Не удалось завершить регистрацию.")
     }finally{data.password=data.confirm=data.code="";if(turn===run.current)setBusy(false)}
   }
-  const title={guest:"Гостевой доступ",pending:"Сверьте код",signup:"Гостевой аккаунт",password:"Задайте пароль",mail:"Проверьте почту",totp:"Аутентификатор",signin:"Вход в NanoKVM"}[mode];
-  const sub={guest:"",pending:"Сверьте код с владельцем.",signup:"Введите почту для регистрации.",password:"Придумайте уникальный пароль от 12 символов.",mail:"Введите код из письма на "+email,totp:"Подключите приложение-аутентификатор и введите первый код.",signin:"Управление удалённым компьютером"}[mode];
+  const title={expired:"Время истекло",guest:"Гостевой доступ",pending:"Сверьте код",signup:"Гостевой аккаунт",password:"Задайте пароль",mail:"Проверьте почту",totp:"Аутентификатор",signin:"Вход в NanoKVM"}[mode];
+  const sub={expired:"Подтверждение не получено за минуту.",guest:"",pending:"Сверьте код с владельцем.",signup:"Введите почту для регистрации.",password:"Придумайте уникальный пароль от 12 символов.",mail:"Введите код из письма на "+email,totp:"Подключите приложение-аутентификатор и введите первый код.",signin:"Управление удалённым компьютером"}[mode];
   const option=(kind,label,detail,icon)=>el('button',{type:'button',className:'tid-option',disabled:busy||checking,onClick:()=>begin(kind)},
     el('svg',{viewBox:"0 0 24 24",width:23,height:23,fill:"none",stroke:"currentColor",strokeWidth:1.55,strokeLinecap:"round"},el('path',{d:icon})),
     el('span',null,el('b',null,label),el('small',null,detail)),el('i',{'aria-hidden':true},'→'));
@@ -83,6 +87,9 @@ function Portal({api,route,nav,state,form,submit,busy,setBusy,error,setError}){
       description:state.guestWait?'Сверьте код с владельцем.':sub,
       online:['authorized','challenge','authenticating'].includes(state.state),
       error:hint||error||(mode==='signin'&&state.error),notice:mode==='signin'&&route.state?.notice},
+        mode==='expired'?el('div',{className:'tid-options'},
+          button('Запросить снова','nk-primary',()=>retryAddress.current?visit(retryAddress.current):begin('once'),busy||checking),
+          button('Вернуться ко входу','nk-link',cancel)):
         mode==='guest'?el('div',{className:'tid-options','aria-busy':checking},
           option('once','Разовый доступ','На один сеанс','M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M12 7v5l3 2'),
           option('signup','Создать гостевой аккаунт','Для регулярного входа','M14 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M3 20v-1a6 5 0 0 1 6-5h2a6 5 0 0 1 6 5v1 M19 8v6 M16 11h6'),
@@ -101,7 +108,7 @@ function Portal({api,route,nav,state,form,submit,busy,setBusy,error,setError}){
         el(h.Fragment,null,
           el(c,{form,onFinish:submit,layout:'vertical',requiredMark:false,autoComplete:'off'},
             el(f,{disabled:busy,label:'Почта'}),el(u,{disabled:busy}),el(d,{disabled:busy,label:'Код 2FA'}),
-            el('button',{className:'nk-primary',type:'submit',disabled:busy||state.state==='connecting'},busy||state.state==='connecting'?'Подключение…':'Подключиться')),
+            el('button',{className:'nk-primary',type:'submit',disabled:busy||state.state==='connecting'},busy||state.state==='connecting'?'Подключение…':(error||state.error||'').includes('Время подтверждения')?'Войти снова':'Подключиться')),
           el('div',{className:'nk-help'},
             button("Забыли пароль?","",()=>{api.close();nav('/auth/reset-password')},busy),
             button("Нет доступа к 2FA?","",()=>{api.close();nav('/auth/recover-factor')},busy)),
