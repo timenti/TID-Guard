@@ -135,6 +135,12 @@ def run(focus,desk,nav,display,touch,sleeping):
             continue
         action=None
         for event in events:
+            # A deliberate swipe from the left edge returns to User APP.
+            kind,x,y,stamp=event
+            if (not desk.card and not desk.log and kind=='up' and
+                    getattr(gesture,'origin',(320,0))[0]<=24 and x>=196 and
+                    abs(y-gesture.origin[1])<=44 and gesture.armed<=stamp<=time.monotonic()+.05):
+                return 4
             action=gesture.event(*event,time.monotonic(),buttons)
             if action is not None:break
         before=focus
@@ -149,10 +155,9 @@ def run(focus,desk,nav,display,touch,sleeping):
             focus=nav.index
             if action is not None:break
         if action is not None:
-            if action=='accounts':return 5
-            if action=='devices':
+            if action in ('accounts','devices'):
                 from device_panel import directory
-                directory(desk,display,touch,nav,screen)
+                if directory(desk,display,touch,nav,screen,action)=='guests':return 5
                 focus=-1
                 last=None
                 refresh=0

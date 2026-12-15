@@ -5,53 +5,58 @@ from PIL import Image, ImageDraw, ImageFont
 from functools import lru_cache
 
 HOME=Path(__file__).resolve().parent
-APPS=('Devices','Guests','Sessions','Log')
-RECT=((5,46,157,105),(162,46,314,105),(5,110,157,168),(162,110,314,168),(211,2,315,41))
+# The same order drives layout, dial and touch. Alerts have separate routes.
+HOME_ACTIONS=('2','devices','accounts','3')
+RECT=tuple((x,y,x+151,y+77) for y in (5,89) for x in (5,163))
 EVENT=struct.Struct('@llHHi')
 @lru_cache(maxsize=24)
 def font(size,bold=False):
     path='/usr/share/fonts/truetype/dejavu/DejaVuSans'+('-Bold' if bold else '')+'.ttf'
     return ImageFont.truetype(path,size)
-@lru_cache(maxsize=7)
-def draw(focus=-1):
-    im=Image.new('RGB',(320,172),'#060708')
+@lru_cache(maxsize=4)
+def symbol(i):
+    # Draw once at 4x, matching the paths in the v9 prototype.
+    mask=Image.new('L',(112,112))
+    pen=ImageDraw.Draw(mask)
+    def pts(*path):return [round(x*112/24) for x in path]
+    def line(*path):pen.line(pts(*path),255,width=9,joint='curve')
+    def box(*path):pen.rounded_rectangle(pts(*path),radius=6,outline=255,width=9)
+    if i==0:
+        box(2,3,22,18)
+        line(12,18,12,21)
+        line(8,21,16,21)
+        line(6,11,9,11,11,8,13,14,15,11,18,11)
+    elif i==1:
+        line(12,5,3,5,3,17,12,17)
+        line(1,20,12,20)
+        box(14,6,23,22)
+        line(18,18,19,18)
+    elif i==2:
+        pen.ellipse(pts(3,2,13,12),outline=255,width=9)
+        pen.arc(pts(0,13,16,27),180,360,fill=255,width=9)
+        pen.arc(pts(10,3,20,12),-76,76,fill=255,width=9)
+        pen.arc(pts(11,13,24,27),-80,0,fill=255,width=9)
+    else:
+        box(4,4,20,22)
+        for x in (9,15):line(x,2,x,8)
+        for y in (11,15):line(9,y,15,y)
+    return mask.resize((28,28),Image.Resampling.LANCZOS)
+
+@lru_cache(maxsize=6)
+def draw(focus=-1,sessions=0,devices=0):
+    im=Image.new('RGB',(320,172),'black')
     d=ImageDraw.Draw(im)
-    d.text((12,21),'TID',font=font(19,True),anchor='lm',fill='#f6f7fa')
-    d.text((54,21),'/  KVM',font=font(15),anchor='lm',fill='#aeb5bf')
-    d.rounded_rectangle(RECT[-1],radius=12,fill='#1d2024',outline='#73edca' if focus==4 else '#394049',width=2)
-    d.text((263,21),'Выход',font=font(17,True),anchor='mm',fill='white')
-    for i,name in enumerate(APPS):
+    for i,(label,amount) in enumerate(zip(('Сеансы','Устройства','Аккаунты','Журнал'),(sessions,devices,0,0))):
         x,y,u,v=RECT[i]
-        tone='#72efd0'
-        d.rounded_rectangle((x,y,u,v),radius=14,fill='#1c2425' if i==focus else '#16181b',outline=tone if i==focus else '#33363a',width=2 if i==focus else 1)
-        icon=HOME/(name+'.png')
-        if icon.is_file():
-            mark=Image.open(icon).convert('RGBA')
-        else:
-            mark=Image.new('RGBA',(120,120))
-            pen=ImageDraw.Draw(mark)
-            white='#eeeeef'
-            if name=='Devices':
-                pen.rounded_rectangle((8,17,89,80),10,outline=white,width=7)
-                pen.line((47,80,47,98),white,6)
-                pen.line((18,99,68,99),white,6)
-                pen.rounded_rectangle((73,43,112,107),7,fill='black',outline=white,width=6)
-                pen.line((87,96,98,96),white,4)
-            elif name=='Guests':
-                pen.ellipse((25,14,66,55),outline=white,width=7)
-                pen.arc((9,62,82,133),180,360,white,7)
-                pen.line((75,49,111,49),white,7)
-                pen.line((93,31,93,67),white,7)
-            elif name=='Sessions':
-                pen.rounded_rectangle((12,19,108,84),11,outline=white,width=7)
-                pen.line((60,84,60,101),white,7)
-                pen.line((36,101,84,101),white,7)
-            else:
-                pen.rounded_rectangle((23,10,97,109),10,outline=white,width=7)
-                for y0 in (36,58,80):pen.line((40,y0,79,y0),white,6)
-            mark=mark.resize((40,40),Image.Resampling.LANCZOS)
-        im.paste(mark,(x+7,y+9),mark)
-        d.text((x+49,(y+v)//2),('Устройства','Аккаунты','Сеансы','Журнал')[i],font=font(16,True),anchor='lm',fill='#f5f6f9')
+        ink='#151517' if i==focus else '#fafafa'
+        d.rounded_rectangle(RECT[i],radius=14,fill='#efeff2' if i==focus else '#1b1c1f')
+        im.paste(ink,(x+62,y+12,x+90,y+40),symbol(i))
+        d.text((x+76,y+55),label,font=font(16,True),anchor='mm',fill=ink)
+        if amount:
+            value=str(min(99,amount)) if amount<=99 else '99+'
+            w=max(20,round(d.textlength(value,font=font(12)))+12)
+            d.rounded_rectangle((u-9-w,y+8,u-10,y+27),10,fill='#36383c')
+            d.text((u-9-w//2,y+17),value,font=font(12),anchor='mm',fill='#eeeeee')
     return im
 
 def knob(name):
@@ -80,7 +85,7 @@ def main():
             if choice==4:return 0
             if choice not in (0,1,2,5):raise ValueError('bad selection')
             focus=-1
-            folder=HOME/'apps'/('Guard' if choice==0 else 'Guests' if choice==5 else APPS[choice])
+            folder=HOME/'apps'/{0:'Guard',1:'Guests',2:'Sessions',5:'Guests'}[choice]
             process=subprocess.Popen([sys.executable,'-B',str(folder/'main.py')]+(['--accounts'] if choice==5 else []),cwd=folder,close_fds=True)
             try:
                 while True:

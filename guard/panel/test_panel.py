@@ -66,7 +66,18 @@ def check(root,device=True):
     import device_panel
     if not device:
         main.font=desk.font=lambda size,bold=False:ui.face(size,bold)
-    assert d.paint(0).size==(320,172) and [a for a,r in d.buttons()]==['devices','accounts','2','3','4']
+    assert d.paint(0).size==(320,172) and [a for a,r in d.buttons()]==['2','devices','accounts','3']
+    assert len(set((u-x,v-y) for x,y,u,v in main.RECT))==1
+    for i,(tag,rect) in enumerate(d.buttons()):
+        g=Gesture()
+        x,y=rect[:2]
+        for kind in ('down','up'):
+            hit=g.event(kind,x+76,y+39,1,1,d.buttons())
+        assert hit==tag
+        assert main.draw(i,1,2).getpixel((x+15,y+35))==(239,239,242)
+    assert main.draw(-1,1,0).getpixel((137,22))!=main.draw().getpixel((137,22))
+    assert main.draw(-1,0,1).getpixel((295,22))!=main.draw().getpixel((295,22))
+    assert main.draw().getpixel((160,86))==(0,0,0)
     replies=[]
     row=dict(id='synthetic',name='Notebook',state='active',mode='confirm',version=7,
              kind='windows',rights=['download'],volumes=['builtin'],ip='192.0.2.1',last_seen=0)
@@ -75,9 +86,9 @@ def check(root,device=True):
             return dict(ok=True,device=row,code='123456',count=1,index=0,request=False)
         replies.append(packet)
         return dict(ok=True)
-    assert d.buttons()[1][0]=='accounts'
+    assert d.buttons()[2][0]=='accounts'
     with patch.object(device_panel,'manage') as manager:
-        picks=iter(['clients','windows','unique','back'])
+        picks=iter(['windows','unique','back'])
         class Pad:
             def __init__(self):self.visible=False
             def reset(self,*a):self.given=False
@@ -95,6 +106,11 @@ def check(root,device=True):
             return dict(ok=True,clients=[dict(row,id='unique',connected=True)])
         device_panel.directory(NS(client=NS(_rpc=clients)),display,NS(rearm=lambda:None),Pad(),ui)
         assert manager.call_args.kwargs==dict(selected='unique')
+        picks=iter(['owner','hosts','back','back','guests'])
+        def empty_hosts(packet):
+            assert packet['action']=='hosts'
+            return dict(ok=True,hosts=[])
+        assert device_panel.directory(NS(client=NS(_rpc=empty_hosts)),display,NS(rearm=lambda:None),Pad(),ui,'accounts')=='guests'
     import local_cards
     from PIL import ImageDraw
     card_frames=[]

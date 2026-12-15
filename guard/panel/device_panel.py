@@ -11,7 +11,7 @@ RIGHTS={'download':'Скачать','upload':'Записать','delete':'Уда
 MODES={'confirm':'Свайп на KVM','auto':'iPhone · S3'}
 
 
-def directory(desk,display,touch,nav,screen):
+def directory(desk,display,touch,nav,screen,section='devices'):
     """Hosts are USB sources. Only clients have a revocable Storage binding."""
     def call(action,**args):
         r=desk.client._rpc(dict(op='devices',action=action,**args))
@@ -80,18 +80,32 @@ def directory(desk,display,touch,nav,screen):
             rows=call('label_host',host=host['id'],alias=alias,revision=host['revision'])['hosts']
             host=next(r for r in rows if r['id']==host['id'])
 
+    def hosts_menu():
+        index=0
+        while True:
+            hosts=call('hosts')['hosts']
+            pick=choose('Мои ПК',[(str(i),r['alias'] or r['name']) for i,r in enumerate(hosts)],index)
+            if pick=='back':return
+            index=int(pick)
+            profile(hosts[index])
+
     try:
         while True:
-            what=choose('Устройства',[('hosts','ПК с KVM · USB'),('clients','Доступ к файлам')])
-            if what=='back':return
-            if what=='hosts':
-                hosts=call('hosts')['hosts']
-                index=choose('ПК с KVM',[(str(i),r['alias'] or r['name']) for i,r in enumerate(hosts)])
-                if index!='back':
-                    profile(hosts[int(index)])
+            if section=='accounts':
+                role=choose('Аккаунты',[('owner','Владелец'),('guests','Гости')])
+                if role=='back':return
+                if role=='guests':return 'guests'
+                while True:
+                    item=choose('Владелец',[('hosts','Мои ПК'),('settings','Доступ к файлам')])
+                    if item=='back':break
+                    if item=='settings':manage(desk,display,touch,nav,screen,settings_only=True)
+                    else:hosts_menu()
                 continue
-            group=choose('Доступ к файлам',[('windows','Компьютеры'),('phone','Телефоны'),('settings','Настройки S3')])
-            if group=='back':continue
+            group=choose('Устройства',[('windows','Компьютеры'),('phone','Телефоны'),('hosts','Мои ПК · USB'),('settings','Доступ к файлам')])
+            if group=='back':return
+            if group=='hosts':
+                hosts_menu()
+                continue
             if group=='settings':
                 manage(desk,display,touch,nav,screen,settings_only=True)
                 continue

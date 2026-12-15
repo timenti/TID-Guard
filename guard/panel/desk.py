@@ -1,6 +1,6 @@
 import time,ipaddress,sqlite3
 from PIL import Image,ImageDraw
-from tid_home import draw,font,RECT
+from tid_home import draw,font,RECT,HOME_ACTIONS
 from approval import ApprovalClient,ApprovalError
 from loop import read_session
 from panel import wrap
@@ -79,11 +79,11 @@ class Desk:
             self.card=(i,info,now+(14 if i==2 else 22))
             break
     def view(self):
-        return self.card,self.log,self.pos,self.sub,self.live,self.offline
+        return self.card,self.log,self.pos,self.sub,self.live,self.offline,self.device_count
     def buttons(self):
         if self.card:return [('dismiss',TITLE),('show',(0,46,319,171))]
         if self.log:return [('home',TITLE),('prev',L),('next',R),('detail',(0,45,319,117))]
-        return list(zip(('devices','accounts','2','3','4'),RECT))
+        return list(zip(HOME_ACTIONS,RECT))
     def load(self,older=False):
         self.err=False
         try:
@@ -123,7 +123,7 @@ class Desk:
         return int(a)
     def paint(self,f):
         if not self.log and not self.card:
-            return draw(f).copy()
+            return draw(f,0 if self.offline else int(self.live),0 if self.offline else self.device_count).copy()
         im=Image.new('RGB',(320,172),'#07080a')
         d=ImageDraw.Draw(im)
         if self.card:
