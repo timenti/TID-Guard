@@ -95,6 +95,36 @@ def check(root,device=True):
             return dict(ok=True,clients=[dict(row,id='unique',connected=True)])
         device_panel.directory(NS(client=NS(_rpc=clients)),display,NS(rearm=lambda:None),Pad(),ui)
         assert manager.call_args.kwargs==dict(selected='unique')
+    import local_cards
+    from PIL import ImageDraw
+    card_frames=[]
+    class EntryPad:
+        def __init__(self,choices):self.choices=iter(choices)
+        def reset(self,*a,**kw):pass
+        def action(self,display,touch,gesture,keys,screen,view,image,*args):
+            action=next(self.choices)
+            assert action in dict(keys),action
+            if len(keys)<6 or action=='layout':card_frames.append(image.copy())
+            return action
+    with tempfile.TemporaryDirectory() as cards:
+        target=dict(id='a'*32,name='Мой ПК',alias='')
+        pin=list('abcdefghijkl')+['save']
+        def interact(steps):
+            pad=EntryPad(steps)
+            with patch.object(local_cards,'Notebook',lambda host:factory(host,Path(cards)/'data')),patch.object(time,'sleep',lambda n:None):
+                local_cards.accounts(target,display,NS(rearm=lambda:None),pad,ui)
+            assert not list(pad.choices)
+        factory=local_cards.Notebook
+        interact(['new','login','a','b','c','save','password','layout','p','save','save','go']+pin+pin+['back'])
+        interact(pin+['0','edit','password','c','d','save','save','back'])
+        record=factory(target['id'],Path(cards)/'data')
+        record.open(''.join(pin[:-1]))
+        assert record.rows==[dict(login='abc',password='cd')]
+        record.close()
+        if not device:
+            sheet=Image.new('RGB',(968,348),'#333')
+            for n,i in enumerate((0,1,3,4,5,6)):sheet.paste(card_frames[i],(324*(n%3),176*(n//3)))
+            sheet.save(Path(tempfile.gettempdir())/'TID-local-cards.png')
     inputs=iter([[(100,85)],[(186,60)],[(245,22)],[(42,100),(154,100),(260,100),(290,100)],
                  [(40,140)],[(150,100)],[(276,22)]])
     def read(*args):

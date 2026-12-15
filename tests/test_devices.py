@@ -135,9 +135,9 @@ class DeviceTest(unittest.TestCase):
     def test_local_host_labels(self):
         host='a'*32
         sources={host:dict(name='PC',disks=['C'])}
-        self.assertEqual(self.db.hosts(sources)['hosts'][0]['accounts'],[])
-        edit=dict(host=host,revision=0,alias='Студия',accounts=['Work','Personal'])
-        self.assertEqual(self.db.hosts(sources,edit)['hosts'][0]['accounts'],edit['accounts'])
+        self.assertNotIn('accounts',self.db.hosts(sources)['hosts'][0])
+        edit=dict(host=host,revision=0,alias='Студия')
+        self.assertEqual(self.db.hosts(sources,edit)['hosts'][0]['alias'],edit['alias'])
         self.assertFalse(self.db.panel(dict(action='directory'))['clients'])
         with self.assertRaises(ExchangeError):self.db.hosts(sources,edit)
         with self.assertRaises(ExchangeError):self.db.hosts({},dict(edit,revision=1))

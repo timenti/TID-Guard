@@ -71,7 +71,7 @@ class Devices:
               CREATE TABLE IF NOT EXISTS ended_requests(
                 device TEXT, attempt TEXT, expires INTEGER, PRIMARY KEY(device,attempt));
               CREATE TABLE IF NOT EXISTS host_labels(
-                host TEXT PRIMARY KEY, version INTEGER, alias TEXT, accounts TEXT);
+                host TEXT PRIMARY KEY, version INTEGER, alias TEXT);
               CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value INTEGER);
               INSERT OR IGNORE INTO settings VALUES('legacy',1);
               CREATE TABLE IF NOT EXISTS history(
@@ -100,20 +100,17 @@ class Devices:
             if edit is not None:
                 key=edit.get('host')
                 require(isinstance(key,str) and key in sources and re.fullmatch('[a-f0-9]{32}',key))
-                alias,accounts=edit.get('alias'),edit.get('accounts')
-                require(isinstance(accounts,list) and len(accounts)<=8)
-                for label in [alias]+accounts:
-                    require(isinstance(label,str) and label.isprintable() and len(label)<=48 and label.strip()==label)
-                require(all(accounts) and len(set(a.casefold() for a in accounts))==len(accounts))
+                alias=edit.get('alias')
+                require(isinstance(alias,str) and (not alias or alias.isprintable()) and len(alias)<=48 and alias.strip()==alias)
+                require(not (set(edit)-{'op','action','host','alias','revision'}))
                 row=db.execute('SELECT version FROM host_labels WHERE host=?',(key,)).fetchone()
                 version=row[0] if row else 0
                 require(edit.get('revision')==version)
-                db.execute('INSERT OR REPLACE INTO host_labels VALUES(?,?,?,?)',
-                           (key,version+1,alias,json.dumps(accounts)))
+                db.execute('INSERT OR REPLACE INTO host_labels(host,version,alias) VALUES(?,?,?)',
+                           (key,version+1,alias))
             saved={r['host']:r for r in db.execute('SELECT * FROM host_labels')}
             return dict(hosts=[dict(h,id=k,alias=saved[k]['alias'] if k in saved else '',
-                         revision=saved[k]['version'] if k in saved else 0,
-                         accounts=json.loads(saved[k]['accounts']) if k in saved else [])
+                         revision=saved[k]['version'] if k in saved else 0)
                          for k,h in sources.items()])
 
     @contextmanager
