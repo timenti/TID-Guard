@@ -74,9 +74,26 @@ class DeviceTest(unittest.TestCase):
         with self.assertRaises(ExchangeError): self.db.lookup(key['access'])
         self.assertIsNone(self.db.lookup('legacy',True))
 
+    def test_web_edit_requires_physical_decision(self):
+        key=self.phone()
+        original=self.db.lookup(key['access'])
+        for action in ('reject','expire'):
+            current=self.db.panel(dict(action='show'))['device']
+            req=self.db.owner(dict(action='edit',id=original['id'],version=current['version'],mode='auto',
+                                   rights=['delete'],volumes=['sd']),self.dirs)
+            self.assertTrue(self.db.panel(dict(action='show'))['editing'])
+            if action=='expire':
+                with patch('guard_devices.time.time',return_value=req['until']):
+                    self.db.panel(dict(action='show'))
+            else:self.decide('reject')
+            saved=self.db.panel(dict(action='show'))['device']
+            self.assertEqual(saved['state'],'blocked')
+            self.assertEqual(saved['rights'],original['rights'])
+            self.assertEqual(saved['volumes'],original['volumes'])
+
     def test_volume_binding(self):
         vid='host_'+'a'*32+'_c'
-        a=dict(id=vid,generation='b'*32,available=True,namespace_path='Portable KVM/PC/C')
+        a=dict(id=vid,generation='b'*32,available=True,computer='OFFICE',disk_label='C:',namespace_path='Portable KVM/OFFICE/C')
         b=dict(a,generation='d'*32)
         ns=object.__new__(KVMNamespace)
         ns.device={'volumes':[volume_key(a)]}
@@ -84,6 +101,7 @@ class DeviceTest(unittest.TestCase):
         self.assertFalse(ns.descriptors())
         b.update(a)
         self.assertEqual(ns.descriptors()[0]['id'],vid)
+        self.assertEqual(ns.descriptors()[0]['prefix'],'Portable KVM/OFFICE/C')
         a.update(id=vid[:-1]+'v2'+'c'*24)
         self.assertEqual(volume_key(a),volume_key(dict(a,generation='e'*32)))
 
@@ -113,12 +131,14 @@ class DeviceTest(unittest.TestCase):
         ticket=self.create('windows','confirm')
         did=ticket['id']
         mount=secrets.token_hex(16)
-        def request(action):
+        def request(action,mode='confirm',**extra):
             nonce,stamp=secrets.token_hex(16),int(time.time())
-            msg=f'TID1|{action}|{did}|{mount}|{nonce}|{stamp}|confirm'.encode()
+            msg=f'TID1|{action}|{did}|{mount}|{nonce}|{stamp}|{mode}'
+            if action=='settings':msg+='|'+str(extra['revision'])+'|'+','.join(sorted(set(extra['rights'])))
+            msg=msg.encode()
             proof=key.sign(msg,padding.PKCS1v15(),hashes.SHA256())
-            return dict(action=action,id=did,mode='confirm',mount=mount,nonce=nonce,stamp=stamp,
-                        proof=base64.b64encode(proof).decode())
+            return dict(action=action,id=did,mode=mode,mount=mount,nonce=nonce,stamp=stamp,
+                        proof=base64.b64encode(proof).decode(),**extra)
         send=lambda req:self.db.windows(req,'127.0.0.1')
         pair=request('pair')
         pair.update(ticket=ticket['ticket'],key=base64.b64encode(key.public_key().public_numbers().n.to_bytes(256,'big')).decode())
@@ -147,6 +167,33 @@ class DeviceTest(unittest.TestCase):
         with patch('guard_devices.time.time',return_value=pending['approval_until']):
             self.assertTrue(send(request('open'))['expired'])
             self.assertFalse(self.db.panel({'action':'show'})['request'])
+        for decision in ('reject','expire','withdraw','approve','reject'):
+            mount=secrets.token_hex(16)
+            before=send(request('preferences'))
+            mode='auto' if before['mode']=='confirm' else 'confirm'
+            rights=['upload','download'] if mode=='auto' else ['download']
+            packet=request('settings',mode,rights=rights,revision=before['revision'])
+            pending=send(packet)
+            self.assertEqual(pending['approval_until']-pending['server_time'],60)
+            show=self.db.panel({'action':'show'})
+            self.assertEqual(show['change'],dict(mode=mode,rights=sorted(rights)))
+            self.assertEqual(show['code'],pending['code'])
+            self.assertTrue(self.db.panel(dict(action='overview'))['request'])
+            self.assertTrue(send(request('decision'))['wait'])
+            for k in ('rights','mode'):self.assertEqual(send(request('preferences'))[k],before[k])
+            if decision=='expire':
+                with patch('guard_devices.time.time',return_value=pending['approval_until']):
+                    self.assertTrue(send(request('decision'))['expired'])
+                    with self.assertRaises(ExchangeError):
+                        self.db.panel(dict(action='approve',id=did,version=show['device']['version']))
+            elif decision=='withdraw':
+                self.assertEqual(send(request('withdraw'))['outcome'],'reject')
+            else:
+                self.decide(decision)
+                self.assertEqual(send(request('decision'))['outcome'],decision)
+            after=send(request('preferences'))
+            self.assertEqual(after['rights'],sorted(rights) if decision=='approve' else before['rights'])
+            self.assertEqual(after['mode'],mode if decision=='approve' else before['mode'])
         self.decide('revoke')
         with self.assertRaises(ExchangeError): send(request('lease'))
 
@@ -185,12 +232,15 @@ class DeviceTest(unittest.TestCase):
         self.assertNotIn('storage',check('GET','/',200))
         path='/kvm?delimiter=%2F&prefix=Portable%20KVM%2F'
         listing=check('GET',path,200)
+        self.assertIn('Portable KVM/KVM/',listing)
+        self.assertNotIn('Диски подключённого ПК',listing)
+        listing=check('GET',path+'KVM%2F',200)
         self.assertIn('Встроенный',listing)
         self.assertNotIn('SD-',listing)
         if os.environ.get('TID_RCLONE_TEST'):
             env={k:v for k,v in os.environ.items() if not k.startswith(('AWS_','RCLONE_'))}
             env.update(RCLONE_S3_ACCESS_KEY_ID=key['access'],RCLONE_S3_SECRET_ACCESS_KEY=key['secret'])
-            proc=subprocess.run([os.environ['TID_RCLONE_TEST'],'lsf',':s3:kvm/Portable KVM','--config','NUL' if os.name=='nt' else os.devnull,
+            proc=subprocess.run([os.environ['TID_RCLONE_TEST'],'lsf',':s3:kvm/Portable KVM/KVM','--config','NUL' if os.name=='nt' else os.devnull,
                 '--s3-endpoint',base,'--s3-force-path-style','--s3-no-check-bucket','--s3-provider','Other','--retries','1','--low-level-retries','1'],
                 env=env,capture_output=True,timeout=12)
             self.assertEqual(proc.returncode,0,proc.stderr[-260:])

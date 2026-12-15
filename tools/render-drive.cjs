@@ -10,8 +10,9 @@ const fs=require('node:fs'),{chromium}=require('playwright');
  await p.addScriptTag({content:src+`
  intro=false;dial=.68;elapsed=2;paint(0,.106);
  window.iconPNG=(size)=>{
-    const icon=surface(size,size,g=>{
-      g.scale(size/128,size/128);
+    const high=size*4;
+    const icon=surface(high,high,g=>{
+      g.scale(high/128,high/128);
       g.beginPath();g.roundRect(2,2,124,124,32);
       const gradient=g.createLinearGradient(10,0,110,128);
       gradient.addColorStop(0,'#383d47');gradient.addColorStop(1,'#090a0d');
@@ -21,7 +22,7 @@ const fs=require('node:fs'),{chromium}=require('playwright');
       g.strokeStyle='#ecf2ff';g.lineWidth=5;g.stroke();
       g.fillStyle='white';g.translate(30,48);g.scale(.68,.68);g.fill(logo)
     });
-    return icon.toDataURL()
+    return surface(size,size,g=>{g.imageSmoothingQuality='high';g.drawImage(icon,0,0,size,size)}).toDataURL()
  };
  window.housing=frame.toDataURL();window.lcd=frontMap;
 }

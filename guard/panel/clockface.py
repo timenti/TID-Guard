@@ -43,36 +43,51 @@ def digit(i):
 @lru_cache(maxsize=1)
 def date_font():
     return ImageFont.truetype('C:/Windows/Fonts/segoeui.ttf' if os.name=='nt' else '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',18)
-def connected(n):
+def caption(n,device=False):
     if not n:return ''
-    suffix='й' if 11<=n%100<=14 else 'е' if n%10==1 else 'я' if 2<=n%10<=4 else 'й'
-    return str(n)+' подключени'+suffix
-@lru_cache(maxsize=1)
-def caption_font():
-    return ImageFont.truetype('C:/Windows/Fonts/segoeuib.ttf' if os.name=='nt' else '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',14)
-@lru_cache(maxsize=3)
-def badge(count):
-    s=3
-    title=connected(count)
-    font=ImageFont.truetype(caption_font().path,14*s)
-    width=round(font.getlength(title)/s)+54
-    im=Image.new('L',(width*s,30*s))
+    forms=('устройство','устройства','устройств') if device else ('сессия','сессии','сессий')
+    index=2 if 11<=n%100<=14 else 0 if n%10==1 else 1 if 2<=n%10<=4 else 2
+    return str(n)+' '+forms[index]
+
+@lru_cache(maxsize=20)
+def badge(title,width,device):
+    s=2
+    im=Image.new('L',(width*s,60))
     d=ImageDraw.Draw(im)
-    d.rounded_rectangle((0,0,width*s-1,30*s-1),radius=15*s,fill=248)
-    d.rounded_rectangle((13*s,8*s,30*s,20*s),radius=3*s,outline=8,width=5)
-    d.line((21*s,20*s,21*s,22*s),fill=8,width=5)
-    d.line((17*s,22*s,26*s,22*s),fill=8,width=5)
-    d.text((37*s,14*s),title,font=font,anchor='lm',fill=8)
+    d.rounded_rectangle((0,0,width*s-1,59),radius=29,fill=248)
+    path='C:/Windows/Fonts/segoeuib.ttf' if os.name=='nt' else '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
+    for size in (28,26,24,22,20):
+        f=ImageFont.truetype(path,size)
+        if f.getlength(title)<width*s-66:break
+    x=round((width*s-f.getlength(title)-42)/2)
+    if device:
+        d.rounded_rectangle((x+5,14,x+26,45),radius=5,outline=8,width=3)
+        d.line((x+12,39,x+19,39),fill=8,width=3)
+    else:
+        d.rounded_rectangle((x,16,x+31,38),radius=5,outline=8,width=3)
+        d.line((x+16,38,x+16,44),fill=8,width=3)
+        d.line((x+8,44,x+23,44),fill=8,width=3)
+    d.text((x+42,28),title,font=f,anchor='lm',fill=8)
     return im.resize((width,30),Image.Resampling.LANCZOS)
-@lru_cache(maxsize=2)
-def clock(minute,count=0):
+
+def layout(a,b):
+    if a and b:return ((7,149),(164,149))
+    return ((7,306) if a else (7,0),(7,306) if b else (313,0))
+
+def frame(minute,count,devices,old=(0,0),t=1):
     dt=datetime.fromtimestamp(minute*60,ZONE)
     im=Image.new('L',(320,172))
     d=ImageDraw.Draw(im)
-    shift=18 if count else 0
-    if count:
-        pill=badge(count)
-        im.paste(pill,((320-pill.width)//2,5))
+    mix=lambda a,b:round(a+(b-a)*t)
+    shift=mix(18 if any(old) else 0,18 if count or devices else 0)
+    for i,((x0,w0),(x1,w1)) in enumerate(zip(layout(*old),layout(count,devices))):
+        x,w=mix(x0,x1),mix(w0,w1)
+        if w<2:continue
+        n=(count,devices)[i] or old[i]
+        pill=badge(caption(n,i==1),max(149,w),i==1)
+        if w<149:
+            pill=pill.crop(((149-w)//2,0,(149-w)//2+w,30)).point(lambda c:c*w/149)
+        im.paste(pill,(x,5))
     digits=dt.strftime('%H%M')
     widths=[44 if c=='1' else 62 for c in digits]
     x=(320-sum(widths)-28)//2
@@ -89,3 +104,17 @@ def clock(minute,count=0):
     label=f'{DAYS[dt.weekday()]}, {dt.day} {MONTHS[dt.month-1]}'
     d.text((160,134+shift),label,font=date_font(),anchor='mm',fill=185)
     return im.convert('RGB')
+
+@lru_cache(maxsize=3)
+def clock(minute,count=0,devices=0):
+    return frame(minute,count,devices)
+
+def transition(display,minute,old,new):
+    import time
+    if tuple(map(bool,old))!=tuple(map(bool,new)):
+        start=time.monotonic()
+        for i in range(1,8):
+            t=i/8
+            display.show(frame(minute,*new,old,t*t*(3-2*t)))
+            time.sleep(max(0,start+.023*i-time.monotonic()))
+    display.show(clock(minute,*new))

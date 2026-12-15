@@ -13,6 +13,27 @@ else {
 if (!$Prebuilt) {
 $files=@('Remote-Drive.ps1','Storage\PortableKVM.Common.ps1','Storage\Install-PortableKVM.ps1')
 $resources=@($files | ForEach-Object { "/resource:$(Join-Path $PSScriptRoot $_),$(Split-Path $_ -Leaf)" })
+$sdk=Join-Path ([IO.Path]::GetTempPath()) ('TidWebView-'+[guid]::NewGuid().ToString('N'))
+[IO.Directory]::CreateDirectory($sdk)|Out-Null
+try {
+$zip=Join-Path $sdk 'sdk.zip'
+$uri='https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3537.50/microsoft.web.webview2.1.0.3537.50.nupkg'
+if ($env:TID_WEBVIEW_PACKAGE) {Copy-Item -LiteralPath $env:TID_WEBVIEW_PACKAGE -Destination $zip}
+else {(New-Object Net.WebClient).DownloadFile($uri,$zip)}
+if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne '5EA526BBD728ADDA0DA4D31219267E96460494A427E4894C4E09D9F320F4B9AA') {throw 'WebView2 package mismatch'}
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$package=[IO.Compression.ZipFile]::OpenRead($zip)
+$parts=@('lib/net462/Microsoft.Web.WebView2.Core.dll','lib/net462/Microsoft.Web.WebView2.WinForms.dll','runtimes/win-x64/native/WebView2Loader.dll','LICENSE.txt','NOTICE.txt')
+try{
+    foreach ($part in $parts){
+        $local=Join-Path $sdk (Split-Path $part -Leaf)
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($package.GetEntry($part),$local)
+        $resources+="/resource:$local,$(Split-Path $part -Leaf)"
+    }
+} finally {$package.Dispose()}
+$model=Join-Path $PSScriptRoot 'tid-shell.js'
+if (!(Test-Path -LiteralPath $model)) {$model=Join-Path $PSScriptRoot '..\guard\web\assets\tid-shell.js'}
+$resources+="/resource:$model,model.js"
 $compiler=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $meta=Join-Path $env:WINDIR 'System32\WinMetadata'
 $lib=Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL'
@@ -20,9 +41,16 @@ $refs=@("$meta\Windows.Security.winmd","$meta\Windows.Foundation.winmd")
 foreach ($name in 'System.Runtime','System.Runtime.WindowsRuntime') {
     $refs+=(Get-ChildItem "$lib\$name\*\$name.dll" | Select-Object -First 1).FullName
 }
+$refs+=@("$sdk\Microsoft.Web.WebView2.Core.dll","$sdk\Microsoft.Web.WebView2.WinForms.dll")
 $refs=@($refs|ForEach-Object { "/reference:$_" })
 & $compiler @refs @resources "/win32icon:$PSScriptRoot\Drive.ico" "/resource:$PSScriptRoot\Housing.png,Housing.png" /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ /reference:System.Web.Extensions.dll /reference:System.Security.dll /reference:System.Net.Http.dll "/out:$target" (Join-Path $PSScriptRoot 'TIDDrive.cs')
 if ($LASTEXITCODE) {throw 'Не удалось собрать TID Drive. Закройте предыдущую версию.'}
+} finally {
+    foreach ($part in @($parts)+@('sdk.zip')){
+        if ($part){[IO.File]::Delete((Join-Path $sdk (Split-Path $part -Leaf)))}
+    }
+    [IO.Directory]::Delete($sdk)
+}
 if ($BuildOnly) {return}
 }
 if ($Prebuilt -and !$Install) {throw 'Expected interactive install.'}

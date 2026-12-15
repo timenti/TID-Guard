@@ -26,9 +26,8 @@ from exchange_s3 import (EMPTY_MD5, S3Error, _decode, check_conditions, child,
 
 BUCKET = 'kvm'
 DEVICE = 'Portable KVM'
-BUILTIN_ROOT = DEVICE + '/Встроенный накопитель'
-SD_ROOT = DEVICE + '/SD-карта'
-HOST_ROOT = DEVICE + '/Диски подключённого ПК'
+BUILTIN_ROOT = DEVICE + '/KVM/Встроенный накопитель'
+SD_ROOT = DEVICE + '/KVM/SD-карта'
 COPY_PART_BYTES = 8 * 1024 * 1024
 MAX_LIST_SCAN = 100000
 WRITE_POLICY_METADATA = 'nanokvm-write-policy'
@@ -126,11 +125,10 @@ class KVMNamespace:
             elif item['id'] == 'sd':
                 prefix = SD_ROOT
             else:
-                prefix = item.get('namespace_path')
-                if not prefix:
-                    if not item.get('host_label') or not item.get('disk_label'):
-                        continue
-                    prefix = HOST_ROOT + '/' + item['host_label'] + '/' + item['disk_label']
+                from exchange_volumes import pc_folder
+                letter = str(item.get('disk_label') or '').rstrip(':').upper()
+                if not re.fullmatch('[A-Z]',letter):continue
+                prefix = DEVICE + '/' + pc_folder(item) + '/' + letter
             prefix = keyname(prefix.rstrip('/'))
             if not prefix.startswith(DEVICE + '/') or any(x['prefix'] == prefix for x in result):
                 fail('invalid_volume', 'Недопустимый или повторяющийся путь накопителя')
@@ -154,7 +152,7 @@ class KVMNamespace:
 
     @staticmethod
     def _virtual_paths(descriptors):
-        paths = {DEVICE, HOST_ROOT}
+        paths = {DEVICE}
         for item in descriptors:
             components = item['prefix'].split('/')
             paths.update('/'.join(components[:n]) for n in range(1, len(components) + 1))

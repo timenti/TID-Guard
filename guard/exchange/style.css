@@ -353,3 +353,41 @@ progress::-moz-progress-bar{background:#d6d6da;border-radius:10px}
 #phone-pane .pair-editor .device-choices input[type=checkbox]{width:30px}
 #phone-pane .device-choices input[type=checkbox]:before{transform:translateX(-7px)}
 #phone-pane .device-choices input[type=checkbox]:checked:before{transform:translateX(7px)}
+
+/* Pairing and device management */
+#phone-pane .tid-devices:is(.device-list,.pair-editor:not(.approval-stage)){width:min(100%,830px);margin-inline:auto;gap:22px}
+#phone-pane .pair-editor>.device-name,#phone-pane .pair-editor>.mode-field{display:grid;align-content:start;gap:10px;font-size:14px;font-weight:600;align-self:start;min-width:0}
+#phone-pane .pair-editor:has(.mode-field){grid-template-columns:minmax(0,2fr) minmax(0,3fr);column-gap:28px}
+#phone-pane .device-name input:not([type=checkbox]){text-align:center;height:48px}
+#phone-pane .mode-tabs{display:grid;grid-template-columns:repeat(3,1fr);height:48px;background:#1a1c20;border-radius:14px;position:relative;touch-action:pan-y;padding:4px;isolation:isolate;user-select:none}
+#phone-pane .mode-tabs:before{content:'';position:absolute;inset:4px auto 4px 4px;width:calc((100% - 8px)/3);background:#f2f4f8;border-radius:10px;transform:translateX(calc(var(--pos)*100%));transition:transform .19s ease;z-index:-1}
+#phone-pane .mode-tabs button{font:inherit;font-size:13px;font-weight:600;line-height:1.1;min-width:0;min-height:0;color:#c0c5d0;background:none;border:0;padding:0 3px;box-shadow:none;cursor:pointer}
+#phone-pane .mode-tabs button[aria-pressed=true]{color:#111316}
+#phone-pane .mode-field .setup-note{font-size:13px;line-height:1.4;min-height:2.8em;font-weight:400;margin:0}
+#phone-pane .access-grid{display:grid;grid-template-columns:1fr 1fr;gap:36px}
+#phone-pane .access-grid .device-choices{display:flex;flex-direction:column;align-items:stretch}
+#phone-pane .access-grid .device-choices label:has(input){width:100%;margin:0;gap:12px;min-height:44px;font-size:14px}
+#phone-pane .access-grid legend{font-size:13px;color:#929aaa;padding:0;margin:0 0 6px}
+#phone-pane .access-grid label:has(input:checked){color:#fff}
+#phone-pane .tid-devices.device-list{display:flex;flex-direction:column;gap:0}
+#phone-pane .device-list article{display:grid;align-items:center;gap:20px;grid-template-columns:94px minmax(0,1fr) auto;padding:24px 0;border-bottom:1px solid #ffffff1a}
+#phone-pane .device-list article .product{width:94px;height:66px}
+#phone-pane .device-list :is(.device-title,.device-actions,.device-tools){display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#phone-pane .device-title strong{font-size:18px;overflow-wrap:anywhere;letter-spacing:-.3px}
+#phone-pane .device-status{font-size:12px;color:#c4c9d2;background:#24262c;padding:4px 10px;border-radius:20px}
+#phone-pane .device-status.online{color:#91e7c7;background:#17302b}
+#phone-pane .device-list .setup-note{font-size:13px;line-height:1.55;color:#a6acb9;overflow-wrap:anywhere;margin:7px 0 10px}
+#phone-pane .device-list .connection-option{display:inline-flex;width:auto;min-width:0;min-height:40px;padding:8px 15px;justify-content:center;text-align:center;border-radius:12px;font-size:14px;font-weight:500;line-height:1.2;color:white;border:1px solid #ffffff1c;background:#202226;box-shadow:none}
+#phone-pane .device-list .connection-option:hover{background:#32353c}
+#phone-pane .device-list .device-actions button:last-child{color:#ffa097}
+#phone-pane .device-tools{padding-bottom:18px;border-bottom:1px solid #ffffff24}
+#phone-pane .device-tools button:last-child{margin-left:auto}
+#phone-pane .device-list details{background:none;border:none;padding:0;margin:0}
+#phone-pane .device-list summary{cursor:pointer;font-size:14px;padding:6px 0;color:#e3e6ee}
+@container(max-width:740px){
+ #phone-pane .device-list article{grid-template-columns:72px minmax(0,1fr);gap:10px}
+ #phone-pane .device-list article .product{width:70px}
+ #phone-pane .device-list .device-actions{grid-column:1/-1}
+ #phone-pane .pair-editor:has(.mode-field),#phone-pane .access-grid{grid-template-columns:minmax(0,1fr);gap:10px}
+ #phone-pane .tid-devices.pair-editor>.mode-field,#phone-pane .tid-devices.pair-editor>.device-name{grid-column:1/-1}
+}

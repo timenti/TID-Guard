@@ -68,7 +68,7 @@ def check(root,device=True):
         main.font=desk.font=lambda size,bold=False:ui.face(size,bold)
     assert d.paint(5).size==(320,172) and d.buttons()[5][0]=='devices'
     replies=[]
-    row=dict(id='synthetic',name='Notebook',state='pending',mode='confirm',version=7,
+    row=dict(id='synthetic',name='Notebook',state='active',mode='confirm',version=7,
              kind='windows',rights=['download'],volumes=['builtin'],ip='192.0.2.1',last_seen=0)
     def local(packet):
         if packet['action']=='show':
@@ -91,6 +91,20 @@ def check(root,device=True):
     device_panel.manage(NS(client=NS(_rpc=local)),NS(show=render),NS(rearm=lambda:None),c,ui)
     assert len(replies)==1 and replies[0]['action']=='rights' and replies[0]['version']==7
     assert replies[0]['rights']==['download','upload']
+    replies.clear()
+    from clockface import caption,clock,layout
+    assert caption(11)=='11 сессий' and caption(22,True)=='22 устройства'
+    assert layout(0,1)[1][1]==306 and layout(1,1)[0][1]==149
+    for values in ((1,1),(0,0),(1,0),(0,1)):assert clock(100,*values).size==(320,172)
+    def proposal(packet):
+        if packet['action']=='show':
+            return dict(ok=True,device=dict(row,approval_until=time.time()+60),code='123456',
+                        change=dict(mode='auto',rights=['download','delete']),count=1,index=0,request=True)
+        return local(packet)
+    inputs=iter([[(240,140)],[(240,140)],[(150,100)],[(240,140)],
+                 [(42,100),(154,100),(260,100),(290,100)],[(270,21)]])
+    device_panel.manage(NS(client=NS(_rpc=proposal)),NS(show=render),NS(rearm=lambda:None),c,ui)
+    assert replies==[dict(op='devices',action='approve',id='synthetic',version=7)]
     replies.clear()
     def physical(packet):
         if packet['action']=='storage_info':

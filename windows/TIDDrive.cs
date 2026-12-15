@@ -19,8 +19,8 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 using Windows.Security.Credentials.UI;
 
-[assembly: AssemblyTitle("TID Drive")]
-[assembly: AssemblyVersion("0.5.8.0")]
+[assembly: AssemblyTitle("Tid Drive")]
+[assembly: AssemblyVersion("0.6.0.0")]
 sealed class TIDDrive : Form {
     public sealed class Profile {
         public string id, endpoint, region, mode;
@@ -32,6 +32,9 @@ sealed class TIDDrive : Form {
     sealed class Reply {
         public string code, mode, access, secret;
         public long expires;
+        public string[] rights;
+        public int revision;
+        public string outcome;
         public bool wait,expired;
         public long approval_until,server_time;
     }
@@ -55,13 +58,18 @@ sealed class TIDDrive : Form {
         byte[] raw=ProtectedData.Unprotect(File.ReadAllBytes(FileName),null,DataProtectionScope.CurrentUser);
         return Json.Deserialize<Profile>(Encoding.UTF8.GetString(raw));
     }
-    static async Task<Reply> Request(Profile p,string action,string mount,string ticket=null) {
+    static async Task<Reply> Request(Profile p,string action,string mount,string ticket=null,string proposed=null,string[] rights=null,int revision=0) {
         long stamp=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         string nonce=RandomId();
         string message=String.Join("|","TID1",action,p.id,mount,nonce,stamp.ToString(),p.mode);
         var body=new Dictionary<string,object> {
             {"id",p.id},{"stamp",stamp},{"action",action},{"mode",p.mode},{"nonce",nonce},{"mount",mount}
         };
+        if(action=="settings"){
+            body["mode"]=proposed;body["rights"]=rights;body["revision"]=revision;
+            message=String.Join("|","TID1",action,p.id,mount,nonce,stamp.ToString(),proposed,revision.ToString(),
+                String.Join(",",rights.Distinct().OrderBy(x=>x,StringComparer.Ordinal)));
+        }
         using (var key=CngKey.Open("TID-"+p.id,Platform))
         using (var rsa=new RSACng(key)) {
             body["proof"]=Convert.ToBase64String(rsa.SignData(Encoding.ASCII.GetBytes(message), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
@@ -100,7 +108,7 @@ sealed class TIDDrive : Form {
         // The Windows AWS SDK process launcher misparses a quoted path with spaces.
         // Set the protected installation directory explicitly and avoid PATH lookup.
         File.WriteAllText(ini,"[tid]\ncredential_process = .\\TIDDrive.exe --lease\n", new UTF8Encoding(false));
-        string args="mount \":s3:kvm/Portable KVM\" "+drive+@" --config NUL --network-mode --volname \\TID-Guard\KVM "+
+        string args="mount \":s3:kvm/Portable KVM\" "+drive+@" --config NUL --network-mode --volname \\"+Regex.Replace(new Uri(p.endpoint).IdnHost,@"[^a-zA-Z0-9._-]","-")+@"\KVM "+
             "--s3-provider Other --s3-profile tid --s3-env-auth --s3-endpoint "+p.endpoint+" --s3-region "+p.region+
             " --s3-force-path-style --s3-directory-markers --s3-no-check-bucket --s3-sign-accept-encoding=false"+
             " --header-upload \"X-Amz-Meta-Nanokvm-Write-Policy: versioned-v1\" --vfs-cache-mode off --dir-cache-time 5s --no-console";
@@ -120,7 +128,7 @@ sealed class TIDDrive : Form {
     readonly Label title=new DriveLabel {Left=12,Top=239,Width=438,Height=46,TextAlign=ContentAlignment.MiddleCenter,Font=new Font("Segoe UI Semibold",18)};
     readonly TextBox invite=new TextBox {Left=42,Top=376,Width=218,MaxLength=4096,UseSystemPasswordChar=true,BorderStyle=BorderStyle.None,ForeColor=Color.White,BackColor=Color.FromArgb(30,33,39)};
     readonly Button connect=new ActionKey(30,424,402,true);
-    readonly Button remove=new ActionKey(30,364,402,false){Text="Забыть устройство"};
+    readonly Button remove=new ActionKey(30,364,235,false){Text="Забыть устройство"};
     readonly Button paste=new ActionKey(288,362,144,false){Text="Вставить код"};
     readonly Panel field=new CodeField {Left=30,Top=362,Width=247,Height=48,BackColor=Ink};
     CancellationTokenSource active;
@@ -131,6 +139,142 @@ sealed class TIDDrive : Form {
     readonly LinkLabel terms=new LinkLabel{Top=363,Left=30,Width=402,Height=35,Text="Условия использования WinFsp",LinkColor=Color.LightSteelBlue,TextAlign=ContentAlignment.MiddleCenter,Visible=false};
     TaskCompletionSource<bool> driverConsent;
     static readonly Color Ink=Color.FromArgb(14,15,18);
+    readonly Button settings=new ActionKey(277,364,155,false){Text="Настройки",Visible=false};
+    readonly Button details=new ActionKey(382,380,50,false){Text="ⓘ",AccessibleName="Об обновлении",Visible=false};
+    NotifyIcon tray;
+    string mapped;
+    bool modal;
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd,int attr,ref int value,int size);
+    protected override void OnHandleCreated(EventArgs e){
+        base.OnHandleCreated(e);
+        int round=2;
+        try{if(DwmSetWindowAttribute(Handle,33,ref round,4)==0)return;}catch{}
+        SizeChanged+=delegate{RoundWindow();};RoundWindow();
+    }
+    void RoundWindow(){
+        int w=ClientSize.Width,h=ClientSize.Height,d=Math.Max(16,w/21);
+        if(w<d||h<d)return;
+        using(var path=new GraphicsPath()){
+            path.AddArc(0,0,d,d,180,90);path.AddArc(w-d,0,d,d,270,90);
+            path.AddArc(w-d,h-d,d,d,0,90);path.AddArc(0,h-d,d,d,90,90);path.CloseFigure();
+            Region=new Region(path);
+        }
+    }
+    void Reveal(){Show();WindowState=FormWindowState.Normal;Activate();}
+    void SetupTray(){
+        var menu=new ContextMenuStrip{BackColor=Ink,ForeColor=Color.White,ShowImageMargin=false,RenderMode=ToolStripRenderMode.System};
+        menu.Items.Add("Открыть диск",null,delegate{if(mapped!=null)Process.Start("explorer.exe",mapped+"\\");else Reveal();});
+        menu.Items.Add("Настройки",null,async delegate{Reveal();if(settings.Visible)await Preferences();});
+        menu.Items.Add("Отключить",null,delegate{if(!modal){Stop();Reveal();}});
+        menu.Items.Add("Выйти",null,delegate{Reveal();Close();});
+        tray=new NotifyIcon{Icon=Icon,Text="Tid Drive",ContextMenuStrip=menu,Visible=true};
+        tray.DoubleClick+=delegate{Reveal();};
+        FormClosed+=delegate{tray.Dispose();menu.Dispose();};
+    }
+    Panel Sheet(){
+        var sheet=new Panel{BackColor=Ink,Dock=DockStyle.Fill};
+        Controls.Add(sheet);sheet.BringToFront();sheet.MouseDown+=Drag;
+        return sheet;
+    }
+    static void LabelAt(Panel parent,string value,int y,int h,float size,bool bold){
+        parent.Controls.Add(new DriveLabel{Left=20,Width=422,Top=y,Height=h,Text=value,TextAlign=ContentAlignment.MiddleCenter,
+            Font=new Font(bold?"Segoe UI Semibold":"Segoe UI",size),ForeColor=bold?Color.White:Color.Silver});
+    }
+    void Fit(Panel sheet){
+        float factor=ClientSize.Width/462f;
+        foreach(Control item in sheet.Controls)item.Scale(new SizeF(factor,factor));
+    }
+    async Task<bool> Ask(string caption,string description,string yes){
+        var response=new TaskCompletionSource<bool>();
+        using(var sheet=Sheet()){
+            modal=true;
+            LabelAt(sheet,caption,146,52,17,true);LabelAt(sheet,description,207,80,11,false);
+            var ok=new ActionKey(237,326,195,true){Text=yes};
+            var cancel=new ActionKey(30,326,195,false){Text="Отмена"};
+            sheet.Controls.AddRange(new Control[]{ok,cancel});Fit(sheet);
+            cancel.Click+=delegate{response.TrySetResult(false);};
+            ok.Click+=delegate{response.TrySetResult(true);};
+            cancel.Focus();
+            try{return await response.Task;}finally{modal=false;}
+        }
+    }
+    async Task Preferences(){
+        if(modal||!File.Exists(FileName))return;
+        modal=true;
+        string attempt=RandomId();Profile profile=null;bool waiting=false;
+        string notice=null;
+        using(var sheet=Sheet()){
+            try{
+                LabelAt(sheet,"Настройки доступа",16,50,17,true);
+                LabelAt(sheet,"Загружаем права…",190,60,11,false);
+                var exit=new ActionKey(30,424,130,false){Text="Назад"};
+                var submit=new ActionKey(172,424,260,true){Text="Отправить на KVM"};
+                var result=new TaskCompletionSource<bool>();
+                profile=LoadProfile();
+                var current=await Request(profile,"preferences",attempt);
+                sheet.Controls[1].Dispose();
+                LabelAt(sheet,"Вход при повторном подключении",66,32,10,false);
+                string[] tags={"confirm","hello","auto"},labels={"Свайп","Hello","Без свайпа"};
+                var modes=new RadioButton[3];
+                for(int i=0;i<3;i++){
+                    var b=modes[i]=new RadioButton{Text=labels[i],Checked=tags[i]==current.mode,Appearance=Appearance.Button,
+                        FlatStyle=FlatStyle.Flat,Left=30+i*136,Top=104,Width=130,Height=42,TextAlign=ContentAlignment.MiddleCenter,Cursor=Cursors.Hand};
+                    b.FlatAppearance.BorderColor=Color.FromArgb(65,67,73);b.FlatAppearance.CheckedBackColor=Color.FromArgb(66,72,87);
+                    sheet.Controls.Add(b);
+                }
+                string[] keys={"download","upload","mkdir","overwrite","delete"};
+                string[] names={"Скачивание файлов","Загрузка файлов","Создание папок","Замена файлов","Удаление файлов"};
+                var checks=new CheckBox[5];
+                for(int i=0;i<5;i++){
+                    checks[i]=new CheckBox{Left=42,Top=157+37*i,Width=374,Height=36,Text=names[i],
+                        Checked=current.rights.Contains(keys[i]),CheckAlign=ContentAlignment.MiddleRight,Cursor=Cursors.Hand};
+                    sheet.Controls.Add(checks[i]);
+                }
+                checks[3].CheckedChanged+=delegate{if(checks[3].Checked)checks[1].Checked=true;};
+                checks[1].CheckedChanged+=delegate{if(!checks[1].Checked)checks[3].Checked=false;};
+                LabelAt(sheet,"После свайпа на KVM диск отключится.\nЗавершите копирование перед изменением прав.",352,60,10,false);
+                sheet.Controls.AddRange(new Control[]{exit,submit});Fit(sheet);
+                exit.Click+=delegate{result.TrySetResult(false);};
+                submit.Click+=delegate{result.TrySetResult(true);};
+                if(!await result.Task)return;
+                string mode=tags[Array.FindIndex(modes,b=>b.Checked)];
+                string[] rights=keys.Where((x,i)=>checks[i].Checked).ToArray();
+                if(mode==current.mode&&rights.OrderBy(x=>x).SequenceEqual(current.rights.OrderBy(x=>x)))return;
+                submit.Enabled=exit.Enabled=false;
+                var reply=await Request(profile,"settings",attempt,null,mode,rights,current.revision);
+                waiting=true;
+                if(!Regex.IsMatch(reply.code??"","^[0-9]{6}$"))throw new InvalidDataException();
+                foreach(Control item in sheet.Controls)item.Visible=false;
+                var dial=new DeviceArt();sheet.Controls.Add(dial);
+                dial.Match(reply.code.Substring(0,3)+" "+reply.code.Substring(3));
+                dial.Countdown(reply.approval_until-reply.server_time);
+                LabelAt(sheet,"Подтвердите на KVM",246,50,17,true);
+                LabelAt(sheet,"Сверьте код и проверьте новые права.",304,54,11,false);
+                var cancel=new ActionKey(30,410,402,false){Text="Отменить запрос"};
+                bool cancelled=false;cancel.Click+=delegate{cancelled=true;cancel.Enabled=false;};
+                sheet.Controls.Add(cancel);
+                foreach(Control item in sheet.Controls)if(item.Visible)item.Scale(new SizeF(ClientSize.Width/462f,ClientSize.Width/462f));
+                do{
+                    await Task.Delay(900);
+                    reply=await Request(profile,cancelled?"withdraw":"decision",attempt);
+                }while(reply.wait&&!dial.Expired);
+                waiting=reply.wait;
+                if(reply.outcome=="approve"){
+                    Stop();profile.mode=reply.mode;Save(profile);notice="Настройки сохранены. Подключите диск снова.";
+                }else if(reply.expired||reply.wait)notice="Время истекло. Повторите запрос в настройках.";
+                else notice="Изменения отменены.";
+            }catch{notice="Проверьте соединение и настройки на KVM.";}
+            finally{
+                if(waiting)Withdraw(profile,attempt);
+                modal=false;
+                if(notice!=null)state.Text=notice;
+            }
+        }
+    }
+    static async void Withdraw(Profile p,string id){try{await Request(p,"withdraw",id);}catch{}}
     void Drag(object sender,MouseEventArgs ev){
         if(ev.Button!=MouseButtons.Left)return;
         var start=Cursor.Position;var origin=Location;
@@ -156,7 +300,7 @@ sealed class TIDDrive : Form {
     }
     public TIDDrive() : this(Installer) {}
     internal TIDDrive(bool setup) {
-        Text="TID Drive";
+        Text="Tid Drive";
         Font=new Font("Segoe UI",10.5f);
         BackColor=Color.FromArgb(14,15,18);
         ForeColor=Color.White;
@@ -168,10 +312,10 @@ sealed class TIDDrive : Form {
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         DoubleBuffered=true;
         MouseDown+=Drag;art.MouseDown+=Drag;title.MouseDown+=Drag;
-        closeButton.Click+=delegate {Close();};
+        closeButton.Click+=delegate {if(mapped!=null)Hide();else Close();};
         terms.LinkClicked+=delegate {Process.Start("https://github.com/winfsp/winfsp/blob/v2.2/License.txt");};
         MaximizeBox=false;
-        Controls.AddRange(new Control[]{closeButton,art,title,state,connect,terms});
+        Controls.AddRange(new Control[]{closeButton,art,title,state,connect,terms,details,settings});
         closeButton.BringToFront();
         connect.Click+=async delegate {
             if(driverConsent!=null){var accepted=driverConsent;accepted.TrySetResult(true);return;}
@@ -179,16 +323,20 @@ sealed class TIDDrive : Form {
             if(setup&&!installApproved)await Install();else await Toggle();
         };
         FormClosing+=delegate(object sender,FormClosingEventArgs e){
+            if(modal && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;return;}
             if(installing && e.CloseReason==CloseReason.UserClosing){
                 e.Cancel=true;
                 if(driverConsent!=null)driverConsent.TrySetResult(false);
                 else state.Text="Дождитесь завершения установки.";
             }
         };
+        Shown+=delegate{art.LiveModel();};
         if(setup){
             bool installed=File.Exists(Target);
-            title.Text=installed?"Обновить TID Drive":"TID Drive";
-            state.Text="Файлы NanoKVM в Проводнике Windows.\nДоступ к дискам выбирается в Storage.";
+            title.Text=installed?"Обновление Tid Drive":"Tid Drive";
+            state.Text="Версия 0.6.0";
+            details.Visible=true;connect.Width=340;
+            details.Click+=delegate{Process.Start("https://github.com/timenti/TID-Guard/releases/tag/v0.6.0");};
             connect.Text=installed?"Обновить":"Установить";
             connect.Top=380;
             ClientSize=new Size(462,458);
@@ -198,6 +346,8 @@ sealed class TIDDrive : Form {
     }
     void Ready(){
         installApproved=true;
+        details.Visible=false;connect.Width=(int)Math.Round(ClientSize.Width*402.0/462);
+        SetupTray();settings.Click+=async delegate{await Preferences();};
         art.Idle();
         Controls.AddRange(new Control[]{invite,field,paste,remove});
         invite.BringToFront();
@@ -212,16 +362,17 @@ sealed class TIDDrive : Form {
             } catch { state.Text="Не удалось вставить код. Попробуйте снова."; }
         };
 
-        remove.Click+=delegate {
-            if (MessageBox.Show("Удалить локальную привязку? Отзовите доступ также на KVM.",Text,MessageBoxButtons.YesNo)!=DialogResult.Yes) return;
+        remove.Click+=async delegate {
+            if (!await Ask("Забыть устройство?","Привязка удалится с этого компьютера.\nОтозвать доступ можно на KVM.","Забыть")) return;
             try {
                 var p=LoadProfile();
                 if (CngKey.Exists("TID-"+p.id,Platform)) using (var key=CngKey.Open("TID-"+p.id,Platform)) key.Delete();
                 File.Delete(FileName);
-                ResetUI();
-            } catch {
+                ResetUI();return;
+            } catch {}
+            {
                 state.Text="Не удалось удалить локальную привязку.";
-                if(File.Exists(FileName)&&MessageBox.Show("Убрать повреждённый профиль в резервную копию? Проверьте прежнюю привязку в «Моих устройствах».",Text,MessageBoxButtons.YesNo)==DialogResult.Yes){
+                if(File.Exists(FileName)&&await Ask("Сохранить копию?","Профиль повреждён. Сохранить его отдельно?","Сохранить")){
                     try{File.Move(FileName,FileName+"."+RandomId()+".bak");ResetUI();}catch{state.Text="Не удалось сохранить копию профиля.";}
                 }
             }
@@ -235,6 +386,7 @@ sealed class TIDDrive : Form {
     }
     async Task Install() {
         if(installing)return;
+        details.Visible=false;connect.Width=(int)Math.Round(ClientSize.Width*402.0/462);
         installing=true;connect.Enabled=false;connect.Text="Установка…";
         string temp=Path.Combine(Path.GetTempPath(),"TID-"+RandomId());
         try {
@@ -248,7 +400,7 @@ sealed class TIDDrive : Form {
             var start=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe"),
                 "-NoProfile -ExecutionPolicy RemoteSigned -File \""+Path.Combine(temp,"Remote-Drive.ps1")+"\" -Install -Prebuilt \""+Application.ExecutablePath+"\"")
                 {WorkingDirectory=temp,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true};
-            Step(2,"Подготовка");state.Text="Проверяем компоненты TID Drive.";
+            Step(2,"Подготовка");state.Text="Проверяем компоненты Tid Drive.";
             using(var child=Process.Start(start)) {
                 string line;
                 while((line=await child.StandardOutput.ReadLineAsync())!=null) {
@@ -277,12 +429,12 @@ sealed class TIDDrive : Form {
                         state.Text="Ожидаем завершения установки драйвера.";
                     }
                     if(line=="REBOOT"){state.Text="Завершите работу и перезагрузите Windows.\nЗатем снова запустите установщик.";title.Text="Нужна перезагрузка";connect.Visible=false;installing=false;return;}
-                    if(line=="SHORTCUT"){Step(97,"Почти готово");state.Text="Добавляем TID Drive в меню «Пуск».";}
+                    if(line=="SHORTCUT"){Step(97,"Почти готово");state.Text="Добавляем Tid Drive в меню «Пуск».";}
                 }
                 await Task.Run(()=>child.WaitForExit());
                 if(child.ExitCode!=0||!File.Exists(Target))throw new IOException();
             }
-            Step(100,"Готово");state.Text="TID Drive установлен.";
+            Step(100,"Готово");state.Text="Tid Drive установлен.";
             await Task.Delay(750);
             installing=false;connect.Enabled=true;
             float factor=ClientSize.Width/462f;
@@ -294,7 +446,7 @@ sealed class TIDDrive : Form {
             }
         } catch {
             terms.Visible=false;driverConsent=null;art.Idle();title.Text="Установка прервана";
-            state.Text="Проверьте интернет и установку WinFsp.\nЗакройте предыдущую версию TID Drive.\nЗапустите установщик без прав администратора.";
+            state.Text="Проверьте интернет и установку WinFsp.\nЗакройте предыдущую версию Tid Drive.\nЗапустите установщик без прав администратора.";
             connect.Text="Повторить";connect.Enabled=true;
         } finally {
             installing=false;
@@ -337,7 +489,7 @@ sealed class TIDDrive : Form {
         connect.Text="Подключить";
         bool known=File.Exists(FileName);
         title.Text=known?"Мой диск":"Подключить диск";
-        remove.Visible=remove.Enabled=known;
+        settings.Visible=remove.Visible=remove.Enabled=known;
         field.Visible=paste.Visible=invite.Visible=!known;
         state.Text=known?"Устройство сохранено в Windows.":"Storage → Подключения → Диск в Проводнике\nНажмите «Получить код», затем «Скопировать код».";
     }
@@ -361,7 +513,7 @@ sealed class TIDDrive : Form {
             !Regex.IsMatch(data.id??"","\\A[a-f0-9]{32}\\z") || !Regex.IsMatch(data.ticket??"","\\A[A-Za-z0-9_-]{43}\\z") ||
             !Regex.IsMatch(data.region??"","\\A[a-z0-9-]{1,48}\\z") || !new[]{"hello","confirm","auto"}.Contains(data.mode))
             throw new InvalidOperationException("Проверьте строку подключения.");
-        if (MessageBox.Show("Это адрес вашей KVM?\n"+uri.Authority,Text,MessageBoxButtons.YesNo)!=DialogResult.Yes)
+        if (!await Ask("Это адрес вашей KVM?",uri.Authority,"Подключить"))
             throw new OperationCanceledException();
         var p=new Profile {id=data.id,endpoint=uri.GetLeftPart(UriPartial.Authority),region=data.region,mode=data.mode};
         var args=new CngKeyCreationParameters {Provider=Platform,ExportPolicy=CngExportPolicies.None,KeyUsage=CngKeyUsages.Signing};
@@ -389,7 +541,7 @@ sealed class TIDDrive : Form {
         if (active!=null) {Stop();return;}
         if(art.Expired){ResetUI();if(!File.Exists(FileName))return;}
         if(!File.Exists(FileName)&&String.IsNullOrWhiteSpace(invite.Text)){state.Text="Сначала вставьте код из Storage.";return;}
-        field.Visible=paste.Visible=invite.Visible=remove.Visible=false;
+        field.Visible=paste.Visible=invite.Visible=remove.Visible=settings.Visible=false;
         art.Idle();active=new CancellationTokenSource();
         var token=active.Token;
         remove.Enabled=false;
@@ -403,7 +555,7 @@ sealed class TIDDrive : Form {
             var info=await Request(p,"status",mount);
             if (info.mode!=p.mode) {p.mode=info.mode;if(!fresh)Save(p);}
             if (p.mode=="hello") {
-                var verifier=UserConsentVerifier.RequestVerificationAsync("Открыть TID Drive");
+                var verifier=UserConsentVerifier.RequestVerificationAsync("Открыть Tid Drive");
                 while (verifier.Status==Windows.Foundation.AsyncStatus.Started) await Task.Delay(150,token);
                 if (verifier.Status!=Windows.Foundation.AsyncStatus.Completed || verifier.GetResults()!=UserConsentVerificationResult.Verified)
                     throw new InvalidOperationException("Windows Hello не подтвердил вход.");
@@ -424,7 +576,7 @@ sealed class TIDDrive : Form {
             }
             token.ThrowIfCancellationRequested();
             if(fresh){Save(p);paired=true;}
-            art.Idle();title.Text="TID Drive";
+            art.Idle();title.Text="Tid Drive";
             state.Text="Подключаем диск…";
             string letter=Letter();
             worker=StartDrive(p,mount,letter);
@@ -433,6 +585,7 @@ sealed class TIDDrive : Form {
             connect.Text="Отключить"; title.Text="Диск "+letter;
             state.Text="Диск "+letter+" подключён. Дождитесь окончания копирования перед выходом или блокировкой.";
             Process.Start("explorer.exe",letter+"\\");
+            mapped=letter;settings.Visible=true;Hide();
             while (!worker.HasExited) {
                 await Task.Delay(15000,token);
                 var status=await Request(p,"status",mount);
@@ -445,6 +598,7 @@ sealed class TIDDrive : Form {
           catch (Exception) { message="Не удалось подключиться. Проверьте адрес, сеть и права."; }
         finally {
             Stop();
+            mapped=null;
             if (worker!=null) {worker.Dispose();worker=null;}
             if (p!=null){
                 if(fresh&&!paired)DiscardAttempt(p,mount);
@@ -466,9 +620,16 @@ sealed class TIDDrive : Form {
         }
         bool first;
         using (var mutex=new Mutex(true,@"Local\TID-Drive-User",out first)) {
-            if (!first) { MessageBox.Show("TID Drive уже запущен.","TID Drive");return 1;}
-            Application.EnableVisualStyles();
-            Application.Run(new TIDDrive());
+            using(var signal=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\TidDriveShow")){
+                if(!first){signal.Set();return 0;}
+                try{SetProcessDpiAwarenessContext(new IntPtr(-4));}catch{}
+                Application.EnableVisualStyles();
+                var form=new TIDDrive();
+                using(var timer=new System.Windows.Forms.Timer{Interval=400}){
+                    timer.Tick+=delegate{if(signal.WaitOne(0))form.Reveal();};
+                    timer.Start();Application.Run(form);
+                }
+            }
         }
         return 0;
     }
@@ -548,6 +709,14 @@ sealed class DeviceArt : Control {
     string digits="";
     public void Match(string value){digits=value;Invalidate();}
     public bool Expired {get{return end>=0&&clock.Elapsed.TotalSeconds>=end;}}
+    Control live;
+    public void LiveModel(){
+        if(live!=null||IsDisposed)return;
+        try{OfflineModel.Init();OfflineModel.Open(this,delegate(Control modelView){
+            if(IsDisposed){modelView.Dispose();return;}
+            live=modelView;live.Visible=end<0&&progress<0;
+        });}catch{ /* Keep the native LCD when Edge is unavailable. */ }
+    }
     public DeviceArt(){
         SetBounds(16,45,430,190);DoubleBuffered=true;TabStop=false;
         using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Housing.png"))
@@ -559,9 +728,10 @@ sealed class DeviceArt : Control {
             Invalidate();
         };
     }
-    public void Idle(){digits="";end=-1;progress=-1;shown=0;pulse.Stop();Invalidate();}
-    public void Progress(int value){end=-1;progress=value;pulse.Start();Invalidate();}
+    public void Idle(){if(live!=null)live.Visible=true;digits="";end=-1;progress=-1;shown=0;pulse.Stop();Invalidate();}
+    public void Progress(int value){if(live!=null)live.Visible=false;end=-1;progress=value;pulse.Start();Invalidate();}
     public void Countdown(long seconds){
+        if(live!=null)live.Visible=false;
         double next=clock.Elapsed.TotalSeconds+Math.Min(60,Math.Max(0,seconds));
         if(end<0||next<end)end=next;
         progress=-1;pulse.Start();Invalidate();
@@ -615,5 +785,57 @@ sealed class DeviceArt : Control {
                 g.DrawLine(value,87,136,87+140*(float)(timer?secs/60:shown/100),136);
             }
         }
+    }
+}
+
+static class OfflineModel {
+    static string folder;
+    static byte[] Embedded(string name){
+        using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
+        using(var raw=new MemoryStream()){stream.CopyTo(raw);return raw.ToArray();}
+    }
+    public static void Init(){
+        if(folder!=null)return;
+        AppDomain.CurrentDomain.AssemblyResolve+=delegate(object sender,ResolveEventArgs args){
+            string name=new AssemblyName(args.Name).Name;
+            if(name!="Microsoft.Web.WebView2.WinForms"&&name!="Microsoft.Web.WebView2.Core")return null;
+            return Assembly.Load(Embedded(name+".dll"));
+        };
+        folder=Path.Combine(Path.GetTempPath(),"TidModel-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        string file=Path.Combine(folder,"WebView2Loader.dll");
+        using(var fs=new FileStream(file,FileMode.CreateNew,FileAccess.Write)){
+            var data=Embedded("WebView2Loader.dll");fs.Write(data,0,data.Length);
+        }
+        AppDomain.CurrentDomain.ProcessExit+=delegate{try{File.Delete(file);Directory.Delete(folder);}catch{}};
+    }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    public static async void Open(Control parent,Action<Control> ready){
+        Microsoft.Web.WebView2.WinForms.WebView2 view=null;
+        try{
+            Microsoft.Web.WebView2.Core.CoreWebView2Environment.SetLoaderDllFolderPath(folder);
+            var env=await Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync(null,
+              Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TID Guard","Art"));
+            if(parent.IsDisposed)return;
+            view=new Microsoft.Web.WebView2.WinForms.WebView2{Dock=DockStyle.Fill,DefaultBackgroundColor=Color.FromArgb(14,15,18),TabStop=false};
+            parent.Controls.Add(view);view.Visible=false;
+            await view.EnsureCoreWebView2Async(env);
+            var web=view.CoreWebView2;
+            web.Settings.AreDevToolsEnabled=web.Settings.AreDefaultContextMenusEnabled=web.Settings.IsWebMessageEnabled=false;
+            web.Settings.IsZoomControlEnabled=web.Settings.AreBrowserAcceleratorKeysEnabled=false;
+            web.NavigationStarting+=delegate(object s,Microsoft.Web.WebView2.Core.CoreWebView2NavigationStartingEventArgs e){e.Cancel=e.Uri!="about:blank"&&!e.Uri.StartsWith("data:text/html");};
+            web.NewWindowRequested+=delegate(object s,Microsoft.Web.WebView2.Core.CoreWebView2NewWindowRequestedEventArgs e){e.Handled=true;};
+            var source=Encoding.UTF8.GetString(Embedded("model.js"));
+            source=source.Substring(0,source.IndexOf("let artwork,stop,teardown",StringComparison.Ordinal)).Replace("if(stage||notice){started=true","if(true){started=true");
+            string html=@"<!doctype html><meta charset=utf-8><meta http-equiv='Content-Security-Policy' content=""default-src 'none'; script-src 'unsafe-inline';style-src 'unsafe-inline';img-src data:""><style>
+html,body,.tid-cinema{width:100%;height:100%;overflow:hidden;margin:0;background:#0e0f12}
+.tid-cinema{touch-action:none;cursor:grab;outline:none;mask-image:linear-gradient(transparent,#000 9% 91%,transparent)}
+canvas{width:94%;aspect-ratio:1;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);mask-image:linear-gradient(90deg,transparent,#000 6% 94%,transparent)}
+</style><canvas></canvas><script type=module>"+source+"\nmotion(document.querySelector('canvas'));</script>";
+            web.NavigationCompleted+=delegate(object s,Microsoft.Web.WebView2.Core.CoreWebView2NavigationCompletedEventArgs e){
+                if(e.IsSuccess&&!parent.IsDisposed)ready(view);
+            };
+            web.NavigateToString(html);
+        }catch{if(view!=null)view.Dispose();}
     }
 }

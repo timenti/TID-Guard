@@ -234,8 +234,8 @@ class VolumeRegistry:
               'reason_code': status['reason_code'], 'api_base': '/api/volumes/sd',
               'generation': status.get('generation'), 'media_id': status.get('media_id'),
               'capabilities': SDStore.capabilities(status['available'], status['writable'])}
-        builtin['namespace_path'] = 'Portable KVM/Встроенный накопитель'
-        sd['namespace_path'] = 'Portable KVM/SD-карта'
+        builtin['namespace_path'] = 'Portable KVM/KVM/Встроенный накопитель'
+        sd['namespace_path'] = 'Portable KVM/KVM/SD-карта'
         return {'ok': True, 'default_volume': 'builtin', 'volumes': [builtin, sd] + self.hosts.describe()}
 
     def resolve(self, volume_id='builtin', *, generation=None, write=False):
@@ -271,3 +271,11 @@ class VolumeRegistry:
                 for previous in list(self.providers)[:-2]:
                     self.providers.pop(previous, None)
         return VolumeSelection('sd', status['generation'], provider)
+
+
+def pc_folder(item):
+    raw = str(item.get('computer') or item.get('host_label') or 'ПК')
+    name = re.sub(r'[^\w. -]', '_', raw, flags=re.UNICODE).strip('. ')[:52].rstrip('. ') or 'ПК'
+    if name.split('.')[0].casefold() in {'kvm','con','prn','aux','nul',*('com'+str(i) for i in range(10)),*('lpt'+str(i) for i in range(10))}:
+        name = 'ПК ' + name
+    return name

@@ -237,6 +237,7 @@ class HostConnections:
                 and ':' not in path and '\\' not in path and all(p not in ('','.','..') for p in path.split('/'))}
 
     def describe(self):
+        from exchange_volumes import pc_folder
         result = []
         for cfg in self._rows():
             for raw in self._current(cfg):
@@ -249,7 +250,7 @@ class HostConnections:
                                'host_id': cfg['host_id'], 'host_label': cfg['host_label'], 'disk_label': raw['label'],
                                'computer': raw.get('computer') if available and isinstance(raw.get('computer'),str) else None,
                                'folders': self.shortcuts(raw) if available else None,
-                               'namespace_path': 'Portable KVM/Диски подключённого ПК/' + cfg['host_label'] + '/' + raw['label'],
+                               'namespace_path': 'Portable KVM/' + pc_folder(dict(computer=raw.get('computer'),host_label=cfg['host_label'])) + '/' + raw['label'].rstrip(':').upper(),
                                'available': available, 'writable': writable, 'state': 'ready' if available else 'offline',
                                'reason': raw.get('reason', ''), 'api_base': '/api/volumes/' + vid,
                                'generation': raw.get('generation'), 'capacity': raw.get('capacity'),

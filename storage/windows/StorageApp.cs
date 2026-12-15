@@ -102,9 +102,9 @@ namespace PortableKVM
             root = MountRoot(root);
             string[] space = Parts(namespacePath, true);
             bool validSpace = space[0] == "Portable KVM" &&
-                ((volume == "builtin" && space.Length == 2 && space[1] == "Встроенный накопитель") ||
-                 (volume == "sd" && space.Length == 2 && space[1] == "SD-карта") ||
-                 (volume != null && Regex.IsMatch(volume, @"^host_[a-f0-9]{32}_[A-Za-z0-9_-]+$") && space.Length == 4 && space[1] == "Диски подключённого ПК"));
+                ((volume == "builtin" && space.Length == 3 && space[1] == "KVM" && space[2] == "Встроенный накопитель") ||
+                 (volume == "sd" && space.Length == 3 && space[1] == "KVM" && space[2] == "SD-карта") ||
+                 (volume != null && Regex.IsMatch(volume, @"^host_[a-f0-9]{32}_[A-Za-z0-9_-]+$") && space.Length == 3 && !space[1].Equals("KVM",StringComparison.OrdinalIgnoreCase) && Regex.IsMatch(space[2], @"^[A-Z]$")));
             if (!validSpace) throw new ArgumentException("Этот накопитель не входит в подключение KVM.");
             string[] item = Parts(path, false);
             string full = Path.GetFullPath(Path.Combine(root, String.Join(Path.DirectorySeparatorChar.ToString(), space.Concat(item))));
@@ -120,19 +120,19 @@ namespace PortableKVM
                 if (!IsOrigin(AllowedOrigin + "/files") || IsOrigin("https://storage.example.invalid.evil.example/") || IsOrigin("http://storage.example.invalid/") || IsOrigin("https://storage.example.invalid:8443/") || IsOrigin("https://user@storage.example.invalid/")) throw new Exception("Origin validation failed.");
                 passed.Add("exact HTTPS origin and port");
                 string root = @"K:\";
-                if (Resolve(root, "builtin", "Portable KVM/Встроенный накопитель/", "Фото/Тест.png") != @"K:\Portable KVM\Встроенный накопитель\Фото\Тест.png") throw new Exception("Builtin namespace mapping failed.");
+                if (Resolve(root, "builtin", "Portable KVM/KVM/Встроенный накопитель/", "Фото/Тест.png") != @"K:\Portable KVM\KVM\Встроенный накопитель\Фото\Тест.png") throw new Exception("Builtin namespace mapping failed.");
                 string host = "host_" + new string('a', 32) + "_C";
-                if (!Resolve(root, host, "Portable KVM/Диски подключённого ПК/My PC/C", "Документы/Пустая папка").StartsWith(root, StringComparison.Ordinal)) throw new Exception("Host namespace mapping failed.");
+                if (!Resolve(root, host, "Portable KVM/My PC/C", "Документы/Пустая папка").StartsWith(root, StringComparison.Ordinal)) throw new Exception("Host namespace mapping failed.");
                 passed.Add("Unicode files, directories and host namespace");
                 foreach (string bad in new[] { "../secret", "/secret", @"C:\secret", "a/../../secret", "a\\secret", "a:stream", "a/CON.txt", "a/NUL", "a/trailing.", "a/trailing ", "a//b", "a/\0b" })
                 {
                     bool rejected = false;
-                    try { Resolve(root, "builtin", "Portable KVM/Встроенный накопитель", bad); }
+                    try { Resolve(root, "builtin", "Portable KVM/KVM/Встроенный накопитель", bad); }
                     catch (ArgumentException) { rejected = true; }
                     if (!rejected) throw new Exception("Unsafe path accepted.");
                 }
                 passed.Add("traversal, absolute paths, ADS, device names and invalid segments rejected");
-                foreach (string bad in new[] { "Portable KVM/Other", "Portable KVM/Встроенный накопитель/../Secrets", "Other/Встроенный накопитель" })
+                foreach (string bad in new[] { "Portable KVM/Other", "Portable KVM/KVM/Встроенный накопитель/../Secrets", "Other/Встроенный накопитель" })
                 {
                     bool rejected = false;
                     try { Resolve(root, "builtin", bad, "file.txt"); }

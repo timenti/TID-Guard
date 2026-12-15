@@ -1,7 +1,7 @@
 """Standalone home loop for the TID panel."""
 import time
 from controls import Controls
-from clockface import clock
+from clockface import clock,transition
 from hardware import TouchDevice,Framebuffer
 from panel import Gesture
 IDLE=60
@@ -34,6 +34,16 @@ def run(focus,desk,nav,display,touch,sleeping):
             now=time.monotonic()
             if desk.card:nav.last=now
             refresh=now+(2.0 if now-nav.last>=IDLE else 1.0)
+        if desk.card and desk.card[0]==3:
+            from device_panel import manage
+            desk.card=None
+            sleeping=False
+            manage(desk,display,touch,nav,screen)
+            last=None
+            focus=-1
+            refresh=0
+            nav.last=time.monotonic()
+            continue
         if desk.card:sleeping=False
         elif now-nav.last>=IDLE:
             sleeping=True
@@ -80,14 +90,17 @@ def run(focus,desk,nav,display,touch,sleeping):
         if last=='journal':last=None
         minute=int(time.time()//60)
         count=0 if desk.offline else int(desk.live)
-        view=('clock',minute,count) if sleeping else desk.view()
+        devices=0 if desk.offline else desk.device_count
+        view=('clock',minute,count,devices) if sleeping else desk.view()
         buttons=desk.buttons()
         if view!=last:
             if desk.card:focus=-1
             elif desk.log:focus=min(focus,len(buttons)-1)
             elif last:focus=-1
             if focus>=len(buttons):focus=0
-            display.show(clock(minute,count) if sleeping else desk.paint(focus))
+            if sleeping and last and last[0]=='clock':
+                transition(display,minute,last[2:],(count,devices))
+            else:display.show(clock(minute,count,devices) if sleeping else desk.paint(focus))
             touch.rearm()
             now=time.monotonic()
             delay=0 if sleeping else .30 if desk.card else .14

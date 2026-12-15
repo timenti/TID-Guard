@@ -340,7 +340,8 @@ class Handler(BaseHTTPRequestHandler):
                         for v in self.app.volumes.describe()['volumes']:
                             if v.get('available'):
                                 from guard_devices import volume_key
-                                volumes[volume_key(v)]=v.get('namespace_path') or v.get('name') or v['id']
+                                volumes[volume_key(v)]=((v.get('computer') or v.get('host_label') or 'ПК')+' / '+v['disk_label']
+                                    if v.get('disk_label') else v.get('namespace_path') or v.get('name') or v['id'])
                     if data.get('action')=='disable_legacy':fail('forbidden','Настройки доступны на экране KVM')
                     result=self.app.devices.owner(data,volumes)
                 self._json(200,dict(ok=True,**result)); return

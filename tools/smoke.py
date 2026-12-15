@@ -134,7 +134,7 @@ async def run(root):
             signer=S3SigV4Auth(Credentials(personal['access'],personal['secret']),'s3',sample['region'])
             async def signed(method,expected):
                 from urllib.parse import quote
-                path=quote('/kvm/Portable KVM/Встроенный накопитель/tid-check.txt')
+                path=quote('/kvm/Portable KVM/KVM/Встроенный накопитель/tid-check.txt')
                 payload=b'Guard test' if method=='PUT' else b''
                 request=AWSRequest(method=method,url='https://'+hosts[2]+path,data=payload,headers={'Host':hosts[2]})
                 signer.add_auth(request)

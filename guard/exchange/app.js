@@ -347,7 +347,7 @@ function requestNativeCapabilities(force=false) {
   try{ownerBridge().postMessage({type:'portable-kvm.hello',protocol:1});}
   catch{nativeBridge.helloPending=false;nativeBridge.available=false;nativeBridge.checkedAt=now;renderNativeStatus();}
 }
-function namespacePath(volume) {return volume?.namespace_path||(volume?.id==='builtin'?'Portable KVM/Встроенный накопитель':volume?.id==='sd'?'Portable KVM/SD-карта':null);}
+function namespacePath(volume) {return volume?.namespace_path||(volume?.id==='builtin'?'Portable KVM/KVM/Встроенный накопитель':volume?.id==='sd'?'Portable KVM/KVM/SD-карта':null);}
 async function dispatchNativeDrag(payload) {
   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),3000);
   if(nativeBridge.pending?.requestId!==payload.requestId){clearTimeout(timeout);return;}
@@ -855,7 +855,7 @@ async function renderDevices(fields,config) {
   const data=await call({action:'list'});
   if(!box.isConnected||state.view!=='phone')return;
   const labels={download:'Скачивать',upload:'Загружать',mkdir:'Создавать папки',overwrite:'Заменять',delete:'Удалять'};
-  const names={pending:'На подтверждении',ready:'Получите ключ',active:'Подключено',blocked:'На паузе',pair:'Ждём ноутбук'};
+  const names={pending:'На подтверждении',ready:'Получите ключ',active:'Не в сети',blocked:'На паузе',pair:'Ждём ноутбук'};
   const note=text=>el('p',text,'setup-note');
   const reload=()=>{nextDevice=null;return loadS3();};
   const button=(label,fn)=>actionButton(label,fn,{cls:'connection-option'+(['Подключить','Сохранить','Скопировать','Получить код','Получить ключ','Запросить снова'].includes(label)?' main-action':'')});
@@ -887,7 +887,6 @@ async function renderDevices(fields,config) {
       const previous=latest.devices.find(item=>item.id===result.id);
       if(editing){
         if(previous?.state!=='blocked'||previous.version!==request.version+2)return reload();
-        if(!confirm('Снова запросить подтверждение прав на KVM?'))return;
       }else if(previous)return reload();
       const next=editing?{...request,version:previous.version}:request;
       const fresh=await call(next);
@@ -922,7 +921,7 @@ async function renderDevices(fields,config) {
       badge.classList.toggle('soon',remaining<=10);
       label.textContent=phase==='pair'?'На перенос кода':'На подтверждение';
       heading.textContent=phase==='pair'?'Перенесите код':'Ждём подтверждения';
-      help.textContent=phase==='pair'?'Скопируйте код и вставьте его в TID Drive.':'Сверьте цифры и подтвердите запрос на KVM.';
+      help.textContent=phase==='pair'?'Скопируйте код и вставьте его в Tid Drive.':'Сверьте цифры и подтвердите запрос на KVM.';
     }
     function finish(ok,text,explanation,retry=false){
       clearInterval(clock);scrub();
@@ -971,20 +970,20 @@ async function renderDevices(fields,config) {
   function editor(kind,old){
     $('devices-title').textContent=old?'Права устройства':kind==='windows'?'Диск в Проводнике':'iPhone и S3';
     box.replaceChildren();
-    box.classList.add('pair-editor');
+    box.className='tid-devices pair-editor';
     if(old)box.append(el('h3',old.name));
     const setup=el('div',undefined,'drive-step');
     if(!old){
       const windows=kind==='windows';
-      setup.append(icon(windows?'laptop':'mobile','product'),el('strong',windows?'1. Установите TID Drive':'Подключите iPhone'));
+      setup.append(icon(windows?'laptop':'mobile','product'),el('strong',windows?'1. Установите Tid Drive':'Подключите iPhone'));
       if(windows){
         const download=el('a','Скачать для Windows','drive-download');
-        download.href='https://github.com/timenti/TID-Guard/releases/download/v0.5.8/TIDDrive.exe';
+        download.href='https://github.com/timenti/TID-Guard/releases/download/v0.6.0/TIDDrive.exe';
         download.target='_blank';download.rel='noopener noreferrer';
         download.prepend(icon('download'));
         setup.append(note('Откройте TIDDrive.exe на ноутбуке и нажмите «Установить».'),download);
       }else setup.append(note('Создайте ключ для приложения S3. Подтвердите его на экране KVM.'));
-      box.append(setup,el('strong',windows?'2. Подключите диск':'Доступ к файлам','setup-title'));
+      box.append(setup,el('strong',windows?'2. Настройте Tid Drive':'Доступ к файлам','setup-title'));
     }
     const name=el('input');name.placeholder='Название устройства';name.maxLength=32;
     if(!old){
@@ -993,36 +992,58 @@ async function renderDevices(fields,config) {
       const title=el('label','Название устройства','device-name');
       title.append(name);box.append(title);
     }
-    const mode=el('select');
-    for(const [v,t] of Object.entries({confirm:'Свайп при подключении',hello:'Windows Hello',auto:'Автоматически'}))mode.add(new Option(t,v));
-    if(old)mode.value=old.mode;
+    const mode={value:old?.mode||'confirm'};
     const extra=el('details',undefined,'guide');
     extra.open=!!old;extra.append(el('summary',old?'Изменить права':'Диски и права'));
-    if(kind==='windows'){mode.setAttribute('aria-label','Способ подключения');const verification=el('label','Подтверждение','mode-field');verification.append(mode);box.append(verification);}
+    if(kind==='windows'){
+      const verification=el('div',undefined,'mode-field');
+      const modes=el('div',undefined,'mode-tabs'),hint=note('');
+      const options=[['confirm','Свайп','Каждое подключение подтверждаете на экране KVM.'],
+        ['hello','Windows Hello','После привязки вход подтверждаете на ноутбуке через Windows Hello.'],
+        ['auto','Без свайпа','После первой привязки диск подключается без подтверждения.']];
+      modes.setAttribute('role','group');modes.setAttribute('aria-label','Вход после привязки');
+      function pick(i){
+        i=Math.max(0,Math.min(2,i));
+        mode.value=options[i][0];hint.textContent=options[i][2];
+        modes.style.setProperty('--pos',i);
+        Array.from(modes.children).forEach((b,k)=>b.setAttribute('aria-pressed',String(k===i)));
+      }
+      options.forEach(([v,label],i)=>{
+        const b=el('button',label);b.type='button';b.onclick=()=>pick(i);
+        b.onkeydown=e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();const n=(i+(e.key==='ArrowRight'?1:2))%3;pick(n);modes.children[n].focus();}};
+        modes.append(b);
+      });
+      let start;
+      modes.onpointerdown=e=>{if(e.button===0){start=mode.value;modes.setPointerCapture(e.pointerId);}};
+      modes.onpointermove=e=>{if(modes.hasPointerCapture(e.pointerId)){const r=modes.getBoundingClientRect();pick(Math.floor(3*(e.clientX-r.left)/r.width));}};
+      modes.onpointerup=modes.onpointermove;
+      modes.onpointercancel=()=>pick(options.findIndex(o=>o[0]===start));
+      pick(options.findIndex(o=>o[0]===mode.value));
+      verification.append(el('span','Повторный вход'),modes,hint);box.append(verification);
+    }
+    const grid=el('div',undefined,'access-grid');extra.append(grid);
     function checks(title,choices,defaults){
       const group=el('fieldset');group.append(el('legend',title));
       const inputs=Object.entries(choices).map(([v,t])=>{
         const item=el('label'),c=el('input');c.type='checkbox';c.checked=defaults.includes(v);c.value=v;
         item.append(c,icon(({builtin:'memory',sd:'sd',download:'downloads',upload:'upload',mkdir:'folder',delete:'trash',overwrite:'refresh'})[v]||'drive'),el('span',t.replace(/^Portable KVM\//,'')));group.append(item);return c;
       });
-      group.className='device-choices';extra.append(group);return ()=>inputs.filter(c=>c.checked).map(c=>c.value);
+      group.className='device-choices';grid.append(group);return ()=>inputs.filter(c=>c.checked).map(c=>c.value);
     }
     const volumes=checks('Диски',{...Object.fromEntries((old?.volumes||[]).map(v=>[v,v])),...data.volumes},old?.volumes||['builtin']);
-    const rights=checks('Права на выбранных дисках',labels,old?.rights||['download']);
-    const scope=note('');scope.classList.add('scope-summary');
-    function showScope(){
-      const selected=volumes().map(id=>data.volumes[id]||id);
-      scope.textContent=(selected.map(x=>x.replace(/^Portable KVM\//,'')).join(', ')||'Выберите диск')+' · '+(rights().map(k=>labels[k]).join(', ')||'Только список');
-    }
-    extra.onchange=showScope;showScope();
+    const rights=checks('Разрешения',labels,old?.rights||['download']);
+    extra.onchange=e=>{
+      if(e.target.value==='overwrite'&&e.target.checked)grid.querySelector('input[value=upload]').checked=true;
+      if(e.target.value==='upload'&&!e.target.checked)grid.querySelector('input[value=overwrite]').checked=false;
+    };
+    if(old)box.append(note('Доступ приостановится до подтверждения на KVM.'));
     const actions=el('div',undefined,'pair-actions');
-    box.append(extra,scope,actions);actions.append(
+    box.append(extra,actions);actions.append(
       button(old?'Сохранить':kind==='windows'?'Получить код':'Подключить',async()=>{
         if(!volumes().length||(!old&&!name.value.trim()))throw Error('Укажите название и выберите диск.');
         if(rights().includes('overwrite')&&!rights().includes('upload'))throw Error('Для замены включите загрузку.');
         const req={mode:kind==='phone'?'auto':mode.value,volumes:volumes(),rights:rights()};
         if(old){
-          if(!confirm('Доступ приостановится до подтверждения на KVM.'))return;
           const answer=await call({...req,action:'edit',id:old.id,version:old.version});
           if(box.isConnected&&state.view==='phone')waitForApproval(kind,{...answer,id:old.id},{...req,action:'edit',id:old.id,version:old.version});
           return;
@@ -1035,25 +1056,38 @@ async function renderDevices(fields,config) {
   }
   $('devices-title').textContent='Мои устройства';
   if(nextDevice){const kind=nextDevice;nextDevice=null;editor(kind);return;}
-  box.append(button('Диск в Проводнике',()=>editor('windows')),button('iPhone и S3',()=>editor('phone')));
-  for(const row of data.devices){
-    if(row.state==='revoked')continue;
-    const card=el('article');
-    card.append(el('strong',row.name+' · '+names[row.state]),note([row.ip,row.last_seen?new Date(row.last_seen*1000).toLocaleString():'',row.mode].filter(Boolean).join(' · ')),
-      note(row.volumes.map(x=>data.volumes[x]||x).join(', ')+' — '+(row.rights.map(x=>labels[x]).join(', ')||'Просмотр списка')));
-    const act=(label,action)=>button(label,async()=>{
-      if(!confirm(label+' · '+row.name+'?'))return;
-      await call({action,id:row.id,version:row.version});await reload();
-    });
-    if(['active','blocked'].includes(row.state))card.append(button('Права',()=>editor(row.kind,row)));
-    if(row.state==='active')card.append(act('Приостановить','block'));
-    if(row.state==='blocked')card.append(note('Возобновить можно на экране KVM.'));
-    card.append(act('Отозвать','revoke'));box.append(card);
+  box.className='tid-devices device-list';
+  const tools=el('div',undefined,'device-tools');
+  tools.append(button('Диск в Проводнике',()=>editor('windows')),button('iPhone и S3',()=>editor('phone')),button('Обновить',reload));
+  box.append(tools);
+  const rows=data.devices.filter(row=>row.state!=='revoked');
+  if(!rows.length)box.append(note('Подключите ноутбук или телефон, чтобы управлять его доступом здесь.'));
+  for(const row of rows){
+    const card=el('article'),description=el('div',undefined,'device-description'),controls=el('div',undefined,'device-actions');
+    const status=el('span',row.connected?(row.kind==='phone'?'Недавно активно':'В сети'):names[row.state],'device-status');
+    if(row.connected)status.classList.add('online');
+    const mode=row.kind==='phone'?'S3':({auto:'Без свайпа',hello:'Windows Hello',confirm:'Свайп'})[row.mode];
+    const title=el('div',undefined,'device-title');title.append(el('strong',row.name),status);
+    description.append(title,note([mode,row.ip,row.last_seen?new Date(row.last_seen*1000).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):''].filter(Boolean).join(' · ')));
+    const scope=el('details',undefined,'device-scope');
+    scope.append(el('summary','Диски и права'),note(row.volumes.map(x=>data.volumes[x]||'Диск не в сети').join(', ')),note(row.rights.map(x=>labels[x]).join(', ')||'Просмотр списка'));
+    description.append(scope);
+    card.append(icon(row.kind==='phone'?'mobile':'laptop','product'),description,controls);
+    function paint(){
+      controls.replaceChildren();
+      const act=(label,action)=>button(label,()=>{
+        controls.replaceChildren(button('Отмена',paint),button(label+'?',async()=>{await call({action,id:row.id,version:row.version});await reload();}));
+      });
+      if(['active','blocked'].includes(row.state))controls.append(button('Настроить',()=>editor(row.kind,row)));
+      if(row.state==='active')controls.append(act('Пауза','block'));
+      if(row.state==='blocked')controls.append(note('Возобновить на KVM'));
+      controls.append(act('Отозвать','revoke'));
+    }
+    paint();box.append(card);
   }
-  box.append(button('Обновить',reload));
-  if(data.legacy)box.append(note('Общий ключ включён. Управление на экране KVM.'));
+  if(data.legacy)box.append(note('Общий ключ S3 включён. Управление на экране KVM.'));
   const history=el('details');history.append(el('summary','Последние события'));
-  const actions={create:'Заявка',pair:'Привязка',access:'Подключение',approve:'Разрешено',claim:'Ключ выдан',reject:'Отказ',revoke:'Отзыв',lease:'Временный доступ',block:'Пауза',close:'Отключение',edit:'Изменение прав',request:'Запрос',disable:'Старый ключ отключён'};
+  const actions={settings_request:'Новые настройки',settings_approve:'Настройки применены',settings_reject:'Изменения отклонены',create:'Заявка',pair:'Привязка',access:'Подключение',approve:'Разрешено',claim:'Ключ выдан',reject:'Отказ',revoke:'Отзыв',lease:'Временный доступ',block:'Пауза',close:'Отключение',edit:'Изменение прав',request:'Запрос',disable:'Старый ключ отключён'};
   for(const e of data.events)history.append(note([new Date(e.stamp*1000).toLocaleString(),data.devices.find(d=>d.id===e.device)?.name,actions[e.action],e.ip].filter(Boolean).join(' · ')));
   box.append(history);
 }

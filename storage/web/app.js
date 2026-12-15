@@ -317,7 +317,7 @@ function requestNativeCapabilities(force=false) {
   try{window.chrome.webview.postMessage({type:'portable-kvm.hello',protocol:1});}
   catch{nativeBridge.helloPending=false;nativeBridge.available=false;nativeBridge.checkedAt=now;renderNativeStatus();}
 }
-function namespacePath(volume) {return volume?.namespace_path||(volume?.id==='builtin'?'Portable KVM/Встроенный накопитель':volume?.id==='sd'?'Portable KVM/SD-карта':null);}
+function namespacePath(volume) {return volume?.namespace_path||(volume?.id==='builtin'?'Portable KVM/KVM/Встроенный накопитель':volume?.id==='sd'?'Portable KVM/KVM/SD-карта':null);}
 async function dispatchNativeDrag(payload) {
   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),3000);
   if(nativeBridge.pending?.requestId!==payload.requestId){clearTimeout(timeout);return;}

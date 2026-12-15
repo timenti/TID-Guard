@@ -8,7 +8,7 @@ from touch_ui import slide_frame, swipe
 
 LABELS={'rights':'Сохранить','approve':'Разрешить','block':'Пауза','revoke':'Отозвать','reject':'Отказать'}
 RIGHTS={'download':'Скачать','upload':'Записать','delete':'Удалить','overwrite':'Заменить','mkdir':'Папки'}
-MODES={'confirm':'Свайп','auto':'Авто','hello':'Hello'}
+MODES={'confirm':'Свайп','auto':'Без свайпа','hello':'Hello'}
 
 
 def manage(desk,display,touch,nav,screen):
@@ -25,7 +25,7 @@ def manage(desk,display,touch,nav,screen):
         try:
             if storage and not decision:
                 settings=rpc('storage_info')
-            if not storage and not decision and not editing:
+            if not storage and not decision and not editing and not page:
                 result=rpc('show',index=index)
                 index=result.get('index',0)
             row=result.get('device')
@@ -57,28 +57,46 @@ def manage(desk,display,touch,nav,screen):
                 buttons.append(('refresh',(5,121,155,168),'Обновить'))
                 buttons.append(('storage',(162,121,315,168),'Доступ S3'))
             else:
-                pending=result['request'] or row['state']!='active'
-                primary='approve' if pending else 'block'
-                other='reject' if result['request'] else 'revoke'
-                buttons.extend([('next',(3,1,100,42),f"{index+1} / {result['count']}  ›"),
-                                ('storage',(105,1,217,42),'Доступ S3'),
-                                (primary,(4,121,155,168),LABELS[primary]),
-                                (other,(162,121,315,168),LABELS[other])])
-                buttons.append(('edit',(3,44,247,118),''))
-                buttons.append(('page',(248,78,316,118),'Ещё'))
-                code=result.get('code') if row['state']=='pending' else None
-                text(d,7,58,row['name'],193,19,bold=True)
-                text(d,204,58,code or MODES[row['mode']],110,18,'#96e8c1',True)
-                if page==0:
-                    text(d,7,83,'Права  ›  '+str(len(row['rights']))+' из 5   ·   '+MODES[row['mode']],235,15)
-                    text(d,7,105,f"{len(row['volumes'])} том.  ·  "+(row['ip'] or 'Ожидает подключения'),235,15,GRAY)
-                elif page<=len(row['volumes']):
-                    volume=row['volumes'][page-1]
-                    text(d,7,83,f"Том {page}  ·  "+{'builtin':'Встроенный','sd':'SD'}.get(volume,volume.split('_')[-1]),234)
-                    text(d,7,105,volume.removeprefix('host_')[:32],234,14,GRAY)
+                pending=result['request'] or row['state']=='pending'
+                change=result.get('change')
+                if pending:
+                    selected=change or row
+                    text(d,8,21,row['name'],205,20,bold=True)
+                    if page:
+                        text(d,9,54,'Вход · '+MODES[selected['mode']],202,17,bold=True)
+                        for i,(tag,label) in enumerate(RIGHTS.items()):
+                            x,y=9+102*(i%3),79+24*(i//3)
+                            enabled=tag in selected['rights']
+                            text(d,x,y,('+ ' if enabled else '− ')+label,99,15,'#99f1ce' if enabled else '#aaaeb7',enabled)
+                        buttons=[('review_back',(220,1,316,41),'Назад'),
+                                 ('volumes',(4,120,155,168),'Диски'),
+                                 ('approve',(161,120,316,168),'Применить' if change or result.get('editing') else 'Разрешить')]
+                        if page>1:
+                            d.rectangle((0,43,319,118),fill='black')
+                            volume=row['volumes'][page-2]
+                            text(d,8,62,'Диск %d / %d'%(page-1,len(row['volumes'])),300,16,GRAY)
+                            text(d,8,94,{'builtin':'Встроенная память','sd':'SD-карта'}.get(volume,volume),300,18,bold=True)
+                            buttons[-1]=('review',(161,120,316,168),'Права')
+                    else:
+                        text(d,18,79,result.get('code') or 'Вход',160,31,bold=True)
+                        text(d,190,66,'Настройки' if change or result.get('editing') else 'Подключение',123,16,GRAY)
+                        buttons.extend([('reject' if result['request'] or result.get('editing') else 'revoke',(4,120,155,168),'Отказать'),
+                                        ('review',(161,120,316,168),'Проверить')])
                 else:
-                    text(d,7,83,{'blocked':'Приостановлен','pending':'Новый запрос','active':'Разрешён'}[row['state']],306)
-                    text(d,7,105,time.strftime('%d.%m.%Y  %H:%M',time.localtime(row['last_seen'])) if row['last_seen'] else 'Нет операций',234,16,GRAY)
+                    primary='block' if row['state']=='active' else 'approve'
+                    buttons.extend([('next',(3,1,100,42),f"{index+1} / {result['count']}  ›"),
+                                    ('storage',(105,1,217,42),'Доступ S3'),
+                                    (primary,(4,121,155,168),LABELS[primary]),
+                                    ('revoke',(162,121,315,168),'Отозвать'),
+                                    ('edit',(3,44,216,118),''),
+                                    ('page',(220,54,316,108),'Диски')])
+                    text(d,8,65,row['name'],205,20,bold=True)
+                    text(d,8,96,MODES[row['mode']]+'   ·   Права  ›',205,16,GRAY)
+                    if page:
+                        d.rectangle((2,44,218,118),fill='black')
+                        volume=row['volumes'][page-1]
+                        text(d,7,65,{'builtin':'Встроенная память','sd':'SD-карта'}.get(volume,volume),206,18,bold=True)
+                        text(d,7,96,str(page)+' / '+str(len(row['volumes']))+'   ·   '+(row.get('ip') or 'Нет сети'),206,15,GRAY)
             end=0 if storage or not row else row.get('approval_until',0)
             controls=[(a,r) for a,r,_ in buttons]
             touch.rearm()
@@ -108,11 +126,12 @@ def manage(desk,display,touch,nav,screen):
                 left=max(0,min(60,int(end-time.time()+.999)))
                 if decision:
                     return timed_outline(card,(4,32,315,59),left)
-                pen.rectangle((104,0,219,43),fill='black')
-                text(pen,134,21,f'{left//60}:{left%60:02}',58,18,bold=True)
-                timed_outline(card,(196,42,317,74) if result.get('code') else (107,4,216,39),left)
+                if page:
+                    text(pen,239,54,f'{left} с',70,15,GRAY)
+                else:
+                    text(pen,191,91,f'{left//60}:{left%60:02}',100,21,bold=True)
+                    timed_outline(card,(5,47,181,111),left)
                 return card
-            if end and not decision and not editing:controls=[(a if a!='storage' else 'refresh',r) for a,r in controls]
             display.show(paint())
             action=None
             refresh_at=time.monotonic()+1
@@ -123,7 +142,7 @@ def manage(desk,display,touch,nav,screen):
                     display.show(screen.notice('Время истекло',()))
                     time.sleep(2)
                     decision=None
-                    editing=False
+                    page=0;editing=False
                     action='refresh'
                     break
                 if end and int(time.time())!=last_second:
@@ -131,8 +150,10 @@ def manage(desk,display,touch,nav,screen):
                     display.show(paint())
                 if not end and not decision and not editing and not storage and time.monotonic()>=refresh_at:
                     refresh_at=time.monotonic()+1
-                    latest=rpc('show',index=index)
-                    if latest.get('device')!=row or latest.get('count')!=result.get('count'):
+                    latest=rpc('show',index=0)
+                    if not (latest.get('request') or (latest.get('device') or {}).get('state')=='pending') and index:latest=rpc('show',index=index)
+                    if latest.get('request') or latest.get('device')!=row or latest.get('count')!=result.get('count'):
+                        page=0;index=latest.get('index',0)
                         action='refresh'
                         break
                 if not end and time.monotonic()-now>75:return
@@ -160,10 +181,14 @@ def manage(desk,display,touch,nav,screen):
                     extra=dict(mode=mode,rights=sorted(rights)) if decision=='rights' else {}
                     rpc(decision,id=row['id'],version=row['version'],**extra)
                     editing=False
+                    page=0
                 decision=None
-                page=0
-            elif action=='storage':storage=True
+            elif action=='storage':storage=True;page=0
+            elif action=='review':page=1
+            elif action=='review_back':page=0
+            elif action=='volumes':page=2 if page>len(row['volumes']) else page+1
             elif action=='edit':
+                page=0
                 rights=set(row['rights'])
                 mode=row['mode']
                 editing=True
@@ -173,11 +198,11 @@ def manage(desk,display,touch,nav,screen):
                 if action=='overwrite' and action in rights:rights.add('upload')
                 if 'upload' not in rights:rights.discard('overwrite')
             elif action=='mode':
-                modes=list(MODES)
-                mode=modes[(modes.index(mode)+1)%len(modes)]
+                choices=list(MODES)
+                mode=choices[(choices.index(mode)+1)%len(choices)]
             elif action=='back':return
             elif action=='next':index+=1;page=0
-            elif action=='page':page=(page+1)%(len(row['volumes'])+2)
+            elif action=='page':page=(page+1)%(len(row['volumes'])+1)
             elif action in LABELS:decision=action
         except (OSError,ValueError,TypeError,KeyError,AttributeError,ApprovalError):
             im=Image.new('RGB',(320,172),'black')

@@ -32,6 +32,8 @@ class Desk:
         self.pos=self.sub=0
         self.rows=[]
         self.live=False
+        self.device_count=0
+        self.device_request=None
         self.offline=False
         self.err=False
     def poll(self):
@@ -40,6 +42,13 @@ class Desk:
             s,state=read_session(self.client)
             notice=self.client._rpc({'op':'desk_notice'}).get('notice')
             self.offline=False
+            try:
+                status=self.client._rpc(dict(op='devices',action='overview'))
+                self.device_count=int(status.get('connected',0))
+                self.device_request=status.get('request')
+            except (OSError,ValueError,TypeError,AttributeError,ApprovalError):
+                self.device_count=0
+                self.device_request=None
             self.update(request,s,notice,time.monotonic())
         except (OSError,ValueError,TypeError,KeyError,AttributeError,ApprovalError):
             self.card=None
@@ -50,6 +59,8 @@ class Desk:
         active={}
         if request:
             active[0]=(request.id,'Нужна проверка','Откройте Guard','Сверьте запрос на экране')
+        if self.device_request:
+            active[3]=(self.device_request,'Устройство','Новый запрос','Проверьте доступ')
         if s:
             active[2]=(s['id'],'Новый сеанс',s['user'],s['ip'])
         if notice and 0<=now-notice['at']<60:
@@ -125,7 +136,7 @@ class Desk:
             key(d,TITLE,'Скрыть',f==0)
             text(d,11,65,who,298,21,'white',True)
             text(d,11,95,desc,298,17,'#ff918b' if i==1 else GRAY)
-            key(d,(5,117,315,168),'Открыть '+['Guard','Guests','Sessions'][i],f==1)
+            key(d,(5,117,315,168),'Открыть '+['Guard','Guests','Sessions','Устройства'][i],f==1)
         else:
             lines=self.lines()
             if lines:
