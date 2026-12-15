@@ -37,6 +37,10 @@ class Desk:
         self.device_request=None
         self.offline=False
         self.err=False
+        self.queue={}
+        self.last_event=None
+        self.recent={}
+        self.alerts_enabled=False
     def poll(self):
         try:
             request=self.client.current(now=time.time())
@@ -49,6 +53,7 @@ class Desk:
                 self.device_count=int(status.get('connected',0))
                 self.transfers=status.get('transfers',[])
                 self.device_request=status.get('request')
+                self.note_activity(status,time.monotonic())
             except (OSError,ValueError,TypeError,AttributeError,ApprovalError):
                 self.device_count=0
                 self.device_request=None
@@ -58,6 +63,25 @@ class Desk:
             self.live=False
             self.transfers=[]
             self.offline=True
+    def note_activity(self,status,now):
+        events=status.get('events',[])
+        if self.last_event is not None:
+            for e in reversed(events):
+                if e['seq']<=self.last_event:continue
+                name={'claim':'Ключ выдан','block':'Устройство заблокировано','revoke':'Доступ отозван'}.get(e['action'],'Права изменены')
+                self.queue[(4,e['device'])]=((e['device'],'Устройства',e['name'],name),now+22)
+        self.last_event=max([self.last_event or 0]+[e['seq'] for e in events])
+        self.recent={k:v for k,v in self.recent.items() if now-v[0]<60}
+        for r in self.transfers:
+            old=self.recent.get(r['uid'])
+            self.recent[r['uid']]=(now,r['finished'])
+            if not self.alerts_enabled or (old and old[1]==r['finished']):continue
+            summary='Загрузка' if r['up'] else 'Скачивание'
+            if r['finished']:
+                summary='Прервано' if r['total'] and r['done']<r['total'] else 'Завершено'
+            self.queue[(5,r['uid'])]=((r['device'],summary,r['who'],r['path'].split('/')[-1]),now+14)
+        while len(self.queue)>16:self.queue.pop(next(iter(self.queue)))
+
     def update(self,request,s,notice,now):
         self.live=s.get('total',1) if s else 0
         active={}
@@ -71,17 +95,25 @@ class Desk:
             active[1]=(notice['at'],'Гостевой запрос',str(ipaddress.ip_address(notice['ip'])),'Отказано · нужен новый запрос')
         if self.card:
             i,info,end=self.card
-            if active.get(i)!=info or end<=now:self.card=None
+            if (i<4 and active.get(i)!=info) or end<=now:self.card=None
+        for key,(item,end) in list(self.queue.items()):
+            if end<=now or (key[0]<4 and active.get(key[0])!=item):self.queue.pop(key)
         for i,info in active.items():
             if self.seen.get(i)==info[0]:continue
-            if self.card and self.card[0]==0:break
-            if i==1 and self.card and self.card[0]==2 and now<self.card[2]-10:break
             if i==2 and 'joined' in s:
                 if s['joined']<=self.last_joined:continue
                 self.last_joined=s['joined']
             self.seen[i]=info[0]
-            self.card=(i,info,now+(14 if i==2 else 22))
-            break
+            self.queue[(i,'')]=(info,now+(14 if i==2 else 22))
+        if self.queue:
+            key=min(self.queue,key=lambda k:(0,2,3,1,4,5)[k[0]])
+            if self.card and key[0] in (0,3) and self.card[0] not in (0,3):
+                i,info,end=self.card
+                self.queue.setdefault((i,'resume'),(info,end))
+                self.card=None
+            if not self.card:
+                info,end=self.queue.pop(key)
+                self.card=(key[0],info,end)
     def view(self):
         return self.card,self.log,self.pos,self.sub,self.live,self.offline,self.device_count
     def buttons(self):
@@ -105,6 +137,7 @@ class Desk:
     def pick(self,a):
         if self.card:
             dest=self.card[0]
+            if dest>=4:dest=('activity',self.card[1][0],self.card[1][3])
             self.card=None
             return dest if a=='show' else None
         if self.log:
@@ -136,7 +169,7 @@ class Desk:
             key(d,TITLE,'Скрыть',f==0)
             text(d,11,65,who,298,21,'white',True)
             text(d,11,95,desc,298,17,'#ff918b' if i==1 else GRAY)
-            key(d,(5,117,315,168),['Проверить','Ожидать запрос','Открыть сеансы','Открыть устройства'][i],f==1)
+            key(d,(5,117,315,168),['Проверить','Ожидать запрос','Открыть сеансы','Открыть устройства','Открыть устройство','К источнику'][i],f==1)
         else:
             lines=self.lines()
             if lines:

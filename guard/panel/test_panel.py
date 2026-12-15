@@ -220,6 +220,31 @@ def check(root,device=True):
     d.pick('dismiss')
     d.update(None,dict(id=4,user='test',ip='192.0.2.1'),None,101)
     assert d.card and d.card[0]==2
+    from touch_ui import check_alert,ReturnHome
+    draft=editor.Editor.visit()
+    draft.choose('storage')
+    alerts=desk.Desk()
+    alerts.alerts_enabled=True
+    alerts.note_activity({'events':[]},105)
+    alerts.transfers=[dict(uid='1',who='Test',device='x',path='folder/document',up=False,finished=False,total=10,done=2)]
+    alerts.note_activity({},106)
+    alerts.note_activity({},107)
+    assert len(alerts.queue)==1
+    alerts.update(None,None,None,108)
+    assert alerts.card[0]==5
+    try:check_alert(NS(pending_alert=lambda:bool(alerts.card)))
+    except ReturnHome:pass
+    else:raise AssertionError('missing passive menu wake')
+    assert 'storage' in draft.draft
+    assert alerts.pick('show')==('activity','x','document')
+    alerts.transfers[0]['finished']=True
+    alerts.note_activity({},109)
+    alerts.update(None,None,None,109)
+    assert alerts.card[1][1]=='Прервано'
+    alerts.pick('dismiss')
+    alerts.note_activity(dict(events=[dict(seq=1,action='claim',name='Test',device='x')]),110)
+    alerts.update(None,None,None,110)
+    assert alerts.card[1][3]=='Ключ выдан'
     frames={}
     class Peer:
         def __init__(self):self.actions=[]

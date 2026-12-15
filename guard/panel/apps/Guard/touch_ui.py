@@ -133,6 +133,16 @@ def menu_frame(ui,title,rows,pos=0,tool=None,empty='Список пуст',focus
         d.rounded_rectangle(buttons[focus][1],13,outline='white',width=2)
     return im,buttons
 
+class ReturnHome(Exception):
+    """Stop only a passive list. No editor or decision reads this signal."""
+
+def check_alert(nav):
+    import os,select
+    if getattr(nav,'pending_alert',None) and nav.pending_alert():
+        raise ReturnHome()
+    if os.environ.get('TID_PANEL_LISTENER')=='1' and select.select([0],[],[],0)[0]:
+        if os.read(0,1)==b'!':raise SystemExit(25)
+
 def choose_row(nav,display,touch,ui,title,rows,*,tool=None,empty='Список пуст',position=None,refresh=0,pulse=None):
     from panel import Gesture
     count=len(rows)
@@ -156,6 +166,8 @@ def choose_row(nav,display,touch,ui,title,rows,*,tool=None,empty='Список �
         now=time.monotonic()
         if pulse:pulse()
         if now-last>=60:return 'back'
+        if origin is None and gesture.press is None and now-last>.4:
+            check_alert(nav)
         if refresh and now-started>=refresh and origin is None and focus is None:return 'refresh'
         events,turns=nav.read(touch,.25)
         if events or turns:last=time.monotonic()

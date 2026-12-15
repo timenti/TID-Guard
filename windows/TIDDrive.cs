@@ -35,7 +35,7 @@ sealed class TIDDrive : Form {
         public string[] rights;
         public int revision;
         public string outcome;
-        public bool wait,expired;
+        public bool wait,expired,pending;
         public long approval_until,server_time;
     }
     #pragma warning restore 0649
@@ -101,7 +101,9 @@ sealed class TIDDrive : Form {
     }
     static string Letter() {
         var used=DriveInfo.GetDrives().Select(d=>d.Name.Substring(0,2)).ToArray();
-        return "KZYXWVUTSRQPONML".Select(c=>c+":").First(s=>!used.Contains(s));
+        string letter="KZYXWVUTSRQPONML".Select(c=>c+":").FirstOrDefault(s=>!used.Contains(s));
+        if(letter==null)throw new InvalidOperationException("Нет свободной буквы для диска.");
+        return letter;
     }
     static Process StartDrive(Profile p,string mount,string drive) {
         string ini=Path.Combine(Root,"provider.ini");
@@ -247,10 +249,14 @@ sealed class TIDDrive : Form {
             var answer=await Request(p,"status",RandomId());
             if(String.IsNullOrEmpty(answer.mode))throw new InvalidOperationException();
             bool ready=File.Exists(Path.Combine(Root,"rclone.exe"))&&HasDriver();
+            string disk=mapped==null?"Свободен "+Letter():"Диск "+mapped;
+            string rights=answer.rights==null?"":answer.rights.Length==0?"Просмотр":answer.rights.Contains("upload")?"Запись":answer.rights.Contains("download")?"Чтение":"Свои права";
             probe=ready?"ok":"failed";
-            line=!ready?"Guard на связи. Проверьте WinFsp и Tid Drive.":answer.mode=="confirm"?"Ответ Guard за "+watch.ElapsedMilliseconds+" мс":"Нужно обновить режим входа на KVM";
+            line=answer.pending?"Запрос ждёт подтверждения на KVM":!ready?"Guard на связи. Проверьте WinFsp и Tid Drive.":answer.mode=="confirm"?
+                "Guard "+watch.ElapsedMilliseconds+" мс · "+(rights==""?"":rights+" · ")+disk:"Нужно обновить режим входа на KVM";
         }catch(CryptographicException){probe="failed";line="Проверьте ключ устройства в Windows.";}
-        catch(InvalidOperationException){probe="failed";line="Guard отклонил проверку.";}
+        catch(InvalidOperationException e){probe="failed";line=e.Message=="Нет свободной буквы для диска."?e.Message:"Guard отклонил запрос. Проверьте привязку.";}
+        catch(FileNotFoundException){probe="failed";line="Нет привязки. Вставьте код из Storage.";}
         catch{probe="failed";line="Нет ответа. Проверьте сеть.";}
         checking=false;
         if(!IsDisposed&&Dashboard&&selected==0)state.Text=line;
@@ -419,7 +425,7 @@ sealed class TIDDrive : Form {
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         DoubleBuffered=true;
         MouseDown+=Drag;art.MouseDown+=Drag;title.MouseDown+=Drag;
-        closeButton.Click+=delegate {if(installApproved&&File.Exists(FileName)&&!modal)Hide();else if(!modal)Close();};
+        closeButton.Click+=delegate {if(installApproved&&File.Exists(FileName)&&!modal&&!expiredScreen)Hide();else if(!modal)Close();};
         terms.LinkClicked+=delegate {Process.Start("https://github.com/winfsp/winfsp/blob/v2.2/License.txt");};
         MaximizeBox=false;
         Controls.AddRange(new Control[]{closeButton,art,title,state,connect,terms,details,settings});

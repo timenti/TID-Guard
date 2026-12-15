@@ -159,7 +159,9 @@ def transfer_frame(ui,row,multiple=False):
     d.line((39,a,39,b),'white',3)
     y=b+(9 if up else -9)
     d.line([(30,y),(39,b),(48,y)],fill='white',width=3)
-    d.text((80,63),'Загрузка' if up else 'Скачивание',anchor='lm',font=ui.face(14),fill='#aaaab1')
+    status='Загрузка' if up else 'Скачивание'
+    if row['finished']:status='Прервано' if row['total'] and row['done']<row['total'] else 'Завершено'
+    d.text((80,63),status,anchor='lm',font=ui.face(14),fill='#aaaab1')
     if multiple:
         d.rounded_rectangle((245,49,314,80),12,fill='#242427')
         d.text((280,64),'Все',anchor='mm',font=ui.face(14,True),fill='white')

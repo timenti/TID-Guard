@@ -11,7 +11,23 @@ def choose(focus,desk,sleeping=False):
         display=Framebuffer()
         touch=TouchDevice()
         with Controls() as nav:
-            return run(focus,desk,nav,display,touch,sleeping)
+            from touch_ui import ReturnHome
+            next_check=0
+            def pending():
+                nonlocal next_check
+                now=time.monotonic()
+                if now<next_check:return False
+                next_check=now+1
+                desk.alerts_enabled=True
+                try:desk.poll()
+                finally:desk.alerts_enabled=False
+                return bool(desk.card)
+            nav.pending_alert=pending
+            while True:
+                try:return run(focus,desk,nav,display,touch,sleeping)
+                except ReturnHome:
+                    touch.rearm()
+                    focus,sleeping=-1,False
     finally:
         if touch:touch.close()
         if display:display.close()
@@ -38,7 +54,9 @@ def run(focus,desk,nav,display,touch,sleeping):
     while True:
         now=time.monotonic()
         if now>=refresh:
+            desk.alerts_enabled=not sleeping
             desk.poll()
+            desk.alerts_enabled=False
             now=time.monotonic()
             if desk.card:nav.last=now
             refresh=now+(.65 if desk.transfers else 2.0 if now-nav.last>=IDLE else 1.0)
@@ -215,6 +233,16 @@ def run(focus,desk,nav,display,touch,sleeping):
                 last=None
                 continue
             selected=desk.pick(action)
+            if isinstance(selected,tuple) and selected[0]=='activity':
+                if selected[2]=='Доступ отозван':
+                    desk.log=True
+                elif selected[1]:
+                    from device_panel import manage
+                    manage(desk,display,touch,nav,screen,selected=selected[1])
+                else:return 2
+                last=None
+                refresh=0
+                continue
             if selected is not None:return selected
             if waslog and not desk.log:
                 focus=-1

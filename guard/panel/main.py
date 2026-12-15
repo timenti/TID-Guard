@@ -86,7 +86,10 @@ def main():
             if choice not in (0,1,2,5):raise ValueError('bad selection')
             focus=-1
             folder=HOME/'apps'/{0:'Guard',1:'Guests',2:'Sessions',5:'Guests'}[choice]
-            process=subprocess.Popen([sys.executable,'-B',str(folder/'main.py')]+(['--accounts'] if choice==5 else []),cwd=folder,close_fds=True)
+            process=subprocess.Popen([sys.executable,'-B',str(folder/'main.py')]+(['--accounts'] if choice==5 else []),cwd=folder,close_fds=True,
+                stdin=subprocess.PIPE,env=dict(os.environ,TID_PANEL_LISTENER='1'))
+            sent=False
+            desk.alerts_enabled=True
             try:
                 while True:
                     try:
@@ -94,16 +97,20 @@ def main():
                         break
                     except subprocess.TimeoutExpired:
                         desk.poll()
-                        if not desk.card:continue
+                        if not desk.card or sent:continue
                         dest=desk.card[0]
                         if dest==0 and choice==0:
                             desk.card=None
                             continue
-                        # Surface the local alert, then let the owner open its
-                        # destination. The subprocess releases touch in finally.
-                        sleeping=False
-                        break
+                        # Editors and swipe handlers do not consume wake-ups.
+                        try:
+                            process.stdin.write(b'!')
+                            process.stdin.flush()
+                            sent=True
+                        except BrokenPipeError:pass
             finally:
+                desk.alerts_enabled=False
+                process.stdin.close()
                 if process.poll() is None:
                     process.terminate()
                     process.wait(timeout=4)

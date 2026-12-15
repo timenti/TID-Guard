@@ -289,7 +289,11 @@ class Devices:
                    FROM devices WHERE state IN ('pending','active') ORDER BY rowid DESC""").fetchall()
                 request=next((r for r in rows if (r['state']=='pending' and r['until']>now) or
                               (r['pending'] and r['deadline']>now)),None)
-                return dict(transfers=self.activity.snapshot(),connected=sum(self.connected(r,now) for r in rows),
+                events=[dict(r) for r in db.execute('''SELECT h.seq,h.device,h.action,d.name FROM history h
+                    JOIN devices d ON h.device=d.id WHERE h.seq>(SELECT coalesce(max(seq),0)-32 FROM history)
+                    AND h.action IN ('claim','settings_approve','rights','volume_rights','revoke','block')
+                    ORDER BY h.seq DESC LIMIT 5''')]
+                return dict(events=events,transfers=self.activity.snapshot(),connected=sum(self.connected(r,now) for r in rows),
                             request=(request['id']+':'+str(request['version'])) if request else '')
         with self.db() as db:
             self.clean(db,now)
@@ -447,7 +451,8 @@ class Devices:
             if action=='status':
                 if row['state']=='active' and row['mount']==mount and row['last_seen']<=now-12:
                     db.execute('UPDATE devices SET last_seen=? WHERE id=?',(now,did))
-                return dict(wait=row['state']!='active' or row['mount']!=mount,mode=row['mode'])
+                return dict(wait=row['state']!='active' or row['mount']!=mount,mode=row['mode'],
+                            pending=bool(row['pending'] or row['state']=='pending'),rights=public(row)['rights'])
             require(mode==row['mode']=='confirm')
             if action=='close':
                 require(not self.proposal(db,row,now) or row['pending']!=mount)
