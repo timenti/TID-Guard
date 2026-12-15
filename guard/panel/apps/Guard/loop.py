@@ -51,12 +51,12 @@ def _sessions(nav,client, display, touch, ui, *, guard=False):
             except (ApprovalError,ValueError,TypeError,KeyError):
                 new, state = None,'offline'
             step=0
-            if identity(new) != identity(s):
+            if identity(new) != identity(s) or (s and new and s.get('snapshot')!=new.get('snapshot')):
                 mode,page = 'list',0
                 pages = ui.session_pages(new) if new else []
             s = new
             refresh = time.monotonic()+1.0
-        if mode=='confirm' and time.monotonic() >= confirm_until:
+        if mode in ('confirm','all') and time.monotonic() >= confirm_until:
             mode='list'
         multi=bool(s and s['total']>1)
         view = (identity(s),state,mode,page,s and s['total'],s and s['position'])
@@ -66,16 +66,20 @@ def _sessions(nav,client, display, touch, ui, *, guard=False):
         frame = view,gesture.x,s and s['minutes']
         new_image=None
         if frame!=drawn:
-            new_image=ui.session(s,pages,page,mode=='confirm',gesture.x,state)
+            if mode=='all':
+                from touch_ui import slide_frame
+                new_image=slide_frame(ui,'Завершить все сеансы?','Включая сеанс владельца',gesture.x,False)
+            else:new_image=ui.session(s,pages,page,mode=='confirm',gesture.x,state)
             if changed:
                 touch.rearm()
                 gesture.armed=time.monotonic()+ARM_DELAY
             last,drawn = view,frame
-        if mode=='confirm':
+        if mode in ('confirm','all'):
             buttons=[('back',EXIT),('slide',KNOB)]
         else:
             buttons=[('exit',EXIT)]
             if s:
+                if multi and s.get('snapshot'):buttons.append(('all',(132,0,202,48)))
                 if len(pages)>1 or multi:
                     buttons.append(('page',LEFT))
                 buttons.append(('open',RIGHT if len(pages)>1 or multi else BAR))
@@ -89,15 +93,19 @@ def _sessions(nav,client, display, touch, ui, *, guard=False):
                 page=(page+1)%len(pages)
                 if page==0 and multi:
                     step,refresh=1,0
-            if action=='open':
-                mode='confirm'
+            if action in ('open','all'):
+                mode='all' if action=='all' else 'confirm'
                 confirm_until=time.monotonic()+18
             if action=='slide':
+                every=mode=='all'
                 mode,refresh='list',0
                 try:
                     current,_=read_session(client,s['id'])
                     if identity(current)!=identity(s) or time.monotonic()>=confirm_until:
                         message='Проверьте сеанс'
+                    elif every:
+                        reply=client._rpc({'op':'disconnect_all','snapshot':s['snapshot']})
+                        message='Сеансы завершены' if reply=={'ok':True} else 'Список изменился'
                     else:
                         reply=client._rpc({'op':'disconnect','id':s['id']})
                         message='Сеанс завершён' if reply=={'ok':True} else 'Сеанс изменился'

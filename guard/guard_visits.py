@@ -1,5 +1,6 @@
 """One local panel, one waiting channel. No reusable access grants."""
 import asyncio
+from collections import OrderedDict
 import ipaddress
 import json
 import secrets
@@ -82,8 +83,33 @@ def disable_guest(store, key, revision):
 
 import guest_policy as policy
 
+class VisitLimit:
+    """Bounded process-local guard for guest requests only. No account lockout."""
+    def __init__(self):
+        self.rows=OrderedDict()
+
+    def accept(self,source,now):
+        try:
+            ip=str(ipaddress.ip_address(source))
+        except (ValueError,TypeError):
+            return False
+        start,count,strikes,until,last=self.rows.get(ip,(now,0,0,0,now))
+        if now<until:return False
+        if now-last>=7*86400:strikes=0
+        if now-start>=10:start,count=now,0
+        count+=1
+        if count>=5:
+            strikes=min(3,strikes+1)
+            until=now+(60,86400,7*86400)[strikes-1]
+        self.rows[ip]=(start,count,strikes,until,now)
+        self.rows.move_to_end(ip)
+        if len(self.rows)>2048:self.rows.popitem(last=False)
+        return now>=until
+
+
 class Visitors:
     def __init__(self, gateway):
+        self.guest_limit=VisitLimit()
         self.gateway=gateway
         self.reader=self.writer=self.pending=None
         self.until=self.next_allowed=0
@@ -132,6 +158,8 @@ class Visitors:
         return self.live()
 
     async def request(self,ch,email=None,member=None):
+        if not self.guest_limit.accept(ch.source,time.monotonic()):
+            raise AuthError('visit_denied')
         if not self.live() and not ch.closing and ch.deadline>time.monotonic():
             self.knock(ch.source)
         now=time.monotonic()

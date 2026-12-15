@@ -78,7 +78,7 @@ def directory(desk,display,touch,nav,screen):
             for i,ch in enumerate(letters):
                 x=3+(i%6)*53
                 y=36+(i//6)*33
-                keys.append((ch,(x,y,x+48,y+30),ch if ch!=' ' else '␣'))
+                keys.append((ch,(x,y,x+48,y+30),ch if ch!=' ' else '_'))
             for i,(tag,label) in enumerate([('layout','АБВ'),('upper','Aa'),('clear','⌫'),('save','Готово')]):
                 x=3+i*79
                 keys.append((tag,(x,136,x+76,170),label))
@@ -103,7 +103,7 @@ def directory(desk,display,touch,nav,screen):
     def profile(host):
         while True:
             label=host['alias'] or host['name']
-            action=choose(label,[('names','Учётные записи Windows'),('alias','Имя на экране'),('disks','Диски ПК')])
+            action=choose(label,[('names','Подписи учётных записей'),('alias','Имя на экране'),('disks','Диски ПК')])
             if action=='back':return
             if action=='disks':
                 choose(label,[('back',d) for d in host['disks']] or [('back','Нет связи с ПК')])
@@ -112,8 +112,8 @@ def directory(desk,display,touch,nav,screen):
             names=host['accounts'][:]
             if action=='names':
                 options=[(str(i),v) for i,v in enumerate(names)]
-                if len(names)<8:options.append(('new','Добавить имя'))
-                which=choose('Имена Windows',options)
+                if len(names)<8:options.append(('new','Добавить подпись'))
+                which=choose('Только подписи',options)
                 if which=='back':continue
                 index=len(names) if which=='new' else int(which)
                 result=edit_label('' if which=='new' else names[index])

@@ -231,7 +231,7 @@ sealed class TIDDrive : Form {
             var watch=Stopwatch.StartNew();
             var answer=await Request(p,"status",RandomId());
             if(String.IsNullOrEmpty(answer.mode))throw new InvalidOperationException();
-            probe="ok";line="Ответ Guard за "+watch.ElapsedMilliseconds+" мс";
+            probe="ok";line=answer.mode=="confirm"?"Ответ Guard за "+watch.ElapsedMilliseconds+" мс":"Нужно обновить режим входа на KVM";
         }catch(CryptographicException){probe="failed";line="Проверьте ключ устройства в Windows.";}
         catch(InvalidOperationException){probe="failed";line="Guard отклонил проверку.";}
         catch{probe="failed";line="Нет ответа. Проверьте сеть.";}

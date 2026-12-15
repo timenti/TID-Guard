@@ -923,6 +923,9 @@ class Channel:
             gate=self.gateway.visitors
             gate.prune()
             now=time.monotonic()
+            if not gate.live() and not gate.guest_limit.accept(self.source,now):
+                await self.error('visit_denied')
+                return
             if now>=self.deadline or not gate.available() or gate.pending or now<gate.next_allowed:
                 if now<self.deadline and not gate.live():
                     gate.knock(self.source)

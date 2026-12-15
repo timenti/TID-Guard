@@ -9,7 +9,7 @@ import tempfile
 from guard_gateway import GuardConfig, create_app, GATEWAY
 from guard_auth import AuthStore, AuthError
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import patch, AsyncMock
 from guard_smtp import SmtpDelivery
 import time
 from guard_history import History, page
@@ -51,6 +51,18 @@ async def check_reader():
 
 
 async def check_visits(gateway):
+    from guard_visits import VisitLimit
+    limiter=VisitLimit()
+    when=100
+    for wait in (60,86400,7*86400):
+        for i in range(4):assert limiter.accept('192.0.2.1',when)
+        assert not limiter.accept('192.0.2.1',when)
+        assert not limiter.accept('192.0.2.1',when+wait-1)
+        assert limiter.accept('192.0.2.2',when)
+        when+=wait
+    assert limiter.accept('192.0.2.1',when)
+    for i in range(2300):limiter.accept('2001:db8::'+format(i,'x'),when)
+    assert len(limiter.rows)==2048
     from guard_visits import Visitors
     from unittest.mock import AsyncMock
     import json
@@ -256,6 +268,14 @@ async def check():
         assert older["id"] == "3" and not older["visit"]
         assert gateway.detach(users[2]) and not gateway.owns(users[2])
         assert len(gateway.controllers) == 3 and gateway.owns(users[0])
+        stale={'op':'disconnect_all','snapshot':latest['snapshot']}
+        assert not (await gateway.physical.local_session(stale,0))['ok']
+        current=(await gateway.physical.local_session({'op':'sessions'},0))['session']
+        all_sessions={'op':'disconnect_all','snapshot':current['snapshot']}
+        assert not (await gateway.physical.local_session(all_sessions,1))['ok']
+        for c in gateway.controllers.values():c.close=AsyncMock()
+        assert (await gateway.physical.local_session(all_sessions,0))['ok']
+        for c in gateway.controllers.values():c.close.assert_awaited_once_with('revoked')
         assert any(r.canonical == "/guard/channel" for r in app.router.resources())
         assert len(set(guest_policy.TOOLS)) == 15
         assert {'storage_download','storage_upload','storage_delete'} <= set(guest_policy.OPTIONAL)

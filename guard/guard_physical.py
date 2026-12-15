@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from dataclasses import dataclass
 import json
 import os
@@ -119,6 +120,11 @@ class PhysicalBroker:
         registry=getattr(gw,'controllers',None)
         channels=list(reversed(registry.values())) if registry is not None else [getattr(gw,'controller',None)]
         channels=[c for c in channels if c and not c.closing and c.principal]
+        snapshot=hashlib.sha256(json.dumps(sorted(c.display_id for c in channels)).encode()).hexdigest()
+        if packet.get('op')=='disconnect_all':
+            if not channels or packet!={'op':'disconnect_all','snapshot':snapshot}:return {'ok':False}
+            await asyncio.gather(*(asyncio.shield(c.close('revoked')) for c in channels))
+            return {'ok':True}
         many=packet.get('op')=='sessions'
         if many:
             if set(packet)-{'op','id','step'} or type(packet.get('step',0)) is not int or packet.get('step',0) not in (0,1,-1):
@@ -143,7 +149,7 @@ class PhysicalBroker:
                   role=user.role,ip=str(channel.source)[:45],
                   minutes=int((time.monotonic()-channel.authorized_at)/60))
         if many:
-            info.update(total=len(channels),position=idx,visit=getattr(user,'auth_kind',None)=='physical_visit',
+            info.update(snapshot=snapshot,total=len(channels),position=idx,visit=getattr(user,'auth_kind',None)=='physical_visit',
                         joined=getattr(channel,'joined_ns',0))
         return {'ok':True,'session':info}
 
@@ -165,7 +171,7 @@ class PhysicalBroker:
                         result=await response.json() if response.status==200 else {"ok":False}
                 elif packet == {"op":"desk_notice"} and uid==0:
                     result = {"ok":True,"notice":self.gateway.visitors.desk_notice()}
-                elif isinstance(packet, dict) and packet.get("op") in ("session", "sessions", "disconnect"):
+                elif isinstance(packet, dict) and packet.get("op") in ("session", "sessions", "disconnect","disconnect_all"):
                     result = await self.local_session(packet, uid)
                 else:
                     result = self.decide(packet, uid)

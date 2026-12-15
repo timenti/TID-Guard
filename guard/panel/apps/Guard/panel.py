@@ -172,8 +172,10 @@ class Screen(Renderer):
         age = f'{m} мин' if m < 60 else f'{m//60} ч {m%60:02}'
         multi=s.get('total',1)>1
         number=f"{s.get('position',0)+1}/{s.get('total',1)}"
-        title = 'Отключить?' if confirm else f'{number}  {role}' if multi else f'{role} · {age}'
+        title = 'Отключить?' if confirm else role if multi else f'{role} · {age}'
         img = self.base(title,confirm,RED if confirm else GREEN)
+        if multi and not confirm and s.get('snapshot'):
+            self.button((132,0,202,48),'Все',RED)
         for n,line in enumerate(pages[page]):
             self.label((12,69+27*n),line,20 if n==0 else 17,WHITE if not n else MUTED,n==0,width=296)
         if confirm:
