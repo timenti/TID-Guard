@@ -15,6 +15,8 @@ from exchange_core import fail
 
 RIGHTS = ('download', 'upload', 'mkdir', 'overwrite', 'delete')
 MODES = ('auto', 'hello', 'confirm')
+APPROVAL_SECONDS = 60
+TRANSFER_SECONDS = 120
 
 
 def require(ok):
@@ -28,7 +30,8 @@ def digest(value):
 
 def public(row):
     return {k: row[k] for k in ('id', 'name', 'kind', 'mode', 'state', 'version',
-            'last_seen', 'ip', 'until')} | json.loads(row['policy'])
+            'last_seen', 'ip', 'until')} | json.loads(row['policy']) | {
+        'approval_until': row['deadline'] if row['pending'] else row['until'] if row['state']=='pending' else 0}
 
 
 def verify(key, proof, message):
@@ -60,6 +63,8 @@ class Devices:
               CREATE TABLE IF NOT EXISTS credentials(
                 access TEXT PRIMARY KEY, device TEXT, secret TEXT, expires INTEGER);
               CREATE TABLE IF NOT EXISTS proofs(nonce TEXT PRIMARY KEY, expires INTEGER);
+              CREATE TABLE IF NOT EXISTS ended_requests(
+                device TEXT, attempt TEXT, expires INTEGER, PRIMARY KEY(device,attempt));
               CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value INTEGER);
               INSERT OR IGNORE INTO settings VALUES('legacy',1);
               CREATE TABLE IF NOT EXISTS history(
@@ -85,6 +90,9 @@ class Devices:
 
     @staticmethod
     def clean(db, now):
+        # Never turn an expired open retry into a second request.
+        db.execute('DELETE FROM ended_requests WHERE expires<=?', (now,))
+        db.execute("INSERT OR REPLACE INTO ended_requests SELECT id,pending,? FROM devices WHERE pending IS NOT NULL AND deadline<=?",(now+300,now))
         db.execute("UPDATE devices SET state='blocked',version=version+1 WHERE state='pending' AND ticket IS NULL AND mount IS NULL AND until<=?",(now,))
         db.execute("DELETE FROM devices WHERE state IN ('pair','pending','ready') AND until<=?", (now,))
         db.execute('DELETE FROM credentials WHERE expires<=?', (now,))
@@ -118,7 +126,7 @@ class Devices:
         with self.db() as db:
             self.clean(db, now)
             if action == 'list':
-                return dict(devices=[public(r) for r in db.execute('SELECT * FROM devices ORDER BY rowid DESC')],
+                return dict(server_time=now,devices=[public(r) for r in db.execute('SELECT * FROM devices ORDER BY rowid DESC')],
                             volumes=volumes, legacy=bool(db.execute('SELECT value FROM settings').fetchone()[0]),
                             events=[dict(r) for r in db.execute('SELECT * FROM history ORDER BY seq DESC LIMIT 25')])
             if action == 'create':
@@ -129,10 +137,11 @@ class Devices:
                 policy = self.policy(data, volumes)
                 did, ticket = secrets.token_hex(16), secrets.token_urlsafe(32)
                 code = '%06d' % secrets.randbelow(1000000)
+                until = now + (TRANSFER_SECONDS if kind=='windows' else APPROVAL_SECONDS)
                 db.execute('INSERT INTO devices(id,name,kind,mode,state,policy,ticket,code,until) VALUES(?,?,?,?,?,?,?,?,?)',
-                           (did,name.strip(),kind,mode,'pair' if kind=='windows' else 'pending',policy,digest(ticket),code,now+300))
+                           (did,name.strip(),kind,mode,'pair' if kind=='windows' else 'pending',policy,digest(ticket),code,until))
                 self.event(db,did,'create')
-                return dict(id=did,ticket=ticket,code=code,until=now+300)
+                return dict(id=did,ticket=ticket,code=code,until=until,server_time=now)
             if action == 'disable_legacy':
                 require(db.execute("SELECT 1 FROM devices WHERE state='active' AND last_seen>0").fetchone())
                 db.execute("UPDATE settings SET value=0 WHERE key='legacy'")
@@ -153,12 +162,13 @@ class Devices:
                 # Any expansion must be approved again on the panel.
                 require(row['state'] in ('active','blocked'))
                 db.execute("UPDATE devices SET mode=?,policy=?,state='pending',until=?,code=?,mount=NULL,pending=NULL,version=version+1 WHERE id=?",
-                           (mode,policy,now+300,'%06d' % secrets.randbelow(1000000),did))
+                           (mode,policy,now+APPROVAL_SECONDS,'%06d' % secrets.randbelow(1000000),did))
                 if row['kind']=='windows':
                     db.execute('DELETE FROM credentials WHERE device=?',(did,))
             else:
                 self.change(db,row,action)
             self.event(db,did,action)
+            if action=='edit':return dict(until=now+APPROVAL_SECONDS,server_time=now,code=self.get(db,did)['code'])
             return {}
 
     @staticmethod
@@ -184,7 +194,7 @@ class Devices:
                     return dict(count=0)
                 index=int(data.get('index',0)) % len(rows)
                 row=rows[index]
-                return dict(count=len(rows),index=index,device=public(row),code=row['code'],
+                return dict(count=len(rows),index=index,server_time=now,device=public(row),code=row['code'],
                             request=bool(row['pending']))
             row=self.get(db,data.get('id'))
             require(row['version']==data.get('version'))
@@ -206,10 +216,11 @@ class Devices:
                 else:
                     require(row['state'] in ('pending','blocked'))
                     state='ready' if row['kind']=='phone' and row['ticket'] else 'active'
-                    until=now+43200 if row['kind']=='windows' and row['mount'] else row['until']
+                    until=now+43200 if row['kind']=='windows' and row['mount'] else now+TRANSFER_SECONDS if state=='ready' else row['until']
                     db.execute('UPDATE devices SET state=?,until=?,version=version+1 WHERE id=?',(state,until,row['id']))
             elif action=='reject' and row['pending']:
-                db.execute('UPDATE devices SET pending=NULL,version=version+1,deadline=? WHERE id=?',(now+180,row['id']))
+                db.execute('INSERT OR REPLACE INTO ended_requests VALUES(?,?,?)',(row['id'],row['pending'],now+300))
+                db.execute('UPDATE devices SET pending=NULL,version=version+1,deadline=0 WHERE id=?',(row['id'],))
             else:
                 self.change(db,row,action)
             self.event(db,row['id'],action)
@@ -237,13 +248,16 @@ class Devices:
             require(not db.execute('SELECT 1 FROM proofs WHERE nonce=?',(nonce,)).fetchone())
             db.execute('INSERT INTO proofs VALUES(?,?)',(nonce,now+125))
             if action=='pair':
-                db.execute("UPDATE devices SET pub=?,ip=?,state='pending',ticket=NULL,mount=?,version=version+1 WHERE id=?",(key,ip,mount,did))
+                db.execute("UPDATE devices SET pub=?,ip=?,state='pending',ticket=NULL,mount=?,until=?,version=version+1 WHERE id=?",(key,ip,mount,now+APPROVAL_SECONDS,did))
                 self.event(db,did,'pair',ip)
-                return dict(code=row['code'],mode=row['mode'])
+                return dict(code=row['code'],mode=row['mode'],approval_until=now+APPROVAL_SECONDS,server_time=now)
             if action=='status':
                 return dict(wait=row['state']!='active' or row['mount']!=mount,mode=row['mode'])
             require(mode==row['mode'])
             if action=='close':
+                if row['state']=='pending' and row['mount']==mount:
+                    db.execute("DELETE FROM devices WHERE id=?", (did,))
+                    return {}
                 if row['pending']==mount:
                     db.execute('UPDATE devices SET pending=NULL,deadline=0,version=version+1 WHERE id=?',(did,))
                 if row['mount']==mount:
@@ -252,15 +266,19 @@ class Devices:
                     self.event(db,did,'close',ip)
                 return {}
             if row['state']=='pending':
-                return dict(wait=True,mode=row['mode'])
+                return dict(wait=True,mode=row['mode'],approval_until=row['until'],server_time=now)
             if action=='lease':
                 require(row['mount']==mount and (mode!='confirm' or row['until']>now))
             if mode=='confirm' and (row['mount']!=mount or row['until']<=now):
+                if db.execute('SELECT 1 FROM ended_requests WHERE device=? AND attempt=?',(did,mount)).fetchone():
+                    return dict(wait=True,expired=True,mode=mode)
+                deadline=row['deadline']
                 if not row['pending']:
                     require(row['deadline']<=now)
-                    db.execute('UPDATE devices SET pending=?,deadline=?,ip=?,version=version+1 WHERE id=?',(mount,now+180,ip,did))
+                    deadline=now+APPROVAL_SECONDS
+                    db.execute('UPDATE devices SET pending=?,deadline=?,ip=?,version=version+1 WHERE id=?',(mount,deadline,ip,did))
                     self.event(db,did,'request',ip)
-                return dict(wait=True,mode=row['mode'])
+                return dict(wait=True,mode=row['mode'],approval_until=deadline,server_time=now)
             if action=='open':
                 if row['mount']!=mount:
                     db.execute('DELETE FROM credentials WHERE device=?',(did,))

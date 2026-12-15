@@ -487,7 +487,7 @@ class Gateway:
             if principal.role=='guest' and (first or not await asyncio.to_thread(automatic,self.auth,principal)):
                 try:
                     await self.visitors.request(channel,member=principal)
-                    await channel.send({'type':'guest_wait'})
+                    await channel.send({'type':'guest_wait','remaining':max(0,channel.deadline-time.monotonic())})
                 except AuthError:
                     await channel.close('visit_denied')
                 return
@@ -656,7 +656,8 @@ class Channel:
                 now = time.monotonic()
                 if self.principal is None:
                     if now >= self.deadline:
-                        await self.close("authentication_timeout")
+                        waiting=self.gateway.visitors.pending is self or getattr(self.flow,'phase',None)=='physical'
+                        await self.close("physical_expired" if waiting else "authentication_timeout")
                 elif ((now >= self.visit_end if self.visit_end is not None else now - self.authorized_at >= self.gateway.config.session_seconds) or
                       now - self.last_activity >= self.gateway.config.idle_seconds):
                     await self.close("expired")
@@ -738,7 +739,8 @@ class Channel:
         flow.phase=step
         self.deadline=time.monotonic()+max(0,flow.expires_at-time.time())
         await self.send({'type':'auth_step','step':step,'email':flow.email,
-                         'expiresAt':datetime.fromtimestamp(flow.expires_at,timezone.utc).isoformat(),**data})
+                         'expiresAt':datetime.fromtimestamp(flow.expires_at,timezone.utc).isoformat(),
+                         'remaining':max(0,flow.expires_at-time.time()),**data})
 
     async def begin_totp(self,flow):
         if self.closing or self.flow is not flow:
@@ -855,7 +857,7 @@ class Channel:
                     if self.closing or self.flow is not flow:
                         return
                     request=self.gateway.physical.request(self,flow.identity,purpose,self.session_binding,
-                        ttl=min(300,max(0,challenge.expires_at-time.time())))
+                        ttl=min(60,max(0,challenge.expires_at-time.time())))
                     flow.expires_at=request.expires_at
                     await self.step('physical',flow,purpose=purpose)
                     self.physical_task=asyncio.create_task(self.wait_physical(flow,request,delivery_code))
@@ -882,7 +884,7 @@ class Channel:
             flow.identity=proof.identity
             if flow.purpose=='owner_enroll':
                 request=self.gateway.physical.request(self,proof.identity,flow.purpose,self.session_binding,
-                    ttl=min(300,max(0,proof.expires_at-time.time())))
+                    ttl=min(60,max(0,proof.expires_at-time.time())))
                 flow.expires_at=request.expires_at
                 await self.step('physical',flow,matchCode=request.match_code,purpose=flow.purpose)
                 self.physical_task=asyncio.create_task(self.wait_physical(flow,request))
@@ -930,11 +932,13 @@ class Channel:
             await self.send({"type":"auth_notice","action":"guest_ready"})
             return
         if kind == "visit":
-            if (self.principal or not self.nonce or set(packet) not in ({"type","nonce"},{"type","nonce","email"})
+            if (self.principal or not self.nonce or set(packet)-{"clock"} not in ({"type","nonce"},{"type","nonce","email"})
                     or not isinstance(packet["nonce"],str) or not secrets.compare_digest(self.nonce,packet["nonce"])):
                 raise ProtocolError("invalid_challenge")
             try:
                 await self.gateway.visitors.request(self,packet.get('email'))
+                if packet.get('clock') is True:
+                    await self.send({'type':'guest_wait','remaining':max(0,self.deadline-time.monotonic())})
             except AuthError:
                 await self.close("visit_denied")
             return

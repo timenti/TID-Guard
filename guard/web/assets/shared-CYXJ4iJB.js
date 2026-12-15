@@ -15,12 +15,28 @@ function tidDigitInput(e){
     field.value=clean
     field.setSelectionRange(caret,caret)
 }
+export function WaitDial({until,code}){
+    const [now,tick]=P.useState(Date.now);
+    P.useEffect(()=>{
+        if(!until)return;
+        const id=setInterval(()=>{tick(Date.now());if(Date.now()>=until)clearInterval(id)},250);
+        return ()=>clearInterval(id)
+    },[until]);
+    const left=until?Math.max(0,Math.ceil((until-now)/1000)):60;
+    const label=left?'На подтверждение':'Время подтверждения истекло';
+    return P.createElement('div',{className:'tid-timer',role:'timer'},
+        P.createElement('output',{className:'nk-code','data-testid':code?'physical-match-code':undefined},
+          code?code.replace(/^(...)/,'$1 '):'Подтверждение',
+          P.createElement('svg',{'aria-hidden':true},
+            P.createElement('rect',{rx:17}),
+            P.createElement('rect',{rx:17,pathLength:60,strokeDasharray:left+' 60'}))),
+        P.createElement('span',null,label),
+        left?P.createElement('strong',null,(left===60?'01:00':'00:'+String(left).padStart(2,'0'))):null)
+}
 export function TidDecision({request}){
-    if(request.purpose!=='owner_enroll')return (0,$.jsx)('div',{className:'tid-decision',role:'status',children:'Ожидайте подтверждения администратора.'})
-    return (0,$.jsxs)('div',{className:'tid-decision',role:'status',children:[
-        (0,$.jsx)('div',{children:request.email}),
-        (0,$.jsx)('strong',{'data-testid':'physical-match-code',children:request.matchCode}),
-        (0,$.jsx)('p',{children:'Сверьте код при регистрации владельца.'})
-    ]})
+    const owner=request.purpose==='owner_enroll';
+    return P.createElement('div',{className:'tid-decision',role:'status'},
+        owner?request.email:'Ожидайте подтверждения администратора.',
+        P.createElement(WaitDial,{until:request.confirmEnd||Date.parse(request.expiresAt),code:owner?request.matchCode:null}))
 }
 function Ce({disabled:e=!1,label:t=`Код Google Authenticator`,name:n=`code`}){return(0,$.jsx)(E.Item,{name:n,label:t,normalize:tidDigits,rules:[{required:!0,pattern:/^\d{6}$/,message:`Введите 6 цифр.`}],children:(0,$.jsx)(O,{size:`large`,prefix:(0,$.jsx)(Q,{}),inputMode:`numeric`,autoComplete:`one-time-code`,pattern:"[0-9]{6}",onKeyDown:tidDigitKey,onInput:tidDigitInput,disabled:e})})}function we({uri:e,secret:t}){let[n,r]=(0,P.useState)(``);async function i(){try{await navigator.clipboard.writeText(t),r(`Ключ скопирован. Вставьте его в Google Authenticator.`)}catch{r(`Выделите ключ ниже и скопируйте его.`)}}return(0,$.jsxs)($.Fragment,{children:[(0,$.jsx)(`p`,{className:`mb-5 text-sm leading-6 text-neutral-400`,children:`В Google Authenticator нажмите «+» → «Сканировать QR-код». Для входа будет нужна отдельная запись NanoKVM.`}),(0,$.jsx)(`div`,{className:`mb-5 flex justify-center`,children:(0,$.jsx)(he,{value:e,bgColor:`#ffffff`,color:`#000000`,size:220})}),(0,$.jsxs)(`details`,{className:`mb-5 rounded-lg border border-neutral-800 p-3 text-sm text-neutral-400`,children:[(0,$.jsx)(`summary`,{className:`cursor-pointer`,children:`Настраиваю на этом телефоне`}),(0,$.jsx)(`p`,{className:`mt-3 leading-6`,children:`Выберите «Ввести ключ настройки», имя NanoKVM и тип «По времени».`}),(0,$.jsx)(`code`,{className:`mt-3 block select-all break-all rounded bg-neutral-900 p-3 text-neutral-200`,children:t}),(0,$.jsx)(w,{className:`mt-3`,onClick:i,children:`Скопировать ключ`}),n&&(0,$.jsx)(`p`,{className:`mt-3 text-xs leading-5`,role:`status`,children:n})]})]})}export{Se as a,xe as i,Ce as n,we as o,be as r,Z as s,ye as t};

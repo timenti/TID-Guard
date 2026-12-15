@@ -126,7 +126,7 @@ class Visitors:
     def reject(self):
         ch,self.pending=self.pending,None
         if ch is not None and not ch.closing:
-            asyncio.create_task(ch.close('visit_denied'))
+            asyncio.create_task(ch.close('physical_expired' if time.monotonic()>=ch.deadline else 'visit_denied'))
 
     def available(self):
         return self.live()
@@ -159,7 +159,7 @@ class Visitors:
         ch.visit_key=secrets.token_hex(16)
         ch.ask_email=(member.email or member.username) if member else email
         ch.waiting_guest=member
-        ch.deadline=now+50
+        ch.deadline=now+60
         self.pending=ch
         from guard_history import record
         record(self.gateway,'Заявка',ch,minor=True)
@@ -268,7 +268,7 @@ class Visitors:
                     if ch:
                         result['request']=dict(id=ch.visit_key,ip=ch.source,code=ch.visit_code,email=ch.ask_email,
                                                member=ch.waiting_guest is not None,
-                                               seconds=max(0,int(ch.deadline-time.monotonic())))
+                                               seconds=max(0,int(ch.deadline-time.monotonic()+.999)))
                 elif p.get('op')=='allow' and set(p)=={'op','id','minutes','tools'}:
                     result={'ok':await self.decide(p['id'],True,p['minutes'],tools=p['tools'])}
                 elif set(p) in ({'op','id'},{'op','id','minutes'}) and p['op'] in ('allow','deny'):

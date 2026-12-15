@@ -77,13 +77,13 @@ class PhysicalBroker:
             self.cancel(current.owner)
         return self.pending
 
-    def request(self, owner, identity, purpose, binding, ttl=300):
+    def request(self, owner, identity, purpose, binding, ttl=60):
         if purpose not in ('owner_enroll', 'owner_recover', 'guest_recover', 'password_reset'):
             raise AuthError('forbidden')
         if self._active() is not None:
             raise AuthError('physical_busy')
         request = PhysicalRequest(str(uuid.uuid4()), secrets.token_hex(16), purpose, identity, binding,
-                                  f'{secrets.randbelow(1000000):06d}', time.time() + ttl, owner,
+                                  f'{secrets.randbelow(1000000):06d}', time.time() + min(60,ttl), owner,
                                   asyncio.get_running_loop().create_future())
         self.pending = request
         return request

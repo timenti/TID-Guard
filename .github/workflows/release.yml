@@ -19,7 +19,7 @@ jobs:
         run: |
           & windows/Remote-Drive.ps1 -BuildOnly "$env:RUNNER_TEMP/TIDDrive.exe"
           $resources=[Reflection.Assembly]::LoadFrom("$env:RUNNER_TEMP/TIDDrive.exe").GetManifestResourceNames()
-          if ($resources.Count -ne 3) { throw 'Incomplete TID Drive package' }
+          if ($resources.Count -ne 4) { throw 'Incomplete TID Drive package' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: TIDDrive

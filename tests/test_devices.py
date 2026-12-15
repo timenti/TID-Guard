@@ -87,6 +87,18 @@ class DeviceTest(unittest.TestCase):
         a.update(id=vid[:-1]+'v2'+'c'*24)
         self.assertEqual(volume_key(a),volume_key(dict(a,generation='e'*32)))
 
+    def test_approval_duration(self):
+        ticket=self.create()
+        self.assertEqual(ticket['until']-ticket['server_time'],60)
+        row=self.db.panel({'action':'show'})['device']
+        self.assertEqual(row['approval_until'],ticket['until'])
+        with patch('guard_devices.time.time',return_value=ticket['until']):
+            with self.assertRaises(ExchangeError):
+                self.db.panel(dict(action='approve',id=row['id'],version=row['version']))
+            self.assertEqual(self.db.panel({'action':'show'})['count'],0)
+        laptop=self.create('windows','confirm')
+        self.assertEqual(laptop['until']-laptop['server_time'],120)
+
     def test_expiry(self):
         row=self.create()
         with patch('guard_devices.time.time',return_value=row['until']+1):
@@ -110,7 +122,9 @@ class DeviceTest(unittest.TestCase):
         send=lambda req:self.db.windows(req,'127.0.0.1')
         pair=request('pair')
         pair.update(ticket=ticket['ticket'],key=base64.b64encode(key.public_key().public_numbers().n.to_bytes(256,'big')).decode())
-        self.assertEqual(send(pair)['code'],ticket['code'])
+        result=send(pair)
+        self.assertEqual(result['code'],ticket['code'])
+        self.assertEqual(result['approval_until']-result['server_time'],60)
         self.assertTrue(send(request('open'))['wait'])
         self.decide()
         self.assertFalse(send(request('open'))['wait'])
@@ -126,6 +140,13 @@ class DeviceTest(unittest.TestCase):
         self.assertTrue(send(request('open'))['wait'])
         self.decide()
         self.assertFalse(send(request('open'))['wait'])
+        send(request('close'))
+        mount=secrets.token_hex(16)
+        pending=send(request('open'))
+        self.assertEqual(pending['approval_until']-pending['server_time'],60)
+        with patch('guard_devices.time.time',return_value=pending['approval_until']):
+            self.assertTrue(send(request('open'))['expired'])
+            self.assertFalse(self.db.panel({'action':'show'})['request'])
         self.decide('revoke')
         with self.assertRaises(ExchangeError): send(request('lease'))
 

@@ -36,7 +36,10 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn("Storage/HostBridge.cs", win.namelist())
                 self.assertNotIn("Check.cmd", win.namelist())
                 for name in win.namelist():
-                    self.assertTrue(name.endswith(('.ps1', '.cmd', '.cs', '.txt')))
+                    if name in ('Housing.png','Drive.ico'):
+                        self.assertEqual(win.read(name), (bundle.ROOT / 'windows' / name).read_bytes())
+                    else:
+                        self.assertTrue(name.endswith(('.ps1', '.cmd', '.cs', '.txt')))
                     for token in settings:
                         self.assertNotIn(token, win.read(name))
                 self.assertIn(b'192.168.56.1', win.read("Install-WindowsPortable.ps1"))

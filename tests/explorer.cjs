@@ -29,7 +29,12 @@ await p.addInitScript(()=>{
  if(url.pathname.endsWith('/devices')){
  const r=JSON.parse(o.body);
  if(r.action==='list')Object.assign(result,{volumes:{builtin:'Память KVM',sd:'SD-карта'},devices:[],events:[],legacy:true});
- else if(r.action==='create')Object.assign(result,{code:'010101',ticket:'sample',id:'example'});
+ else if(r.action==='create'){
+   window.fixtureDevice={id:'example',state:r.kind==='windows'?'pair':'pending',until:Math.floor(Date.now()/1000)+(r.kind==='windows'?120:60)};
+   Object.assign(result,{code:'010101',ticket:'sample',id:'example',until:window.fixtureDevice.until,server_time:Math.floor(Date.now()/1000)});
+ }
+ if(window.fixtureExpired)result.server_time=Date.now()/1000+180;
+ if(r.action==='list'&&window.fixtureDevice){result.devices=[window.fixtureDevice];result.server_time=Math.floor(Date.now()/1000);}
  }
  return Response.json(result);
  };
@@ -64,24 +69,43 @@ await click('#connect-remote');
 await p.locator('.tid-devices input').first().waitFor();
 await p.waitForTimeout(300);
 await shot('remote');
+await click('.pair-editor .guide summary');
+await shot('rights');
+await click('.pair-editor .guide summary');
 await click('.tid-devices .main-action');
 await p.locator('.device-secret').waitFor({state:'attached'});
 assert.equal(await p.locator('.device-secret').isVisible(),false);
 await shot('code');
 await click('.pairing-manual summary');
 await p.locator('.device-secret').waitFor();
+await shot('manual');
+await p.evaluate(()=>{window.fixtureDevice.state='pending';window.fixtureDevice.approval_until=Math.floor(Date.now()/1000)+38});
+await p.getByText('Ждём подтверждения',{exact:true}).waitFor();
+assert.equal(await p.locator('.device-secret').count(),0);
+await p.waitForFunction(()=>parseFloat(document.querySelector('.verify-code rect+rect').style.strokeDasharray)<68);
+await p.waitForTimeout(1000);await shot('waiting');
+await p.evaluate(()=>{window.fixtureDevice.state='active'});
+await p.getByText('Подтверждено',{exact:true}).waitFor();
 await click('button[data-view="connections"]');
 assert.equal(await p.locator('.device-secret').count(),0);
+await click('#connect-iphone');
+await click('.tid-devices .main-action');
+await p.locator('.verify-code').waitFor();
+await p.evaluate(()=>{window.fixtureDevice=null;window.fixtureExpired=true});
+await p.getByText('Время истекло',{exact:true}).waitFor();
+assert.equal(await p.locator('.verify-code').count(),0);
+await click('button[data-view="connections"]');
 await click('#connect-iphone');
 await p.locator('.tid-devices .main-action').waitFor();
 await p.goto('https://fixture.invalid/exchange/?offline');
 await click('#host-connect-button');
-await p.getByText('Ожидаем Windows').waitFor();
+await p.getByText('Ожидаем Windows').waitFor();await shot('off');
 await p.evaluate(()=>{window.online=true});
 // Periodic refresh runs every 15 seconds. Wait for the connected view, not a hidden tile.
 await p.locator('#windows-hosts button').first().waitFor({timeout:22000});
 assert.equal(await p.locator('#windows-hosts button').count(),2);
-await click('#windows-refresh');
+await shot('host');await click('#windows-refresh');
+await p.locator('#windows-open').waitFor();await click('#windows-open');
 await p.locator('#host-drives button').first().waitFor();
 await p.goto('https://fixture.invalid/exchange/?guest');
 await p.locator('#host-drives button').first().waitFor();

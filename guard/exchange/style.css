@@ -198,32 +198,6 @@ progress::-moz-progress-bar{background:#d6d6da;border-radius:10px}
 .sidebar .nav-item.active{background-color:#243448;color:#f5f9ff}
 .drive-tile progress,.drive-tile meter{accent-color:#66b2ff}
 .drive-tile progress::-webkit-progress-value,.drive-tile meter::-webkit-meter-optimum-value{background:#5baaff}
-#phone-pane .tid-devices.pair-editor{display:flex;flex-direction:column;align-items:stretch;gap:15px;max-width:100%;padding:clamp(14px,3vw,26px);background:#121315;border:1px solid #2e3035;border-radius:20px;box-shadow:0 12px 40px #0001}
-.pair-editor .drive-step{display:flex;gap:12px;align-items:center;min-width:0;flex-wrap:wrap}
-.pair-editor .drive-step:first-child{padding-bottom:20px;border-bottom:1px solid #303236;margin-bottom:4px}
-.pair-editor .step-copy{flex:1 1 152px;min-width:0}
-.pair-editor .step-copy strong{font-size:16px;line-height:1.35;letter-spacing:-.25px}
-.pair-editor p.setup-note{font-size:13px;line-height:1.5;color:#b1b5bc;margin:3px 0 0;overflow-wrap:anywhere;white-space:normal}
-.pair-editor .step-number{background:#24282e;border:1px solid #41454c;border-radius:50%;width:32px;height:32px;color:#e8eff7;display:grid;place-items:center;font-size:15px;font-weight:600;align-self:flex-start;flex-shrink:0}
-.pair-editor .drive-download,.pair-editor .connection-option{display:flex;align-items:center;justify-content:center;gap:9px;min-height:44px;padding:10px 16px;line-height:1.3;text-decoration:none;font-size:14px;font-weight:600;white-space:normal;text-align:center;border:1px solid #3b3e44;border-radius:11px;background:#23262b;color:#f0f3f7}
-.pair-editor .drive-download:hover,.pair-editor button.connection-option:hover{background:#32363c}
-#phone-pane .tid-devices .main-action{background:#f4f6fb;color:#131416;border-color:#fff;justify-content:center;min-height:46px}
-#phone-pane .tid-devices .main-action:hover{background:#dce7f3}
-.pair-editor label.device-name,.pair-editor label.mode-field{display:flex;flex-direction:column;align-items:stretch;color:#bdc1ca;font-size:13px}
-#phone-pane .pair-editor input:not([type=checkbox]),#phone-pane .pair-editor select,#phone-pane .pair-editor textarea{box-sizing:border-box;width:100%;max-width:100%;height:auto;min-height:43px;line-height:1.35;padding:10px 12px;background:#0d0e10;border:1px solid #383b42;color:#f8f9fc;font-size:14px;border-radius:10px}
-#phone-pane .pair-editor select{appearance:auto;color-scheme:dark}
-#phone-pane .pair-editor .guide{margin:0;padding:10px 14px;min-width:0;border-color:#34363c;background:#191b1f}
-#phone-pane .pair-editor summary{list-style:none;display:flex;align-items:center;justify-content:space-between;color:#edf0f5;font-weight:550}
-#phone-pane .pair-editor summary:after{content:'';width:7px;height:7px;border-right:2px solid #bec3cf;border-bottom:2px solid #bec3cf;transform:rotate(45deg);margin:0 4px 3px 8px}
-#phone-pane .pair-editor details[open] summary:after{transform:rotate(225deg);margin-top:5px}
-#phone-pane .pair-editor fieldset{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(185px,100%),1fr));border:0;border-top:1px solid #35373d;border-radius:0;gap:0 16px;margin:17px 0 0;padding:8px 0 0}
-#phone-pane .pair-editor legend{padding-right:10px;color:#aeb3be;font-size:13px}
-#phone-pane .pair-editor fieldset label{display:flex;gap:9px;align-items:center;cursor:pointer;min-height:39px;font-size:14px}
-#phone-pane .pair-editor input[type=checkbox]{margin:0;accent-color:#8ec5ff;cursor:pointer;min-height:0;width:18px;height:18px}
-.pair-editor .match-digits{font-size:30px;font-weight:600;letter-spacing:.2em;text-align:center;font-variant-numeric:tabular-nums;padding:14px 0;border-radius:13px;background:#202328}
-#phone-pane .pair-editor textarea.device-secret{height:92px;resize:vertical;font:12px/1.5 Consolas,monospace}
-@media(max-width:520px){.pair-editor .drive-download{width:100%;box-sizing:border-box}.pair-editor .step-copy{flex-basis:calc(100% - 46px)}}
-
 /* Pairing shares the same device illustrations across the gallery and setup. */
 #connections-pane,#phone-pane,#windows-pane{container-type:inline-size}
 #connections-pane .pane-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
@@ -236,25 +210,131 @@ progress::-moz-progress-bar{background:#d6d6da;border-radius:10px}
 #connections-pane .connection-option-main span{color:#aab1bd;font-size:13px;line-height:1.45}
 #connections-pane .connection-option .product,#windows-pane .usb-card .product,#phone-pane .drive-step .product{grid-column:1/-1;width:min(180px,100%);height:124px;justify-self:center;align-self:center;filter:drop-shadow(0 11px 9px #0006);transition:transform .35s ease}
 @media(prefers-reduced-motion:no-preference){#connections-pane .connection-option:hover .product{transform:translateY(-4px)}}
-#phone-pane #s3-fields{max-width:860px}
-#phone-pane .pair-editor{max-width:550px;margin:0 auto}
-#phone-pane .pair-editor:has(.drive-step){max-width:none;display:grid;grid-template-columns:minmax(0,1fr);padding:24px;gap:13px 28px;background:linear-gradient(115deg,#181a1f,#101113)}
-#phone-pane .pair-editor .drive-step{display:flex;flex-direction:column;justify-content:center;text-align:center;gap:12px;padding:0 12px 22px;border-bottom:1px solid #ffffff18}
-#phone-pane .drive-step strong,#phone-pane .setup-title{font-size:19px;letter-spacing:-.45px;font-weight:600}
-#phone-pane .drive-step p{max-width:265px}
-#phone-pane .drive-download{border-radius:24px;background:#ffffff0b}
-#phone-pane .drive-download:hover{background:#ffffff1a}
-#phone-pane .pair-editor:has(.drive-step)>button:last-child{background:none;border:0;color:#b8bdc7;padding:0;min-height:28px}
-#phone-pane .pair-editor:has(.drive-step)>button:last-child:hover{color:white}
-#phone-pane .scope-summary{margin:0;white-space:normal;color:#acbdd6}
-@container (min-width:670px){
- #phone-pane .pair-editor:has(.drive-step){grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr);padding:32px}
- #phone-pane .pair-editor .drive-step{grid-column:1;grid-row:1/7;border:0;border-right:1px solid #ffffff18;padding:0 28px 0 0;margin:0}
- #phone-pane .pair-editor:has(.drive-step)>:not(.drive-step){grid-column:2}
-}
 @container (max-width:725px){
  #connections-pane .connection-options{grid-template-columns:minmax(0,1fr)}
  #connections-pane .connection-option{grid-template-columns:clamp(48px,17cqw,100px) 1fr 16px;gap:12px;padding:14px 12px}
  #connections-pane .connection-option .product{grid-column:1;width:100%;height:66px}
 }
 @container (max-width:420px){#phone-pane .pair-editor:has(.drive-step){padding:15px}#phone-pane .pair-editor .drive-step{padding-inline:0}}
+
+/* The header, location bar and tree remain usable while a pane loads. */
+#phone-pane,#windows-pane,#connections-pane,#s3-setup,#phone-pane #s3-fields,#phone-pane .tid-devices,#windows-pane .usb-card{max-width:none;width:100%;min-width:0}
+#phone-pane,#windows-pane{position:relative}
+.load-orbit{display:block;width:34px;height:34px;border:3px solid #ffffff20;border-right-color:#e4edf9;border-top-color:white;border-radius:50%;animation:orbit-turn .8s linear infinite}
+@keyframes orbit-turn{to{transform:rotate(360deg)}}
+.pane-progress{position:sticky;top:0;inset-inline:0;min-height:100%;display:grid;place-items:center}
+.section-pane[aria-busy=true]>:not(.pane-progress){display:none!important}
+
+/* One surface, with layout determined by the available pane width. */
+#connections-pane .connection-option,#windows-pane .usb-card,#phone-pane .tid-devices,#phone-pane .tid-devices article,#phone-pane .guide,#phone-pane .pairing-manual{background:none;border:0;box-shadow:none;border-radius:0;padding:0}
+#connections-pane .connection-options{gap:0;margin:20px auto 34px}
+#connections-pane .connection-option{padding:20px clamp(16px,2.4cqw,40px);gap:20px 10px}
+#connections-pane .connection-option+.connection-option{border-left:1px solid #ffffff19}
+#connections-pane .connection-option .product{width:min(20cqw,265px);height:auto;aspect-ratio:200/122}
+#connections-pane .connection-option:hover strong{color:#bfdcff}
+#windows-pane .usb-card{display:grid;grid-template-columns:clamp(128px,20cqw,230px) minmax(0,1fr) max-content;gap:6px 26px;align-items:center;margin-top:clamp(8px,2.5cqw,44px)}
+#windows-pane .usb-card .product{grid-column:1;grid-row:1/3;max-width:100%;width:210px;height:auto;aspect-ratio:200/122}
+#windows-pane .usb-card h2{grid-area:1/2;align-self:end;font-size:clamp(19px,2.25cqw,32px);overflow-wrap:anywhere;letter-spacing:-.6px}
+#windows-pane #usb-hint{grid-area:2/2;align-self:start}
+#windows-pane .windows-actions{grid-area:1/3/3/4;display:flex;flex-direction:row;align-items:center;justify-content:center;gap:12px}
+#windows-pane .windows-actions button{height:44px;min-height:0;border-radius:24px}
+#windows-open{padding:0 24px;background:#f4f6fb;color:#121418;font-weight:600}
+#windows-open:disabled{opacity:.42}
+#windows-refresh{width:44px;min-width:44px;padding:0;justify-content:center}
+#windows-pane #windows-hosts{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(275px,100%),1fr));gap:20px 5cqw;margin:24px 0 0;padding-top:22px;border-top:var(--line)}
+#windows-pane #windows-hosts:empty{display:none}
+#windows-pane #windows-hosts button{display:grid;grid-template-columns:56px 1fr;gap:9px 16px;align-items:center;background:none;border:0;padding:14px 0;text-align:left;font-size:17px;font-weight:600;min-width:0}
+#windows-hosts .icon{grid-row:1/4;width:54px;height:54px}
+#windows-hosts small{font-size:13px;font-weight:400;color:#b1b8c2}
+#windows-hosts progress{width:100%;height:5px;border-radius:6px;overflow:hidden}
+#windows-hosts progress::-webkit-progress-bar{background:#292c31}
+#windows-hosts progress::-webkit-progress-value{background:#94c8ff}
+#windows-hosts progress.low::-webkit-progress-value{background:#e5b585}
+#windows-hosts button:hover span{color:#94c8ff}
+#windows-pane .guide{grid-column:1/-1;max-width:none;margin-top:20px}
+#phone-pane .tid-devices.pair-editor{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px 5cqw;align-items:center}
+#phone-pane .pair-editor>*{grid-column:1/-1;min-width:0}
+#phone-pane .drive-step{display:grid;grid-template-columns:clamp(150px,22cqw,255px) minmax(0,1fr) max-content;gap:5px 25px;align-items:center;border-bottom:var(--line);padding-bottom:22px}
+#phone-pane .drive-step .product{width:100%;height:auto;aspect-ratio:200/122;grid-column:1;grid-row:1/3}
+#phone-pane .drive-step strong{grid-area:1/2;align-self:end}
+#phone-pane .drive-step p{grid-area:2/2;align-self:start;max-width:365px}
+#phone-pane .drive-step strong,#phone-pane .setup-title,#phone-pane .approval-stage h3{letter-spacing:-.4px;font-size:clamp(18px,2.1cqw,25px);line-height:1.28;font-weight:600;margin:0}
+#phone-pane .pair-editor .drive-download,#phone-pane .pair-editor .connection-option{display:inline-flex;align-items:center;gap:10px;justify-content:center;border:1px solid #ffffff2b;border-radius:24px;background:#ffffff09;box-shadow:none;min-height:45px;padding:11px 22px;text-decoration:none;line-height:1.4;font-weight:600;font-size:14px;color:#eef3fc;text-align:center;min-width:0}
+#phone-pane .drive-download{grid-area:1/3/3/4}
+#phone-pane .drive-download .icon,#phone-pane .secret-tools .icon{width:18px;height:18px;margin:0;opacity:1;color:inherit!important}
+#phone-pane .pair-editor .connection-option:hover,#phone-pane .pair-editor .drive-download:hover{background:#ffffff1a}
+#phone-pane .tid-devices .main-action{background:#f4f6fb;color:#101215}
+#phone-pane .pair-editor .main-action:hover{background:#dce7f7}
+#phone-pane .pair-editor>.device-name:has(+.mode-field){grid-column:1}
+#phone-pane .pair-editor>.mode-field{grid-column:2}
+#phone-pane .device-name,#phone-pane .mode-field{display:grid;gap:9px;font-size:13px;color:#b6bcc6}
+#phone-pane .pair-editor input:not([type=checkbox]),#phone-pane .pair-editor select{border:1px solid #ffffff21;width:100%;min-width:0;height:46px;padding:0 14px;border-radius:12px;background:#15171a;color:white;font-size:15px}
+#phone-pane .pair-editor .guide{margin:0;border-block:1px solid #ffffff19}
+#phone-pane .guide summary,.pairing-manual summary{display:flex;align-items:center;justify-content:space-between;font-size:15px;color:#e5e9f2;margin:0;min-height:52px;list-style:none;cursor:pointer}
+#phone-pane .guide summary:after,.pairing-manual summary:after{content:'';display:block;width:7px;height:7px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);transition:transform .2s;margin-right:5px}
+#phone-pane details[open] summary:after{transform:rotate(225deg)}
+#phone-pane .pair-editor .device-choices{border:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr));gap:0 20px;align-items:center;padding:0;margin:12px 0 18px;min-width:0}
+#phone-pane .device-choices legend{margin:0 0 4px;color:#a6afbf;font-size:13px}
+#phone-pane .pair-editor .device-choices label:has(input){display:grid;grid-template-columns:22px minmax(0,1fr) 25px;align-items:center;gap:8px;min-height:45px;line-height:1.35;padding:0;cursor:pointer;min-width:0;color:#bdc1ca}
+#phone-pane .device-choices label:has(:checked){color:white}
+#phone-pane .device-choices label span{overflow-wrap:anywhere;font-size:13px}
+#phone-pane .device-choices label .icon{width:21px;height:21px}
+#phone-pane .device-choices label input[type=checkbox]{grid-area:1/3;appearance:none;height:16px;min-height:0;width:26px;margin:0;cursor:pointer;padding:0;background:#33363b;border:0;border-radius:22px;display:grid;place-items:center}
+#phone-pane .device-choices input[type=checkbox]:checked{background:#a7d1ff}
+#phone-pane .device-choices input[type=checkbox]:before{content:'';width:12px;height:12px;border-radius:100%;background:#dfdfdf;transform:translateX(-5px);transition:transform .15s}
+#phone-pane .device-choices input[type=checkbox]:checked:before{transform:translateX(5px);background:#111419}
+#phone-pane .device-choices input:focus-visible{outline:2px solid #fff;outline-offset:3px}
+#phone-pane .pair-editor .scope-summary{margin:0;white-space:normal;color:#a7b3c5;overflow-wrap:anywhere}
+#phone-pane .pair-editor>.connection-option{grid-column:2;justify-self:end;min-width:170px}
+#phone-pane .pair-editor>.connection-option:last-child{grid-column:1;justify-self:start;grid-row:var(--back,auto);margin-top:-2px;min-width:auto}
+#phone-pane .pair-editor .setup-note{font-size:14px;line-height:1.55;white-space:normal;overflow-wrap:anywhere}
+#phone-pane .tid-devices.approval-stage{display:grid;grid-template-columns:1fr 1fr;min-height:min(56dvh,480px);gap:5cqw;align-content:center}
+#phone-pane .approval-stage .approval-visual,#phone-pane .approval-stage .approval-copy{display:flex;flex-direction:column;gap:15px;align-items:start;grid-column:auto;min-width:0}
+#phone-pane .approval-stage .approval-visual{align-items:center}
+#phone-pane .approval-visual .product{width:min(300px,100%);height:170px}
+#phone-pane .approval-copy>.connection-option{background:transparent;padding:0;border:0;font-size:13px;color:#b2b9c3;min-height:32px}
+#phone-pane .approval-copy button>span{flex:initial;text-align:center}
+.verify-code{width:min(100%,390px);position:relative;text-align:center;font-size:clamp(28px,5.3cqw,46px);font-weight:550;letter-spacing:.13em;font-variant-numeric:tabular-nums;padding:.48em 0;line-height:1.3}
+.verify-code svg{position:absolute;inset:0;width:100%;height:100%;fill:none;stroke-width:2;stroke:#31363d;pointer-events:none}
+.verify-code rect{width:calc(100% - 4px);height:calc(100% - 4px);x:2px;y:2px}
+.verify-code rect+rect{stroke:#dbeaff;stroke-linecap:round;transition:stroke-dasharray .96s linear}
+.verify-code.soon rect+rect{stroke:#ffc285}
+.verify-time{display:flex;gap:12px;align-items:center;color:#acb3bc;font-size:14px}
+.verify-time strong{font-variant-numeric:tabular-nums;color:#f4f6ff;font-size:15px}
+#phone-pane .secret-tools{width:100%;min-width:0;display:grid;gap:6px}
+#phone-pane .pairing-manual{margin:0;min-width:0}
+#phone-pane .pairing-manual summary{justify-content:center;gap:10px;font-size:13px;font-weight:450;color:#bbc4d0;min-height:36px}
+#phone-pane .pairing-manual textarea.device-secret{display:block;box-sizing:border-box;width:100%;max-width:100%;padding:14px 16px;margin:4px 0;height:108px;resize:none;scrollbar-width:thin;background:#111317;border:1px solid #3a404b;color:#ccd8e7;border-radius:13px;font:13px/1.65 Consolas,monospace;white-space:pre-wrap;word-break:break-all;overflow-wrap:anywhere;user-select:text}
+#phone-pane .pairing-manual textarea:focus{outline:2px solid #82bfff99;outline-offset:1px}
+#phone-pane .tid-devices article{padding:18px 0;border-bottom:var(--line)}
+@container(max-width:725px){
+ #connections-pane .connection-option{padding:16px 0}
+ #connections-pane .connection-option+.connection-option{border:0;border-top:1px solid #ffffff17}
+ #connections-pane .connection-option .product{width:100%}
+ #windows-pane .usb-card,#phone-pane .drive-step{grid-template-columns:minmax(90px,25cqw) minmax(0,1fr);gap:8px 18px}
+ #windows-pane .windows-actions,#phone-pane .drive-download{grid-column:1/-1;grid-row:auto;justify-self:center;margin-top:12px}
+ #phone-pane .tid-devices.approval-stage{grid-template-columns:minmax(0,1fr);gap:28px}
+ #phone-pane .approval-copy{align-items:center!important;text-align:center}
+}
+@container(max-width:520px){
+ #phone-pane .tid-devices.pair-editor{grid-template-columns:minmax(0,1fr)}
+ #phone-pane .tid-devices.pair-editor>*{grid-column:1/-1}
+ #phone-pane .pair-editor>.connection-option{width:100%;margin:0}
+ #phone-pane .pair-editor .device-choices{grid-template-columns:1fr}
+ #windows-pane .usb-card,#phone-pane .drive-step{grid-template-columns:minmax(0,1fr);text-align:center;justify-items:center}
+ #windows-pane .usb-card h2,#windows-pane #usb-hint,#phone-pane .drive-step strong,#phone-pane .drive-step p,#phone-pane .drive-step .product,#windows-pane .usb-card .product{grid-area:auto}
+ #phone-pane .drive-step .product,#windows-pane .usb-card .product{max-width:155px}
+}
+
+#phone-pane .pair-actions{display:flex;flex-direction:row-reverse;justify-content:flex-start;align-items:center;gap:14px}
+#phone-pane .pair-actions .connection-option:not(.main-action){background:none;border:0}
+#phone-pane .pair-actions .main-action{min-width:min(160px,54%)}
+#phone-pane .pair-editor:has(>h3)>.mode-field{grid-column:1/-1}
+
+#phone-pane .device-choices input[type=checkbox]:after{display:none!important}
+#phone-pane .device-choices label input[type=checkbox]{background-image:none!important}
+#phone-pane .pair-editor .device-choices{grid-template-columns:repeat(auto-fit,minmax(min(188px,100%),1fr));column-gap:3cqw}
+#phone-pane .pair-editor .device-choices label:has(input){grid-template-columns:22px minmax(0,1fr) 30px}
+#phone-pane .pair-editor .device-choices input[type=checkbox]{width:30px}
+#phone-pane .device-choices input[type=checkbox]:before{transform:translateX(-7px)}
+#phone-pane .device-choices input[type=checkbox]:checked:before{transform:translateX(7px)}

@@ -28,7 +28,7 @@ function Test-KvmWinFsp {
     return $false
 }
 
-function Get-KvmDependency($Spec, [string]$Name, [string]$Packages) {
+function Get-KvmDependency($Spec, [string]$Name, [string]$Packages, [long]$ProgressSize=0) {
     $url = [string](Get-KvmProperty $Spec 'url' '')
     $uri = Assert-KvmHttpsUrl $url
     $expected = ([string](Get-KvmProperty $Spec 'sha256' '')).ToLowerInvariant()
@@ -50,7 +50,14 @@ function Get-KvmDependency($Spec, [string]$Name, [string]$Packages) {
         $curl = Join-Path $env:WINDIR 'System32\curl.exe'
         if (Test-Path -LiteralPath $curl) {
             $download = Start-KvmProcess $curl @('--fail', '--location', '--retry', '2', '--connect-timeout', '10', '--max-time', '180', '--proto', '=https', '--proto-redir', '=https', '--silent', '--show-error', '--output', $partial, $url)
-            $download.WaitForExit()
+            if ($ProgressSize -gt 0) {
+                while (!$download.WaitForExit(220)) {
+                    if ([IO.File]::Exists($partial)) {
+                        $bytes=([IO.FileInfo]::new($partial)).Length
+                        [Console]::WriteLine('BYTES '+$Name+' '+[math]::Min(100,[int](100*$bytes/$ProgressSize)))
+                    }
+                }
+            } else { $download.WaitForExit() }
             if ($download.ExitCode -ne 0) { throw ('The ' + $Name + ' download failed (curl exit ' + $download.ExitCode + ').') }
         } else {
             $client = New-Object Net.WebClient

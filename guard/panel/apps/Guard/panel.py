@@ -202,9 +202,33 @@ class Screen(Renderer):
             if request.purpose!='owner_enroll':
                 self._title=('Разрешить' if ok else 'Отклонить')+' · '+purpose
                 self.slider(progress,ok,request.email+' · '+str(remaining)+' с')
-                return img
+                return timed_outline(img,(3,32,316,59),remaining)
             self.label((160,63),f'{purpose} · Сверьте код · {remaining} с',15,MUTED,center=True)
             code = request.match_code
             self.label((160,91),code[:3]+' '+code[3:],29,WHITE,True,center=True)
             self.slider(progress,ok,purpose+'   '+code[:3]+' '+code[3:]+' · '+str(remaining)+' с')
+            timed_outline(img,(4,32,315,59),remaining)
         return img
+
+
+def timed_outline(image, rect, remaining):
+    from PIL import ImageDraw
+    from math import radians,cos,sin,hypot
+    draw=ImageDraw.Draw(image)
+    x,y,u,v=rect
+    r=min(10,(v-y)//2)
+    draw.rounded_rectangle(rect,r,outline='#34373e',width=2)
+    points=[((x+u)/2,y)]
+    for cx,cy,start in ((u-r,y+r,-90),(u-r,v-r,0),(x+r,v-r,90),(x+r,y+r,180)):
+        for degree in range(start,start+91,10):
+            a=radians(degree)
+            points.append((cx+r*cos(a),cy+r*sin(a)))
+    points.append(points[0])
+    segments=[(p,q,hypot(q[0]-p[0],q[1]-p[1])) for p,q in zip(points,points[1:])]
+    length=sum(n for _,_,n in segments)*max(0,min(1,remaining/60))
+    for (x,y),(u,v),n in segments:
+        if length<=0:break
+        fraction=min(1,length/max(n,.001))
+        draw.line((x,y,x+(u-x)*fraction,y+(v-y)*fraction),fill='#e5efff' if remaining>10 else '#ffc58f',width=2)
+        length-=n
+    return image

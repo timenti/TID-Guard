@@ -115,15 +115,16 @@ def review(request,client,display,touch,ui):
 
 def _review(nav,request,client,display,touch,ui):
     pages=ui.identity_pages(request)
-    deadline=time.monotonic()+min(300,request.expires_at-time.time())
+    deadline=time.monotonic()+min(60,request.expires_at-time.time())
     mode,page='identity',0
     refresh=0
     last=drawn=None
     gesture=Gesture()
 
     def check():
-        if (client.current(now=time.time())!=request or time.monotonic()>=deadline
-                or time.time()>=request.expires_at):
+        if time.monotonic()>=deadline or time.time()>=request.expires_at:
+            raise ApprovalError('expired')
+        if client.current(now=time.time())!=request:
             raise ApprovalError('stale_request')
 
     while True:

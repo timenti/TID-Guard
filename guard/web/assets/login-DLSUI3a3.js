@@ -1,5 +1,5 @@
 import{makeFrame}from'./tid-shell.js';
-import{r as e}from"./rolldown-runtime-hePW80VL.js";import{Tn as t,g as n,h as r,n as i,s as a,t as o,w as s}from"./useSession-BZ166Wm9.js";import{a as c}from"./LockOutlined-CXHrBD0E.js";import{t as l}from"./spin-BIs9Rsyk.js";import{a as RepeatField,o as QrField,i as u,n as d,r as f,t as p}from"./shared-CYXJ4iJB.js";import{t as m}from"./navigation-Bx1-Y9vP.js";var h=e(t(),1),g=a();
+import{r as e}from"./rolldown-runtime-hePW80VL.js";import{Tn as t,g as n,h as r,n as i,s as a,t as o,w as s}from"./useSession-BZ166Wm9.js";import{a as c}from"./LockOutlined-CXHrBD0E.js";import{t as l}from"./spin-BIs9Rsyk.js";import{WaitDial,a as RepeatField,o as QrField,i as u,n as d,r as f,t as p}from"./shared-CYXJ4iJB.js";import{t as m}from"./navigation-Bx1-Y9vP.js";var h=e(t(),1),g=a();
 // The existing NanoKVM email, password and TOTP form stays in charge of sign-in.
 const el=h.createElement;
 const Frame=makeFrame(h);
@@ -43,12 +43,13 @@ function Portal({api,route,nav,state,form,submit,busy,setBusy,error,setError}){
       setCode(snapshot.visitCode);setMode("pending");
       if(address){
         setEmail(address)
-        await api.authCommand({type:"visit",email:address},["notice"])
+        await api.authCommand({type:"visit",email:address,clock:true},["notice"])
         if(turn===run.current)setMode("password")
-      }else await api.authCommand({type:"visit"},["authorized"],true)
-    }catch{
+      }else await api.authCommand({type:"visit",clock:true},["authorized"],true)
+    }catch(err){
       if(turn!==run.current)return;
-      denied()
+      denied();
+      if(err?.message?.includes('Время подтверждения'))setHint('Время подтверждения истекло. Повторите запрос.')
     }finally{if(turn===run.current)setBusy(false)}
   };
   function cancel(){
@@ -87,8 +88,7 @@ function Portal({api,route,nav,state,form,submit,busy,setBusy,error,setError}){
           option('signup','Создать гостевой аккаунт','Для регулярного входа','M14 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M3 20v-1a6 5 0 0 1 6-5h2a6 5 0 0 1 6 5v1 M19 8v6 M16 11h6'),
           button('Вернуться ко входу','nk-link',cancel)):
         pending?el('div',null,
-          el('output',{className:'nk-code'},(state.guestWait?state.visitCode:code).replace(/^(...)/,"$1 ")),
-          el('p',{className:'nk-copy'},'Ждём ответ до 50 секунд. Не закрывайте эту вкладку.'),
+          el(WaitDial,{until:state.confirmEnd,code:state.guestWait?state.visitCode:code}),
           button("Отменить запрос","nk-other",cancel)):
         mode!=='signin'?el(c,{key:mode,form,onFinish:enroll,layout:"vertical",preserve:false,requiredMark:false,autoComplete:"off"},
           mode==="signup"&&el(f,{disabled:busy,label:"Почта гостя"}),

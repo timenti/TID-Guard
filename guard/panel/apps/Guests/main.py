@@ -5,7 +5,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'Guard'))
 from main import lock_app,check_only
 from hardware import Framebuffer,TouchDevice
 from approval import ApprovalClient,ApprovalError,ARM_DELAY
-from panel import Screen,Gesture,EXIT,LEFT,RIGHT,BAR,KNOB,RED,GREEN,MUTED,WHITE,wrap
+from panel import timed_outline,Screen,Gesture,EXIT,LEFT,RIGHT,BAR,KNOB,RED,GREEN,MUTED,WHITE,wrap
 
 
 class Panel:
@@ -82,7 +82,7 @@ def paint(ui,mode,row,progress,info,idx,count,lines,part,minutes=15,section=0,ma
         member=request.get('member')
         signup=request.get('email') and not member
         title={'request':'Аккаунт' if signup else 'Вход','allow':'Аккаунт?' if signup else 'Вход?','deny':'Отказ?'}[mode]
-        img=ui.base(title+' · '+str(request['seconds'])+' с',confirm,(GREEN if mode=='allow' else RED) if confirm else None)
+        img=ui.base(title+'   '+str(request['seconds']//60)+':'+str(request['seconds']%60).zfill(2),confirm,(GREEN if mode=='allow' else RED) if confirm else None)
         ip=request['ip']
         rows=wrap('IP  '+ip,ui.face(15),296)
         for j,line in enumerate(rows):
@@ -92,6 +92,7 @@ def paint(ui,mode,row,progress,info,idx,count,lines,part,minutes=15,section=0,ma
         if confirm:
             ui.slider(progress,mode=='allow')
         else:
+            timed_outline(img,(13,81 if len(rows)>1 else 77,306,110),request['seconds'])
             ui.button(LEFT,'Отказать',RED)
             ui.button(RIGHT,'Аккаунт' if member else 'Почта' if signup else 'Выбрать срок',WHITE)
     return img
@@ -117,6 +118,7 @@ def run(peer,ui,touch,display):
         confirms={'block':'Заблокировать','restore':'Разблокировать',
                   'erase':'Удалить аккаунт','tools':'Сохранить права','deny':'Отклонить запрос','allow':'Разрешить'}
         editing={'accounts','settings','tools','block','restore','erase'}
+        expiry=float("inf")
         def notify(ok,msg):
             display.show(ui.notice(msg if ok else 'Данные изменились',('Доступ проверен' if ok else 'Повторите выбор',)))
             time.sleep(.65)
@@ -128,8 +130,14 @@ def run(peer,ui,touch,display):
                 poll=now+.45
             req=info.get('request') or {}
             if mode not in editing:
-                if not req:mode='listen'
+                if not req:
+                    if last and last[1] and mode not in ('listen','accounts') and now>=expiry-.6:
+                        display.show(ui.notice('Время истекло',('Повторите запрос на сайте.',)))
+                        time.sleep(2)
+                        last=frame=None
+                    mode='listen'
                 elif last is None or req['id']!=last[1]:
+                    expiry=now+req['seconds']
                     mode='request'
                     section=0
                     minutes=15
@@ -182,6 +190,7 @@ def run(peer,ui,touch,display):
                         detail=('Просмотр' if not editor.draft else ('С удалением' if 'storage_delete' in editor.draft else f'Прав · {len(editor.draft)}'))+'   /   '+row['name']
                     else:detail=row['name']
                     image=slide_frame(ui,title,detail,gesture.x,positive)
+                    if mode in ('allow','deny'):timed_outline(image,(3,32,316,59),req['seconds'])
                     buttons.append(('slide',KNOB))
                 else:
                     image=paint(ui,mode,row,0,info,idx,len(rows),lines,part,minutes,section,mail)

@@ -3,7 +3,7 @@ import time
 from PIL import Image, ImageDraw
 from approval import ApprovalError
 from desk import key, text, GRAY
-from panel import Gesture
+from panel import Gesture,timed_outline
 from touch_ui import slide_frame, swipe
 
 LABELS={'rights':'Сохранить','approve':'Разрешить','block':'Пауза','revoke':'Отозвать','reject':'Отказать'}
@@ -79,17 +79,20 @@ def manage(desk,display,touch,nav,screen):
                 else:
                     text(d,7,83,{'blocked':'Приостановлен','pending':'Новый запрос','active':'Разрешён'}[row['state']],306)
                     text(d,7,105,time.strftime('%d.%m.%Y  %H:%M',time.localtime(row['last_seen'])) if row['last_seen'] else 'Нет операций',234,16,GRAY)
+            end=0 if storage or not row else row.get('approval_until',0)
             controls=[(a,r) for a,r,_ in buttons]
             touch.rearm()
             now=time.monotonic()
             nav.reset('devices',now,focus,False,.16)
             gesture=Gesture(now+.16)
             gesture.x=0
-            def paint():
+            def draw_controls():
                 if storage and decision:
                     return slide_frame(screen,'Изменить S3' if decision in modes else 'Отключить','Режим · '+modes[decision] if decision in modes else 'Общий ключ',gesture.x,False)
                 if decision:
-                    return slide_frame(screen,LABELS[decision],row['name'],gesture.x,decision in ('approve','rights'))
+                    label=result.get('code') or row['name']
+                    if end:label+='   ·   '+str(max(0,int(end-time.time()+.999)))+' с'
+                    return slide_frame(screen,LABELS[decision],label,gesture.x,decision in ('approve','rights'))
                 for i,(a,r,label) in enumerate(buttons):
                     if label:key(d,r,label,nav.visible and nav.index==i)
                     elif nav.visible and nav.index==i:d.rounded_rectangle(r,radius=9,outline='#96e8c1')
@@ -97,11 +100,42 @@ def manage(desk,display,touch,nav,screen):
                     x=4+105*list(modes).index(current)
                     d.rounded_rectangle((x+27,98,x+73,101),radius=1,fill='white')
                 return im
+            def paint():
+                base=draw_controls()
+                if not end or (editing and not decision):return base
+                card=base.copy()
+                pen=ImageDraw.Draw(card)
+                left=max(0,min(60,int(end-time.time()+.999)))
+                if decision:
+                    return timed_outline(card,(4,32,315,59),left)
+                pen.rectangle((104,0,219,43),fill='black')
+                text(pen,134,21,f'{left//60}:{left%60:02}',58,18,bold=True)
+                timed_outline(card,(196,42,317,74) if result.get('code') else (107,4,216,39),left)
+                return card
+            if end and not decision and not editing:controls=[(a if a!='storage' else 'refresh',r) for a,r in controls]
             display.show(paint())
             action=None
+            refresh_at=time.monotonic()+1
+            last_second=None
             while action is None:
-                events,turns=nav.read(touch,1.)
-                if time.monotonic()-now>45:return
+                events,turns=nav.read(touch,.2 if end else .75)
+                if end and time.time()>=end:
+                    display.show(screen.notice('Время истекло',('Подтверждение не получено.', 'Повторите запрос.')))
+                    time.sleep(2)
+                    decision=None
+                    editing=False
+                    action='refresh'
+                    break
+                if end and int(time.time())!=last_second:
+                    last_second=int(time.time())
+                    display.show(paint())
+                if not end and not decision and not editing and not storage and time.monotonic()>=refresh_at:
+                    refresh_at=time.monotonic()+1
+                    latest=rpc('show',index=index)
+                    if latest.get('device')!=row or latest.get('count')!=result.get('count'):
+                        action='refresh'
+                        break
+                if not end and time.monotonic()-now>75:return
                 for ev in events:
                     action=swipe(gesture,ev,time.monotonic()) if decision else gesture.event(*ev,time.monotonic(),controls)
                     if action:break

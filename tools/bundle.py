@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "release-files.sha256"
 PATH = re.compile(r"(?:tid|install\.sh|(?:server|guard|storage|windows|firmware|demo)/"
                   r"(?:[a-zA-Z0-9_-]+/)*(?:UPSTREAM_LICENSE|[a-zA-Z0-9_.-]+\."
-                  r"(?:py|js|css|html|ico|cs|ps1|cmd|txt|mp4)))")
+                  r"(?:py|js|css|html|ico|png|cs|ps1|cmd|txt|mp4)))")
 NETWORKS = [IPv4Network(c) for c in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
 
 
@@ -26,7 +26,7 @@ def sources(refresh=False):
         if name in data or path.resolve() != path or "build" in path.parts[len(ROOT.parts):]:
             raise ValueError("Duplicate or indirect release path")
         raw = path.read_bytes()
-        if not name.startswith("guard/web/"):
+        if not name.startswith("guard/web/") and not name.endswith((".ico",".png")):
             raw = raw.replace(b"\r\n", b"\n")
         if not raw or (not refresh and sha256(raw).hexdigest() != digest):
             raise ValueError("Missing or modified source: " + name)
@@ -88,7 +88,7 @@ def remote_zip(out):
     data = sources()
     with ZipFile(out, 'x', ZIP_DEFLATED) as z:
         z.writestr('Setup.cmd', b'@echo off\r\n"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0Remote-Drive.ps1" -Install\r\nif errorlevel 1 pause\r\n')
-        for path in ('Remote-Drive.ps1','TIDDrive.cs','Storage/Install-PortableKVM.ps1',
+        for path in ('Remote-Drive.ps1','TIDDrive.cs','Housing.png','Drive.ico','Storage/Install-PortableKVM.ps1',
                      'Storage/PortableKVM.Common.ps1','Storage/PortableKVM.Mount.ps1'):
             raw=data['windows/'+path]
             if path.endswith('.ps1'):
