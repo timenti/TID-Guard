@@ -20,7 +20,7 @@ using Microsoft.Win32;
 
 
 [assembly: AssemblyTitle("Tid Drive")]
-[assembly: AssemblyVersion("0.7.0.0")]
+[assembly: AssemblyVersion("0.7.1.0")]
 sealed class TIDDrive : Form {
     public sealed class Profile {
         public string id, endpoint, region, mode;
@@ -421,9 +421,9 @@ sealed class TIDDrive : Form {
         if(setup){
             bool installed=File.Exists(Target);
             title.Text=installed?"Обновление Tid Drive":"Tid Drive";
-            state.Text="Версия 0.7.0";
+            state.Text="Версия 0.7.1";
             details.Visible=true;connect.Width=340;
-            details.Click+=delegate{Process.Start("https://github.com/timenti/TID-Guard/releases/tag/v0.7.0");};
+            details.Click+=delegate{Process.Start("https://github.com/timenti/TID-Guard/releases/tag/v0.7.1");};
             connect.Text=installed?"Обновить":"Установить";
             connect.Top=380;
             ClientSize=new Size(462,458);
@@ -886,6 +886,9 @@ sealed class DeviceArt : Control {
 }
 
 static class OfflineModel {
+    // All callers must resolve WebView2.Core to one assembly identity, including
+    // WinForms loading the type used by EnsureCoreWebView2Async.
+    static readonly Dictionary<string,Assembly> modules=new Dictionary<string,Assembly>();
     static string folder;
     static byte[] Embedded(string name){
         using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
@@ -896,7 +899,14 @@ static class OfflineModel {
         AppDomain.CurrentDomain.AssemblyResolve+=delegate(object sender,ResolveEventArgs args){
             string name=new AssemblyName(args.Name).Name;
             if(name!="Microsoft.Web.WebView2.WinForms"&&name!="Microsoft.Web.WebView2.Core")return null;
-            return Assembly.Load(Embedded(name+".dll"));
+            lock(modules){
+                Assembly module;
+                if(!modules.TryGetValue(name,out module)){
+                    module=Assembly.Load(Embedded(name+".dll"));
+                    modules.Add(name,module);
+                }
+                return module;
+            }
         };
         folder=Path.Combine(Path.GetTempPath(),"TidModel-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);

@@ -2,6 +2,12 @@
 
 # Изменения по версиям
 
+## 0.7.1 · Интерактивная модель в Tid Drive
+
+[Скачать Tid Drive для Windows](https://github.com/timenti/TID-Guard/releases/download/v0.7.1/TIDDrive.exe) · [Инструкция](FILE-ACCESS.md)
+
+При запуске некоторых сборок Tid Drive вместо интерактивного дисплея оставалась статичная иллюстрация. Исправлена загрузка встроенных компонентов WebView2 и добавлена проверка их совместимости. Если проблема возникла на ноутбуке, завершите копирование, выйдите из Tid Drive и обновите приложение. Заново привязывать диск не нужно.
+
 ## 0.7.0 · Сеансы и права дисков на экране KVM
 
 [Скачать Tid Drive](https://github.com/timenti/TID-Guard/releases/download/v0.7.0/TIDDrive.exe) · [Подключить диск](FILE-ACCESS.md) · [Интерактивная схема](https://github.com/timenti/TID-Guard/releases/download/v0.7.0/TID-Architecture.html)
