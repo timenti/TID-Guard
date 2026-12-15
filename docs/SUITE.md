@@ -13,22 +13,22 @@
 
 ## 1　Проверьте релиз
 
-Для действующей установки сначала прочитайте [план обновления и отката](FILE-ACCESS.md). В терминале NanoKVM выполните блок целиком. Он скачает [архив 0.5.3](https://github.com/timenti/TID-Guard/releases/download/v0.5.3/tid-guard-0.5.3.tar.gz) и [SHA256SUMS](https://github.com/timenti/TID-Guard/releases/download/v0.5.3/SHA256SUMS), проверит архив до распаковки и затем сверит файлы по манифесту. Нужны `curl`, `awk`, `sha256sum`, `tar` и Python 3.
+Для действующей установки сначала прочитайте [план обновления и отката](FILE-ACCESS.md). В терминале NanoKVM выполните блок целиком. Он скачает [архив 0.5.4](https://github.com/timenti/TID-Guard/releases/download/v0.5.4/tid-guard-0.5.4.tar.gz) и [SHA256SUMS](https://github.com/timenti/TID-Guard/releases/download/v0.5.4/SHA256SUMS), проверит архив до распаковки и затем сверит файлы по манифесту. Нужны `curl`, `awk`, `sha256sum`, `tar` и Python 3.
 
 ```sh
 (
   set -eu
-  mkdir -m 700 tid-release-0.5.3
-  cd tid-release-0.5.3
-  release=https://github.com/timenti/TID-Guard/releases/download/v0.5.3
-  archive=tid-guard-0.5.3.tar.gz
+  mkdir -m 700 tid-release-0.5.4
+  cd tid-release-0.5.4
+  release=https://github.com/timenti/TID-Guard/releases/download/v0.5.4
+  archive=tid-guard-0.5.4.tar.gz
   curl -fL "$release/$archive" -o "$archive"
   curl -fL "$release/SHA256SUMS" -o SHA256SUMS
   awk -v file="$archive" '$2 == file { print }' SHA256SUMS | sha256sum -c -
   tar -xzf "$archive"
-  cd TID-Guard-0.5.3
+  cd TID-Guard-0.5.4
   python3 tools/bundle.py --check
-) && cd tid-release-0.5.3/TID-Guard-0.5.3
+) && cd tid-release-0.5.4/TID-Guard-0.5.4
 ```
 
 При ошибке контрольной суммы остановитесь. Если хотите предварительно увидеть структуру установки, выполните `sh install.sh --suite --stage ../tid-preview`. Это создаст новую папку с шаблонами и без паролей. Она не предназначена для запуска служб.
@@ -68,9 +68,11 @@ sh install.sh --suite
 
 Мастер создаёт **один приватный архив** `/etc/tid-suite/private/Windows-Setup-private.zip`. Он уже содержит оба персональных файла для сопряжения. Перенесите его на свой ПК по доверенному каналу, распакуйте в локальную папку и запустите `Setup.cmd`. Выберите режим USB. Проверьте диски и подтвердите системный запрос для файлового моста и мониторов. При неоднозначном выборе укажите выход HDMI, к которому подключена KVM.
 
+Если KVM подключена как отдельный монитор, можно [показывать на HDMI вход в Windows](FILE-ACCESS.md#hdmi-при-входе-в-windows). После установки запустите `Login-HDMI.cmd` из того же архива и подтвердите дублирование. Это настройка физически подключённого ПК. Для удалённого ноутбука с TID Drive она не нужна.
+
 **Не публикуйте этот ZIP и не давайте его другу для установки на другой KVM.** Каждый владелец создаёт свой архив. После установки храните резервную копию только в защищённом месте. Новый ПК и другая KVM требуют собственного согласия и сопряжения.
 
-Для удалённого ноутбука используйте [отдельный архив TID Drive](https://github.com/timenti/TID-Guard/releases/download/v0.5.3/TID-Drive-Windows.zip) без профиля USB. В Проводнике он работает через rclone и WinFsp по S3. Отдельный сервер SMB ему не нужен. При проблемах с записью проверьте [режим S3](FILE-ACCESS.md) и права самого тома.
+Для удалённого ноутбука используйте [отдельный архив TID Drive](https://github.com/timenti/TID-Guard/releases/download/v0.5.4/TID-Drive-Windows.zip) без профиля USB. В Проводнике он работает через rclone и WinFsp по S3. Отдельный сервер SMB ему не нужен. При проблемах с записью проверьте [режим S3](FILE-ACCESS.md) и права самого тома.
 
 Проверьте открытие разрешённых дисков и скачивание небольшого тестового файла. На двух мониторах откройте по одному окну, переключитесь через меню и убедитесь, что окна остались на местах. [Повторный запуск и выбор HDMI](../windows/Setup-README.txt).
 
