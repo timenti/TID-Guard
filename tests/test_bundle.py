@@ -36,7 +36,7 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn("Storage/HostBridge.cs", win.namelist())
                 self.assertNotIn("Check.cmd", win.namelist())
                 for name in win.namelist():
-                    if name in ('Housing.png','Drive.ico'):
+                    if name in ('Housing.png','Drive.ico','drive-model.js'):
                         self.assertEqual(win.read(name), (bundle.ROOT / 'windows' / name).read_bytes())
                     else:
                         self.assertTrue(name.endswith(('.ps1', '.cmd', '.cs', '.txt')))
@@ -94,6 +94,28 @@ class ReleaseTests(unittest.TestCase):
             kinds = [r[2] for r in guard_history.page(path)]
             self.assertEqual(kinds.count('S3'),2)
             self.assertEqual(kinds.count('Storage'),1)
+
+    @unittest.skipUnless(sys.platform == "linux", "Storage runs on Linux")
+    def test_confirmed_replace_keeps_old_until_commit(self):
+        from io import BytesIO
+        sys.path.insert(0,str(bundle.ROOT / 'storage'))
+        from exchange_tree import TreeExchange
+        from exchange_core import ExchangeError
+        with tempfile.TemporaryDirectory() as d:
+            store=TreeExchange(Path(d)/'storage', reserve_bytes=0)
+            def begin(name,raw,previous=None):
+                return store.begin_path('test',name,'report',len(raw),hashlib.sha256(raw).hexdigest(),
+                                        replace_id=previous)['id']
+            old=begin('first',b'one')
+            store.append('test',old,0,BytesIO(b'one'),3)
+            store.commit('test',old)
+            with self.assertRaises(ExchangeError):begin('duplicate',b'two')
+            new=begin('next',b'two',old)
+            store.append('test',new,0,BytesIO(b'two'),3)
+            self.assertEqual((store.ready/'report').read_bytes(),b'one')
+            store.commit('test',new)
+            self.assertEqual((store.ready/'report').read_bytes(),b'two')
+            with self.assertRaises(ExchangeError):begin('stale',b'three',old)
 
     @unittest.skipUnless(sys.platform == "linux", "Storage runs on Linux")
     def test_storage_device_renumbering(self):

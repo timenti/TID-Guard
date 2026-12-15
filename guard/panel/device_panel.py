@@ -6,18 +6,102 @@ from desk import key, text, GRAY
 from panel import Gesture,timed_outline
 from touch_ui import slide_frame, swipe
 
-LABELS={'rights':'Сохранить','approve':'Разрешить','block':'Пауза','revoke':'Отозвать','reject':'Отказать'}
-RIGHTS={'download':'Скачать','upload':'Записать','delete':'Удалить','overwrite':'Заменить','mkdir':'Папки'}
-MODES={'confirm':'Свайп','auto':'Без свайпа','hello':'Hello'}
+LABELS={'rights':'Сохранить','approve':'Разрешить','block':'Блокировать','revoke':'Забыть','reject':'Отказать'}
+RIGHTS={'download':'Скачать','upload':'Записать','delete':'Удалить','mkdir':'Папки'}
+MODES={'confirm':'Свайп на KVM','auto':'iPhone · S3'}
 
 
-def manage(desk,display,touch,nav,screen):
+def directory(desk,display,touch,nav,screen):
+    """Hosts are USB sources. Only clients have a revocable Storage binding."""
+    def call(action):
+        r=desk.client._rpc(dict(op='devices',action=action))
+        if not r.get('ok'):raise ApprovalError('directory')
+        return r
+    def choose(title,items,start=0):
+        pos=min(start,max(0,len(items)-1))
+        while True:
+            im=Image.new('RGB',(320,172),'black')
+            d=ImageDraw.Draw(im)
+            text(d,9,21,title,209,19,bold=True)
+            controls=[('back',(222,1,316,41))]
+            key(d,controls[0][1],'Назад',False)
+            for i,(tag,label) in enumerate(items[pos:pos+2]):
+                rect=(4,46+62*i,315,102+62*i)
+                controls.append((tag,rect))
+                d.rounded_rectangle(rect,14,fill='#19191c')
+                text(d,16,74+62*i,label,274,18,bold=True)
+                text(d,293,74+62*i,'›',19,21,GRAY)
+            if not items:text(d,12,105,'Пока нет подключений',299,19,GRAY)
+            if len(items)>2:
+                y=47+round(84*pos/(len(items)-2))
+                d.rounded_rectangle((316,y,319,y+32),2,fill=GRAY)
+            touch.rearm()
+            now=time.monotonic()
+            nav.reset(('directory',title,pos),now,0,False,.16)
+            gesture=Gesture(now+.16)
+            start_y=None
+            display.show(im)
+            until=now+60
+            changed=False
+            while not changed:
+                if time.monotonic()>until:return 'back'
+                events,turns=nav.read(touch,.25)
+                for ev in events:
+                    kind,x,y,stamp=ev
+                    if kind=='down':start_y=y
+                    if kind=='up' and start_y is not None and abs(start_y-y)>24:
+                        pos=max(0,min(max(0,len(items)-2),pos+(1 if y<start_y else -1)))
+                        changed=True
+                        break
+                    action=gesture.event(*ev,time.monotonic(),controls)
+                    if action:return action
+                for turn in turns:
+                    if turn==1 and nav.visible and nav.index==len(controls)-1 and pos+2<len(items):
+                        pos+=1;changed=True;break
+                    if turn==-1 and nav.visible and nav.index==0 and pos:
+                        pos-=1;changed=True;break
+                    action=nav.turn(turn,controls)
+                    if action:return action
+                    display.show(nav.decorate(im,controls,screen))
+    try:
+        while True:
+            what=choose('Устройства',[('hosts','ПК с KVM · USB'),('clients','Доступ к файлам')])
+            if what=='back':return
+            if what=='hosts':
+                hosts=call('hosts')['hosts']
+                index=choose('ПК с KVM',[(str(i),r['name']) for i,r in enumerate(hosts)])
+                if index!='back':
+                    host=hosts[int(index)]
+                    choose(host['name'],[('back',d) for d in host['disks']] or [('back','Нет связи с ПК')])
+                continue
+            group=choose('Доступ к файлам',[('windows','Компьютеры'),('phone','Телефоны'),('settings','Настройки S3')])
+            if group=='back':continue
+            if group=='settings':
+                manage(desk,display,touch,nav,screen,settings_only=True)
+                continue
+            rows=[r for r in call('directory')['clients'] if r['kind']==group]
+            items=[]
+            for r in rows:
+                status='заблокирован' if r['state']=='blocked' else 'в сети' if r['connected'] else 'не в сети'
+                label=r['name']+' · '+status
+                if sum(t['name']==r['name'] for t in rows)>1:
+                    label+=' · '+(r['ip'] or r['id'][-4:])
+                items.append((r['id'],label))
+            choice=choose('Компьютеры' if group=='windows' else 'Телефоны',items)
+            if choice!='back':manage(desk,display,touch,nav,screen,selected=choice)
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,ApprovalError):
+        display.show(screen.notice('Нет связи со Storage',()))
+        time.sleep(1)
+
+def manage(desk,display,touch,nav,screen,selected=None,settings_only=False):
     index=page=focus=0
     decision=None
     editing=False
-    storage=False
+    storage=settings_only
+    result={}
     modes={'full':'Полный','read':'Чтение','off':'Выкл.'}
     def rpc(action,**args):
+        if selected and action=='show':args['selected']=selected
         reply=desk.client._rpc(dict(op='devices',action=action,**args))
         if not reply.get('ok'): raise ApprovalError('devices')
         return reply
@@ -49,7 +133,7 @@ def manage(desk,display,touch,nav,screen):
                     x,y=4+158*(i%2),45+42*(i//2)
                     buttons.append((tag,(x,y,x+151,y+38),('✓ ' if tag in rights else '')+label))
                 if row['kind']=='windows':
-                    buttons.append(('mode',(162,129,313,167),MODES[mode]))
+                    text(d,10,148,'Свайп при каждом подключении',300,15,GRAY)
             elif not row:
                 text(d,10,22,'Устройства',205,21,bold=True)
                 text(d,10,78,'Нет подключений',300,18)
@@ -75,7 +159,7 @@ def manage(desk,display,touch,nav,screen):
                             d.rectangle((0,43,319,118),fill='black')
                             volume=row['volumes'][page-2]
                             text(d,8,62,'Диск %d / %d'%(page-1,len(row['volumes'])),300,16,GRAY)
-                            text(d,8,94,{'builtin':'Встроенная память','sd':'SD-карта'}.get(volume,volume),300,18,bold=True)
+                            text(d,8,94,result.get('labels',{}).get(volume,{'builtin':'Встроенная память','sd':'SD-карта'}.get(volume,'Диск ПК вне сети')),300,18,bold=True)
                             buttons[-1]=('review',(161,120,316,168),'Права')
                     else:
                         text(d,18,79,result.get('code') or 'Вход',160,31,bold=True)
@@ -90,12 +174,15 @@ def manage(desk,display,touch,nav,screen):
                                     ('revoke',(162,121,315,168),'Отозвать'),
                                     ('edit',(3,44,216,118),''),
                                     ('page',(220,54,316,108),'Диски')])
+                    if selected:
+                        buttons=[b for b in buttons if b[0] not in ('storage','next')]
+                        text(d,8,22,'Права доступа',205,18,bold=True)
                     text(d,8,65,row['name'],205,20,bold=True)
                     text(d,8,96,MODES[row['mode']]+'   ·   Права  ›',205,16,GRAY)
                     if page:
                         d.rectangle((2,44,218,118),fill='black')
                         volume=row['volumes'][page-1]
-                        text(d,7,65,{'builtin':'Встроенная память','sd':'SD-карта'}.get(volume,volume),206,18,bold=True)
+                        text(d,7,65,result.get('labels',{}).get(volume,{'builtin':'Встроенная память','sd':'SD-карта'}.get(volume,'Диск ПК вне сети')),206,18,bold=True)
                         text(d,7,96,str(page)+' / '+str(len(row['volumes']))+'   ·   '+(row.get('ip') or 'Нет сети'),206,15,GRAY)
             end=0 if storage or not row else row.get('approval_until',0)
             controls=[(a,r) for a,r,_ in buttons]
@@ -173,13 +260,16 @@ def manage(desk,display,touch,nav,screen):
                         else:
                             rpc('disable_legacy')
                     decision=None
-                elif action=='back':storage=False
+                elif action=='back':
+                    if settings_only:return
+                    storage=False
                 elif (action in modes and action!=current) or action=='disable_legacy':decision=action
                 continue
             if decision:
                 if action=='slide':
                     extra=dict(mode=mode,rights=sorted(rights)) if decision=='rights' else {}
                     rpc(decision,id=row['id'],version=row['version'],**extra)
+                    if selected and decision=='revoke':return
                     editing=False
                     page=0
                 decision=None
@@ -195,11 +285,8 @@ def manage(desk,display,touch,nav,screen):
             elif action=='cancel':editing=False
             elif action in RIGHTS:
                 rights.symmetric_difference_update([action])
-                if action=='overwrite' and action in rights:rights.add('upload')
-                if 'upload' not in rights:rights.discard('overwrite')
-            elif action=='mode':
-                choices=list(MODES)
-                mode=choices[(choices.index(mode)+1)%len(choices)]
+                if {'delete','upload'}<=rights:rights.add('overwrite')
+                else:rights.discard('overwrite')
             elif action=='back':return
             elif action=='next':index+=1;page=0
             elif action=='page':page=(page+1)%(len(row['volumes'])+1)

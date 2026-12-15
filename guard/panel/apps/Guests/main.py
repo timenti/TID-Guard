@@ -39,7 +39,7 @@ def paint(ui,mode,row,progress,info,idx,count,lines,part,minutes=15,section=0,ma
     request=info.get('request')
     if mode=='listen':
         busy=info.get('busy') or info.get('blocked')
-        img=ui.base('Гости',accent=MUTED if busy else GREEN)
+        img=ui.base('Доступ',accent=MUTED if busy else GREEN)
         ui.label((12,69),'Идёт проверка' if info.get('blocked') else 'Разовый вход занят' if busy else 'Ожидание запроса',20,WHITE,True)
         ui.label((12,96),'Откройте защиту' if info.get('blocked') else 'По аккаунту войти можно' if busy else 'Оставьте этот экран открытым',16,MUTED)
         ui.button(BAR,'Гостевые аккаунты')
@@ -104,11 +104,12 @@ from editor import Editor,LABELS,STANDARD
 
 def run(peer,ui,touch,display):
     with Controls() as nav:
-        mode='listen'
+        directory='--accounts' in sys.argv
+        mode='accounts' if directory else 'listen'
         info={}
         idx=part=section=0
         minutes=15
-        rows=[]
+        rows=peer.call('directory')['rows'] if directory else []
         mail=[]
         editor=None
         poll=0
@@ -214,6 +215,7 @@ def run(peer,ui,touch,display):
             if not action:continue
             if action=='exit':return
             if action=='back':
+                if directory and mode=='accounts':return
                 mode=back if mode in confirms else {'accounts':'listen','settings':'accounts','duration':'request','visit_rights':'duration','mail':'request'}[mode]
                 section=0
             elif action in confirms:

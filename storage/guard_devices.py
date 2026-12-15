@@ -76,6 +76,22 @@ class Devices:
                 seq INTEGER PRIMARY KEY, stamp INTEGER, device TEXT, action TEXT, ip TEXT);
             """)
 
+            # Retire unconfirmed mounts and any outstanding legacy edits atomically.
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM proposals WHERE mode!='confirm'")
+            db.execute("DELETE FROM owner_edits WHERE mode!='confirm' AND device IN (SELECT id FROM devices WHERE kind='windows')")
+            db.execute("""DELETE FROM credentials WHERE device IN
+                          (SELECT id FROM devices WHERE kind='windows' AND mode!='confirm')""")
+            db.execute("""UPDATE devices SET mode='confirm', mount=NULL, pending=NULL,
+                          deadline=0, until=0, version=version+1
+                          WHERE kind='windows' AND mode!='confirm'""")
+            for row in db.execute("SELECT id,policy FROM devices").fetchall():
+                policy=json.loads(row['policy'])
+                if 'overwrite' in policy['rights'] and 'delete' not in policy['rights']:
+                    policy['rights'].remove('overwrite')
+                    db.execute('UPDATE devices SET policy=?,version=version+1 WHERE id=?',
+                               (json.dumps(policy),row['id']))
+
     @contextmanager
     def db(self, write=True):
         db = sqlite3.connect(self.path, timeout=5)
@@ -112,7 +128,7 @@ class Devices:
         require(isinstance(rights, list) and all(v in RIGHTS for v in rights))
         require(isinstance(volumes, list) and 0 < len(volumes) <= 16 and
                 all(isinstance(v, str) and v in allowed for v in volumes))
-        require('overwrite' not in rights or 'upload' in rights)
+        require('overwrite' not in rights or {'upload','delete'}.issubset(rights))
         return json.dumps(dict(rights=sorted(set(rights)), volumes=sorted(set(volumes))))
 
     @staticmethod
@@ -139,7 +155,7 @@ class Devices:
             if action == 'create':
                 name, kind, mode = data.get('name'), data.get('kind'), data.get('mode')
                 require(isinstance(name, str) and name.isprintable() and 0 < len(name.strip()) <= 32)
-                require(kind in ('phone','windows') and mode in (MODES if kind=='windows' else ('auto',)))
+                require(kind in ('phone','windows') and mode in (('confirm',) if kind=='windows' else ('auto',)))
                 require(db.execute("SELECT COUNT(*) FROM devices WHERE state!='revoked'").fetchone()[0] < 64)
                 policy = self.policy(data, volumes)
                 did, ticket = secrets.token_hex(16), secrets.token_urlsafe(32)
@@ -165,7 +181,7 @@ class Devices:
             if action == 'edit':
                 policy = self.policy(data, set(volumes) | set(public(row)['volumes']))
                 mode = data.get('mode')
-                require(mode in (MODES if row['kind']=='windows' else ('auto',)))
+                require(mode in (('confirm',) if row['kind']=='windows' else ('auto',)))
                 # Any expansion must be approved again on the panel.
                 require(row['state'] in ('active','blocked'))
                 require(not row['pending'])
@@ -218,12 +234,19 @@ class Devices:
                             request=(request['id']+':'+str(request['version'])) if request else '')
         with self.db() as db:
             self.clean(db,now)
+            if action=='directory':
+                return dict(clients=[dict(id=r['id'],name=r['name'],kind=r['kind'],
+                    state=r['state'],connected=self.connected(r,now),ip=r['ip'])
+                    for r in db.execute("SELECT * FROM devices WHERE state IN ('active','blocked') ORDER BY last_seen DESC,rowid DESC")])
             if action=='show':
                 rows=db.execute("""SELECT * FROM devices WHERE state IN ('pending','active','blocked')
                      ORDER BY (state='pending' OR pending IS NOT NULL) DESC, rowid DESC""").fetchall()
                 if not rows:
                     return dict(count=0)
                 index=int(data.get('index',0)) % len(rows)
+                if data.get('selected'):
+                    index=next((i for i,r in enumerate(rows) if r['id']==data['selected']),None)
+                    require(index is not None)
                 row=rows[index]
                 change=self.proposal(db,row,now)
                 preview=public(row)
@@ -260,7 +283,7 @@ class Devices:
             if action=='rights':
                 require(row['state'] in ('active','blocked','pending'))
                 mode=data.get('mode')
-                require(mode in (MODES if row['kind']=='windows' else ('auto',)))
+                require(mode in (('confirm',) if row['kind']=='windows' else ('auto',)))
                 rights=data.get('rights')
                 policy=self.policy(dict(rights=rights,volumes=public(row)['volumes']),public(row)['volumes'])
                 db.execute('UPDATE devices SET mode=?,policy=?,version=version+1 WHERE id=?',(mode,policy,row['id']))
@@ -305,6 +328,7 @@ class Devices:
             require(mode in MODES)
             message=f'TID1|{action}|{did}|{mount}|{nonce}|{stamp}|{mode}'
             if action=='settings':
+                require(mode=='confirm')
                 rights=data.get('rights')
                 require(isinstance(rights,list) and all(v in RIGHTS for v in rights) and len(rights)<=len(RIGHTS))
                 require(data.get('revision')==row['version'])
@@ -346,7 +370,7 @@ class Devices:
                 if row['state']=='active' and row['mount']==mount and row['last_seen']<=now-12:
                     db.execute('UPDATE devices SET last_seen=? WHERE id=?',(now,did))
                 return dict(wait=row['state']!='active' or row['mount']!=mount,mode=row['mode'])
-            require(mode==row['mode'])
+            require(mode==row['mode']=='confirm')
             if action=='close':
                 require(not self.proposal(db,row,now) or row['pending']!=mount)
                 if row['state']=='pending' and row['mount']==mount:
@@ -365,7 +389,7 @@ class Devices:
                 require(row['mount']==mount and (mode!='confirm' or row['until']>now))
             if action=='open' and self.proposal(db,row,now):
                 require(row['mount']==mount)
-            if mode=='confirm' and (row['mount']!=mount or row['until']<=now):
+            if row['mount']!=mount or row['until']<=now:
                 if db.execute('SELECT 1 FROM ended_requests WHERE device=? AND attempt=?',(did,mount)).fetchone():
                     return dict(wait=True,expired=True,mode=mode)
                 deadline=row['deadline']

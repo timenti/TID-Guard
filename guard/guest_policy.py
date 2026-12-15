@@ -1,7 +1,7 @@
 """Local Guest controls. Persistent permissions attach only to a guest and one revision."""
 import json,asyncio,time
 STANDARD=('monitors','video','volume','keyboard','mouse','fullscreen','collapse')
-OPTIONAL=('microphone','power','wol','image','storage','storage_delete')
+OPTIONAL=('microphone','power','wol','image','storage','storage_download','storage_upload','storage_delete')
 TOOLS=STANDARD+OPTIONAL
 
 def selected(values):
@@ -10,7 +10,7 @@ def selected(values):
             or any(type(t)!=str or t not in TOOLS for t in values)
             or len(set(values))!=len(values)):
         raise ValueError('Invalid guest permissions')
-    if 'storage_delete' in values and 'storage' not in values:
+    if any(t.startswith('storage_') for t in values) and 'storage' not in values:
         raise ValueError('Storage required')
     return tuple(t for t in TOOLS if t in values)
 

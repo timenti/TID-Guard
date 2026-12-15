@@ -232,21 +232,25 @@ class TreeExchange(Exchange):
             db.execute('UPDATE objects SET purged=1 WHERE id=?',(row['id'],))
         db.execute("UPDATE operations SET state='done' WHERE id=?",(op['id'],)); db.commit()
 
-    def begin_path(self,actor,request_id,path,size,sha256):
+    def begin_path(self,actor,request_id,path,size,sha256,*,replace_id=None):
         path=keyname(path)
         if not actor or not isinstance(request_id,str) or not 1<=len(request_id)<=128 or type(size) is not int or not 0<=size<=2**63-1 or not isinstance(sha256,str) or not SHA.fullmatch(sha256):
             fail('invalid_manifest','Нужны точный размер, SHA-256 и идентификатор')
         with self.storage_guard(),self._locked() as db:
             prior=db.execute('SELECT * FROM uploads WHERE actor=? AND request_id=?',(actor,request_id)).fetchone()
             if prior:
-                if (prior['name'],prior['size'],prior['sha'])!=(path,size,sha256): fail('idempotency_conflict','Идентификатор уже использован')
+                if (prior['name'],prior['size'],prior['sha'],prior['replacement_id'])!=(path,size,sha256,replace_id): fail('idempotency_conflict','Идентификатор уже использован')
                 return self._status(prior)
-            self._name_free(db,path)
+            if replace_id is not None:
+                if not isinstance(replace_id,str) or not db.execute(
+                        "SELECT 1 FROM objects WHERE id=? AND name=? AND deleted=0",(replace_id,path)).fetchone():
+                    fail('publication_conflict','Файл изменился. Обновите список.')
+            self._name_free(db,path,except_id=replace_id)
             if size>self._capacity(db)['available_for_new_upload_bytes']: fail('insufficient_space','Недостаточно места с учётом резерва')
             uid=secrets.token_hex(16)
             for target in (self.locks/uid,self.staging/uid):
                 fd=os.open(target,os.O_RDWR|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600); os.fsync(fd); os.close(fd); syncdir(target.parent)
-            db.execute("INSERT INTO uploads(id,actor,request_id,name,name_key,size,sha,state) VALUES(?,?,?,?,?,?,?,'receiving')",(uid,actor,request_id,path,path.casefold(),size,sha256)); db.commit()
+            db.execute("INSERT INTO uploads(id,actor,request_id,name,name_key,size,sha,state,replacement_id) VALUES(?,?,?,?,?,?,?,'receiving',?)",(uid,actor,request_id,path,path.casefold(),size,sha256,replace_id)); db.commit()
             return self._status(self._upload(db,uid,actor))
 
     def manage_path(self,kind,oid,*,request_id,new_name=None):

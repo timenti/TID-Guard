@@ -66,7 +66,7 @@ def check(root,device=True):
     import device_panel
     if not device:
         main.font=desk.font=lambda size,bold=False:ui.face(size,bold)
-    assert d.paint(5).size==(320,172) and d.buttons()[5][0]=='devices'
+    assert d.paint(0).size==(320,172) and [a for a,r in d.buttons()]==['devices','accounts','2','3','4']
     replies=[]
     row=dict(id='synthetic',name='Notebook',state='active',mode='confirm',version=7,
              kind='windows',rights=['download'],volumes=['builtin'],ip='192.0.2.1',last_seen=0)
@@ -94,12 +94,12 @@ def check(root,device=True):
     replies.clear()
     from clockface import caption,clock,layout
     assert caption(11)=='11 сессий' and caption(22,True)=='22 устройства'
-    assert layout(0,1)[1][1]==306 and layout(1,1)[0][1]==149
+    assert layout(0,1)[1]==(91,138) and layout(1,1)[0]==(18,138)
     for values in ((1,1),(0,0),(1,0),(0,1)):assert clock(100,*values).size==(320,172)
     def proposal(packet):
         if packet['action']=='show':
             return dict(ok=True,device=dict(row,approval_until=time.time()+60),code='123456',
-                        change=dict(mode='auto',rights=['download','delete']),count=1,index=0,request=True)
+                        change=dict(mode='confirm',rights=['download','delete']),count=1,index=0,request=True)
         return local(packet)
     inputs=iter([[(240,140)],[(240,140)],[(150,100)],[(240,140)],
                  [(42,100),(154,100),(260,100),(290,100)],[(270,21)]])
@@ -172,14 +172,15 @@ def check(root,device=True):
     assert visit.items[visit.focus][0]=='storage_delete' and visit.offset==visit.limit
     visit.turn('click')
     assert 'storage_delete' not in visit.draft
-    visit.turn(-1)
+    for _ in range(3):visit.turn(-1)
     visit.turn('click')
     assert 'storage' in visit.draft and 'storage' not in editor.Editor.visit().draft
-    visit.turn(1)
-    visit.turn('click')
-    assert 'storage_delete' in visit.draft
+    for _ in range(3):
+        visit.turn(1)
+        visit.turn('click')
+    assert {'storage_delete','storage_upload','storage_download'} <= visit.draft
     visit.choose('storage')
-    assert not {'storage','storage_delete'} & visit.draft
+    assert not any(t.startswith('storage') for t in visit.draft)
     ed=guest.Editor(Peer().call('directory')['rows'][0])
     frames['settings']=ed.paint(ui,1)
     assert not ed.changed

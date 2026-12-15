@@ -92,8 +92,12 @@ async def run():
     else: raise AssertionError('Storage not granted')
     assert not service.calls
     for uid in (12,-1):
-        api=connect(service,['storage'],uid=uid)
-        other=connect(service,['storage','storage_delete'],uid=9)
+        view=connect(service,['storage'],uid=uid)
+        for volume in (await view('volumes'))['volumes']:
+            assert not any(volume['capabilities'].get(k) for k in ('download','upload','mkdir','preview','trash'))
+            await view('volumes/'+volume['id']+'/folders','POST',dict(path='folder',request_id='folder'),403)
+        api=connect(service,['storage','storage_upload','storage_download'],uid=uid)
+        other=connect(service,['storage','storage_download','storage_upload','storage_delete'],uid=9)
         for volume in (await api('volumes'))['volumes']:
             caps=volume['capabilities']
             assert caps['upload'] and caps['mkdir'] and not any(caps[k] for k in ('trash','purge','share'))
@@ -104,6 +108,7 @@ async def run():
             await api(v+'folders','POST',dict(path='folder',request_id='folder'))
             buf=b'test file'*116509
             start=dict(request_id='same',name='x',path='folder/x',size=len(buf),sha256=hashlib.sha256(buf).hexdigest())
+            await api(v+'uploads','POST',dict(start,replace_id='f'*32),403)
             key=(await api(v+'uploads','POST',start))['upload']['id']
             assert (await api(v+'uploads'))['uploads'][0]['id']==key
             assert not (await other(v+'uploads'))['uploads']
@@ -119,7 +124,7 @@ async def run():
             for action in ('rename','move','copy','restore','delete','purge','other'):
                 request=dict(action=action,request_id=action,entries=[dict(id='x')])
                 before=len(service.calls)
-                denied=action in ('delete','purge','other')
+                denied=action in ('delete','purge','other','move','rename')
                 await api(v+'entries/action','POST',request,403 if denied else 200)
                 if denied: assert len(service.calls)==before
                 await other(v+'entries/action','POST',request,403 if action=='other' else 200)

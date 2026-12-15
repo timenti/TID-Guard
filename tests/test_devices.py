@@ -117,6 +117,21 @@ class DeviceTest(unittest.TestCase):
         laptop=self.create('windows','confirm')
         self.assertEqual(laptop['until']-laptop['server_time'],120)
 
+    def test_windows_only_confirm_and_existing_phone(self):
+        for mode in ('auto','hello'):
+            with self.assertRaises(ExchangeError):self.create('windows',mode)
+        phone=self.phone()
+        ticket=self.create('windows','confirm')
+        with self.db.db() as db:
+            db.execute("UPDATE devices SET mode='auto',state='active',mount='old' WHERE id=?",(ticket['id'],))
+        migrated=type(self.db)(self.store)
+        with migrated.db() as db:
+            row=db.execute("SELECT mode,mount FROM devices WHERE id=?",(ticket['id'],)).fetchone()
+            self.assertEqual(tuple(row),('confirm',None))
+        self.assertTrue(migrated.lookup(phone['access']))
+        with self.assertRaises(ExchangeError):
+            migrated.policy(dict(rights=['upload','overwrite'],volumes=['builtin']),['builtin'])
+
     def test_expiry(self):
         row=self.create()
         with patch('guard_devices.time.time',return_value=row['until']+1):
@@ -170,8 +185,9 @@ class DeviceTest(unittest.TestCase):
         for decision in ('reject','expire','withdraw','approve','reject'):
             mount=secrets.token_hex(16)
             before=send(request('preferences'))
-            mode='auto' if before['mode']=='confirm' else 'confirm'
-            rights=['upload','download'] if mode=='auto' else ['download']
+            mode='confirm'
+            rights=['upload','download'] if 'upload' not in before['rights'] else ['download']
+            with self.assertRaises(ExchangeError):send(request('settings','auto',rights=rights,revision=before['revision']))
             packet=request('settings',mode,rights=rights,revision=before['revision'])
             pending=send(packet)
             self.assertEqual(pending['approval_until']-pending['server_time'],60)

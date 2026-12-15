@@ -18,7 +18,7 @@ import time
 
 
 APPROVAL_SOCKET = Path('/run/timenti-session-guard/approval.sock')
-MAX_MESSAGE = 4096
+MAX_MESSAGE = 65536
 MAX_TTL = 300
 HOLD_SECONDS = 1.0
 MAX_PRESS_SECONDS = 8.0

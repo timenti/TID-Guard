@@ -391,3 +391,9 @@ progress::-moz-progress-bar{background:#d6d6da;border-radius:10px}
  #phone-pane .pair-editor:has(.mode-field),#phone-pane .access-grid{grid-template-columns:minmax(0,1fr);gap:10px}
  #phone-pane .tid-devices.pair-editor>.mode-field,#phone-pane .tid-devices.pair-editor>.device-name{grid-column:1/-1}
 }
+
+.modal:has(.file-conflict){width:min(580px,calc(100vw - 32px))}
+.modal:has(.file-conflict) #modal-content{overflow-wrap:anywhere}
+#modal-actions.file-conflict{display:flex;gap:10px;justify-content:center}
+#modal-actions.file-conflict button{flex:1 1 auto;min-height:46px;margin:0}
+@media(max-width:540px){#modal-actions.file-conflict{flex-direction:column-reverse}}

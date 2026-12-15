@@ -71,8 +71,8 @@ def badge(title,width,device):
     return im.resize((width,30),Image.Resampling.LANCZOS)
 
 def layout(a,b):
-    if a and b:return ((7,149),(164,149))
-    return ((7,306) if a else (7,0),(7,306) if b else (313,0))
+    if a and b:return ((18,138),(164,138))
+    return ((91,138) if a else (91,0),(91,138) if b else (229,0))
 
 def frame(minute,count,devices,old=(0,0),t=1):
     dt=datetime.fromtimestamp(minute*60,ZONE)
@@ -84,9 +84,9 @@ def frame(minute,count,devices,old=(0,0),t=1):
         x,w=mix(x0,x1),mix(w0,w1)
         if w<2:continue
         n=(count,devices)[i] or old[i]
-        pill=badge(caption(n,i==1),max(149,w),i==1)
-        if w<149:
-            pill=pill.crop(((149-w)//2,0,(149-w)//2+w,30)).point(lambda c:c*w/149)
+        pill=badge(caption(n,i==1),max(138,w),i==1)
+        if w<138:
+            pill=pill.crop(((138-w)//2,0,(138-w)//2+w,30)).point(lambda c:c*w/138)
         im.paste(pill,(x,5))
     digits=dt.strftime('%H%M')
     widths=[44 if c=='1' else 62 for c in digits]

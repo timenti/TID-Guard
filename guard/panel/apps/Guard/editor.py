@@ -4,7 +4,7 @@ from functools import lru_cache
 from PIL import Image,ImageDraw
 LABELS={'monitors':'Мониторы','video':'Видео','volume':'Громкость','keyboard':'Клавиатура','mouse':'Мышь',
         'fullscreen':'Весь экран','collapse':'Свернуть','microphone':'Микрофон','power':'Питание',
-        'wol':'Wake-on-LAN','image':'Образы','storage':'Хранилище','storage_delete':'Удаление файлов'}
+        'wol':'Wake-on-LAN','image':'Образы','storage':'Хранилище','storage_download':'Скачивание','storage_upload':'Загрузка','storage_delete':'Удаление'}
 STANDARD=tuple(LABELS)[:7]
 @lru_cache(maxsize=2)
 def switch(on):
@@ -39,10 +39,13 @@ class Editor:
             if not temporary:line(0,('auto','Вход без свайпа'))
             line(first,('standard','Стандарт'),('all','Все'),('none','Просмотр'))
             ordered=list(LABELS.items())
-            for i in range(0,len(ordered),2):line(first+1+i//2,*ordered[i:i+2])
+            for i in range(0,11,2):line(first+1+i//2,*ordered[i:min(11,i+2)])
+            line(first+7,ordered[11])
+            line(first+8,*ordered[12:14])
+            line(first+9,ordered[14])
             if not temporary:
-                line(first+1+(len(ordered)+1)//2,('block','Заблокировать вход'))
-                line(first+2+(len(ordered)+1)//2,('erase','Удалить аккаунт'))
+                line(first+10,('block','Заблокировать вход'))
+                line(first+11,('erase','Удалить аккаунт'))
         else:
             line(0,('restore','Разблокировать вход'))
             line(1,('erase','Удалить аккаунт'))
@@ -53,9 +56,9 @@ class Editor:
     def choose(self,k):
         if k=='auto':self.auto=not self.auto
         elif k in LABELS:
-            if k=='storage_delete' and 'storage' not in self.draft:return
+            if k.startswith('storage_') and 'storage' not in self.draft:return
             self.draft.symmetric_difference_update([k])
-            if 'storage' not in self.draft:self.draft.discard('storage_delete')
+            if 'storage' not in self.draft:self.draft.difference_update(('storage_delete','storage_upload','storage_download'))
         elif k in ('standard','all','none'):self.draft=set(STANDARD if k=='standard' else set(LABELS)-({'storage_delete'}-self.draft) if k=='all' else ())
         elif k!='tools' or self.changed:return k
     def paint(self,ui,number):

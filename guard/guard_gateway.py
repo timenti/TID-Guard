@@ -1203,7 +1203,9 @@ class Channel:
                     self.guest_transfers = GuestTransfers()
                 try:
                     ticket, body = self.guest_transfers.prepare(
-                        method, suffix, headers, body, policy.enabled(self, 'storage_delete'))
+                        method, suffix, headers, body, policy.enabled(self, 'storage_delete'),
+                        download=policy.enabled(self,'storage_download'),
+                        upload=policy.enabled(self,'storage_upload'))
                 except (TypeError, ValueError, RecursionError):
                     return await self.storage_denied(identifier, streaming, path)
             checked_target(suffix)

@@ -89,7 +89,7 @@ def remote_zip(out):
     with ZipFile(out, 'x', ZIP_DEFLATED) as z:
         z.writestr('Setup.cmd', b'@echo off\r\n"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0Remote-Drive.ps1" -Install\r\nif errorlevel 1 pause\r\n')
         z.writestr('tid-shell.js',data['guard/web/assets/tid-shell.js'])
-        for path in ('Remote-Drive.ps1','TIDDrive.cs','Housing.png','Drive.ico','Storage/Install-PortableKVM.ps1',
+        for path in ('Remote-Drive.ps1','TIDDrive.cs','drive-model.js','Housing.png','Drive.ico','Storage/Install-PortableKVM.ps1',
                      'Storage/PortableKVM.Common.ps1','Storage/PortableKVM.Mount.ps1'):
             raw=data['windows/'+path]
             if path.endswith('.ps1'):

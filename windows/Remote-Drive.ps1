@@ -31,8 +31,7 @@ try{
         $resources+="/resource:$local,$(Split-Path $part -Leaf)"
     }
 } finally {$package.Dispose()}
-$model=Join-Path $PSScriptRoot 'tid-shell.js'
-if (!(Test-Path -LiteralPath $model)) {$model=Join-Path $PSScriptRoot '..\guard\web\assets\tid-shell.js'}
+$model=Join-Path $PSScriptRoot 'drive-model.js'
 $resources+="/resource:$model,model.js"
 $compiler=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $meta=Join-Path $env:WINDIR 'System32\WinMetadata'

@@ -333,7 +333,20 @@ class Handler(BaseHTTPRequestHandler):
                     elif action=='disable_legacy':
                         result=self.app.devices.owner(data,{})
                     else:
-                        result=self.app.devices.panel(data)
+                        result={} if action=='hosts' else self.app.devices.panel(data)
+                        if action in ('hosts','show') and (action=='hosts' or result.get('device')):
+                            from guard_devices import volume_key
+                            hosts={}
+                            labels={'builtin':'Встроенная память','sd':'SD-карта'}
+                            for v in self.app.volumes.describe()['volumes']:
+                                if v.get('kind')!='host' or not v.get('disk_label'):continue
+                                h=hosts.setdefault(v['host_id'],dict(name=v.get('host_label') or 'ПК',disks=[]))
+                                if v.get('computer'):h['name']=v['computer']
+                                disk='Диск '+v['disk_label'].rstrip(':')
+                                if v.get('available'):h['disks'].append(disk)
+                                labels[volume_key(v)]=h['name']+' · '+disk
+                            if action=='hosts':result=dict(hosts=list(hosts.values()))
+                            else:result['labels']=labels
                 else:
                     volumes={}
                     if data.get('action') in ('list','create','edit'):
@@ -454,7 +467,14 @@ class Handler(BaseHTTPRequestHandler):
                     if who['kind']=='session': self.app.auth.logout(who['credential'])
                     self._json(200,{'ok':True},{'Set-Cookie':COOKIE+'=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'+('; Secure' if self.app.cookie_secure else '')}); return
                 if path=='/api/uploads':
-                    value=(store.begin_path(actor,body.get('request_id'),body.get('path'),body.get('size'),body.get('sha256')) if body.get('path') is not None else store.begin(actor,body.get('request_id'),body.get('name'),body.get('size'),body.get('sha256')))
+                    if 'replace_id' in body:
+                        if store is not self.app.store or not self.app.guard_id or not isinstance(body['replace_id'],str) or not re.fullmatch('[a-f0-9]{32}',body['replace_id']):
+                            fail('forbidden','Доступ запрещён')
+                        value=store.begin_path(actor,body.get('request_id'),body.get('path'),body.get('size'),body.get('sha256'),replace_id=body['replace_id'])
+                    elif body.get('path') is not None:
+                        value=store.begin_path(actor,body.get('request_id'),body.get('path'),body.get('size'),body.get('sha256'))
+                    else:
+                        value=store.begin(actor,body.get('request_id'),body.get('name'),body.get('size'),body.get('sha256'))
                     self._json(201,{'ok':True,'upload':upload_result(value)}); return
                 match=re.fullmatch(r'/api/uploads/([a-f0-9]{32})/(commit|abort)',path)
                 if match:

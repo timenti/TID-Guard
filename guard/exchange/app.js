@@ -43,7 +43,7 @@ function requireVolume(context,action) {
   const volume=volumeInfo(context.volume);
   if(!volume?.available){const e=Error(volume?.reason||'Накопитель недоступен. Откройте раздел «Portable KVM» и проверьте подключение.');e.code='volume_unavailable';throw e;}
   if(context.volume!=='builtin'&&(!context.generation||context.generation!==volume.generation)){const e=Error('Подключение накопителя изменилось. Откройте «'+volumeName(context.volume)+'» заново.');e.code='volume_changed';throw e;}
-  if(action&&!can(action,context.volume))throw Error('Это действие недоступно для выбранного накопителя.');
+  if(action&&!can(action,context.volume))throw Error('Доступ запрещён.');
   return volume;
 }
 function storagePath(path,volume=state.volume) {if(!validVolumeId(volume))throw Error('Неизвестный накопитель.');return '/api/volumes/'+encodeURIComponent(volume)+path.slice(4);}
@@ -854,7 +854,7 @@ async function renderDevices(fields,config) {
   const call=body=>api('/api/devices',{method:'POST',body});
   const data=await call({action:'list'});
   if(!box.isConnected||state.view!=='phone')return;
-  const labels={download:'Скачивать',upload:'Загружать',mkdir:'Создавать папки',overwrite:'Заменять',delete:'Удалять'};
+  const labels={download:'Скачивать',upload:'Загружать',mkdir:'Создавать папки',delete:'Удалять'};
   const names={pending:'На подтверждении',ready:'Получите ключ',active:'Не в сети',blocked:'На паузе',pair:'Ждём ноутбук'};
   const note=text=>el('p',text,'setup-note');
   const reload=()=>{nextDevice=null;return loadS3();};
@@ -992,34 +992,10 @@ async function renderDevices(fields,config) {
       const title=el('label','Название устройства','device-name');
       title.append(name);box.append(title);
     }
-    const mode={value:old?.mode||'confirm'};
     const extra=el('details',undefined,'guide');
     extra.open=!!old;extra.append(el('summary',old?'Изменить права':'Диски и права'));
     if(kind==='windows'){
-      const verification=el('div',undefined,'mode-field');
-      const modes=el('div',undefined,'mode-tabs'),hint=note('');
-      const options=[['confirm','Свайп','Каждое подключение подтверждаете на экране KVM.'],
-        ['hello','Windows Hello','После привязки вход подтверждаете на ноутбуке через Windows Hello.'],
-        ['auto','Без свайпа','После первой привязки диск подключается без подтверждения.']];
-      modes.setAttribute('role','group');modes.setAttribute('aria-label','Вход после привязки');
-      function pick(i){
-        i=Math.max(0,Math.min(2,i));
-        mode.value=options[i][0];hint.textContent=options[i][2];
-        modes.style.setProperty('--pos',i);
-        Array.from(modes.children).forEach((b,k)=>b.setAttribute('aria-pressed',String(k===i)));
-      }
-      options.forEach(([v,label],i)=>{
-        const b=el('button',label);b.type='button';b.onclick=()=>pick(i);
-        b.onkeydown=e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();const n=(i+(e.key==='ArrowRight'?1:2))%3;pick(n);modes.children[n].focus();}};
-        modes.append(b);
-      });
-      let start;
-      modes.onpointerdown=e=>{if(e.button===0){start=mode.value;modes.setPointerCapture(e.pointerId);}};
-      modes.onpointermove=e=>{if(modes.hasPointerCapture(e.pointerId)){const r=modes.getBoundingClientRect();pick(Math.floor(3*(e.clientX-r.left)/r.width));}};
-      modes.onpointerup=modes.onpointermove;
-      modes.onpointercancel=()=>pick(options.findIndex(o=>o[0]===start));
-      pick(options.findIndex(o=>o[0]===mode.value));
-      verification.append(el('span','Повторный вход'),modes,hint);box.append(verification);
+      box.append(note('Каждое подключение диска подтверждается на экране KVM.'));
     }
     const grid=el('div',undefined,'access-grid');extra.append(grid);
     function checks(title,choices,defaults){
@@ -1032,17 +1008,15 @@ async function renderDevices(fields,config) {
     }
     const volumes=checks('Диски',{...Object.fromEntries((old?.volumes||[]).map(v=>[v,v])),...data.volumes},old?.volumes||['builtin']);
     const rights=checks('Разрешения',labels,old?.rights||['download']);
-    extra.onchange=e=>{
-      if(e.target.value==='overwrite'&&e.target.checked)grid.querySelector('input[value=upload]').checked=true;
-      if(e.target.value==='upload'&&!e.target.checked)grid.querySelector('input[value=overwrite]').checked=false;
-    };
+    grid.append(note('Для замены файла нужны загрузка и удаление.'));
     if(old)box.append(note('Доступ приостановится до подтверждения на KVM.'));
     const actions=el('div',undefined,'pair-actions');
     box.append(extra,actions);actions.append(
       button(old?'Сохранить':kind==='windows'?'Получить код':'Подключить',async()=>{
         if(!volumes().length||(!old&&!name.value.trim()))throw Error('Укажите название и выберите диск.');
-        if(rights().includes('overwrite')&&!rights().includes('upload'))throw Error('Для замены включите загрузку.');
-        const req={mode:kind==='phone'?'auto':mode.value,volumes:volumes(),rights:rights()};
+        const grants=rights();
+        if(grants.includes('upload')&&grants.includes('delete'))grants.push('overwrite');
+        const req={mode:kind==='phone'?'auto':'confirm',volumes:volumes(),rights:grants};
         if(old){
           const answer=await call({...req,action:'edit',id:old.id,version:old.version});
           if(box.isConnected&&state.view==='phone')waitForApproval(kind,{...answer,id:old.id},{...req,action:'edit',id:old.id,version:old.version});
@@ -1066,7 +1040,7 @@ async function renderDevices(fields,config) {
     const card=el('article'),description=el('div',undefined,'device-description'),controls=el('div',undefined,'device-actions');
     const status=el('span',row.connected?(row.kind==='phone'?'Недавно активно':'В сети'):names[row.state],'device-status');
     if(row.connected)status.classList.add('online');
-    const mode=row.kind==='phone'?'S3':({auto:'Без свайпа',hello:'Windows Hello',confirm:'Свайп'})[row.mode];
+    const mode=row.kind==='phone'?'S3':'Свайп на KVM';
     const title=el('div',undefined,'device-title');title.append(el('strong',row.name),status);
     description.append(title,note([mode,row.ip,row.last_seen?new Date(row.last_seen*1000).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):''].filter(Boolean).join(' · ')));
     const scope=el('details',undefined,'device-scope');
@@ -1146,7 +1120,41 @@ async function ensureFolders(path,known,context) {await ensureDirectory(parentPa
 async function sendFile(file,path,context) {
   stopRequested();state.upload=null;const sha=await hashFile(file);stopRequested();const candidates=(await api('/api/uploads',context)).uploads.filter(u=>(u.path||u.name)===path&&u.size===file.size&&u.sha===sha&&u.state==='receiving');
   if(candidates.length>1)throw Error('Для «'+file.name+'» найдены несколько передач. Отмените лишние в разделе «Передачи».');
-  let current=candidates[0]||(await api('/api/uploads',{method:'POST',body:{request_id:uuid(),name:basename(path),path,size:file.size,sha256:sha},...context})).upload;state.upload=current;
+  let current=candidates[0];
+  const begin=(key,extra={})=>api('/api/uploads',{method:'POST',body:{request_id:uuid(),name:basename(key),path:key,size:file.size,sha256:sha,...extra},...context}).then(r=>r.upload);
+  if(!current){
+    try{current=await begin(path)}
+    catch(error){
+      if(error.code!=='name_exists')throw error;
+      const original=state.entries.find(x=>x.type==='file'&&x.path===path&&sameVolume(x,context));
+      const replace=context.volume==='builtin'&&original?.id&&can('trash',context.volume);
+      const result=ask({title:'Файл с таким названием уже существует',text:path,iconName:'file',confirm:'Сохранить копию'});
+      if(replace){
+        const button=actionButton('Заменить',()=>finishDialog('replace'));
+        button.type='button';$('modal-actions').insertBefore(button,$('modal-actions').lastElementChild);
+      }
+      const actions=$('modal-actions');actions.classList.add('file-conflict');
+      const choice=await result.finally(()=>actions.classList.remove('file-conflict'));
+      if(!choice)return false;
+      stopRequested();requireVolume(context,'upload');
+      if(choice==='replace'){
+        requireVolume(context,'trash');
+        current=await begin(path,{replace_id:original.id});
+      }else{
+        const base=basename(path),dot=base.lastIndexOf('.');
+        const split=dot>0?path.length-base.length+dot:path.length;
+        for(let i=1;i<=100;i++){
+          stopRequested();
+          const copy=path.slice(0,split)+' ('+i+')'+path.slice(split);
+          if(state.entries.some(x=>x.path===copy&&sameVolume(x,context)))continue;
+          try{current=await begin(copy);path=copy;break}
+          catch(e){if(e.code!=='name_exists')throw e}
+        }
+        if(!current)throw Error('Выберите другое имя файла.');
+      }
+    }
+  }
+  state.upload=current;
   while(current.offset<file.size){stopRequested();const end=Math.min(current.offset+CHUNK,file.size);state.uploadController=new AbortController();try{current=(await api('/api/uploads/'+current.id+'?offset='+current.offset,{method:'PUT',body:file.slice(current.offset,end),signal:state.uploadController.signal,...context})).upload;}catch(error){if(state.paused)stopRequested();if(['volume_changed','volume_unavailable','volume_read_only'].includes(error.code))throw error;const after=(await api('/api/uploads/'+current.id,context)).upload;if(after.offset===end)current=after;else throw Error(error.message+' Выберите этот же файл для продолжения с '+bytes(after.offset)+'.');}finally{state.uploadController=null;}state.upload=current;updateUpload('Загружаем «'+file.name+'»',file.size?current.offset/file.size*100:100);}
   stopRequested();$('pause-upload').disabled=true;updateUpload('Проверяем загруженный файл «'+file.name+'»',null);await api('/api/uploads/'+current.id+'/commit',{method:'POST',body:{},...context});
   for(;;){await wait(900);stopRequested();current=(await api('/api/uploads/'+current.id,context)).upload;if(current.state==='committed')break;if(current.state==='failed'||current.error_code)throw Error(current.error_message||'Проверка прервалась. Состояние сохранено в разделе «Передачи».');}
@@ -1219,7 +1227,7 @@ async function enqueueEntries(entries,target,{note=null}={}) {
         const relative=uploadRelativePath(entry.path),path=uploadRelativePath(joinPath(target.path,relative));currentPath=path;
         if(seen.has(relative))throw Error('В выбранных файлах повторяется этот путь. Вторая копия пропущена.');seen.add(relative);
         if(entry.type==='directory'){updateUpload('Создаём папку «'+relative+'»');await ensureDirectory(path,knownFolders,context);report.directories++;}
-        else{const file=await entry.readFile();stopRequested();await ensureFolders(path,knownFolders,context);$('pause-upload').disabled=false;await sendFile(file,path,context);report.files++;}
+        else{const file=await entry.readFile();stopRequested();await ensureFolders(path,knownFolders,context);$('pause-upload').disabled=false;if(await sendFile(file,path,context)!==false)report.files++;}
       }catch(error){
         if(state.paused||['paused','volume_changed','volume_unavailable','volume_read_only','connection_lost'].includes(error.code)||error.status===401)throw error;
         report.failures.push({path:currentPath,message:error.message||'Не удалось скопировать объект.'});

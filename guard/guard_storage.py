@@ -140,16 +140,24 @@ class GuestTransfers:
         self.namespace = uuid.uuid4()
         self.pending = {}
 
-    def prepare(self, method, suffix, headers, body, delete):
+    def prepare(self, method, suffix, headers, body, delete, *, download=False, upload=False):
         import uuid
         path = urlsplit(suffix).path
         if path == '/api/volumes' and method == 'GET':
-            return ('volumes', delete, None), body
+            allowed={'read','browse','list'}
+            if download:allowed.update({'preview','download'})
+            if upload:allowed.update({'upload','mkdir','copy','restore'})
+            if delete:allowed.update({'trash','purge','rename','move'})
+            return ('volumes', allowed, None), body
+        if not download and path.endswith(('/preview','/download')):
+            raise ValueError('download not granted')
+        if not upload and (path.endswith('/folders') or '/uploads' in path):
+            raise ValueError('upload not granted')
         if path.endswith('/entries/action'):
             data = json.loads(body)
-            allowed = {'move', 'copy', 'rename', 'restore'}
+            allowed = {'copy','restore'} if upload else set()
             if delete:
-                allowed.update({'delete', 'purge'})
+                allowed.update({'delete', 'purge','move','rename'})
             if data.get('action') not in allowed:
                 raise ValueError('action not granted')
             rid = data.get('request_id')
@@ -170,6 +178,8 @@ class GuestTransfers:
             if len(self.pending) >= 128:
                 raise ValueError('too many unfinished uploads')
             data = json.loads(body)
+            if 'replace_id' in data and (not delete or volume!='builtin'):
+                raise ValueError('replacement requires deletion')
             rid = data.get('request_id')
             if not isinstance(rid, str) or len(rid) > 64:
                 raise ValueError('request id required')
@@ -191,9 +201,7 @@ class GuestTransfers:
             for volume in payload['volumes']:
                 caps = volume.get('capabilities') or {}
                 volume['capabilities'] = {key: value is True and
-                    (key in {'preview','download','read','browse','list','upload','mkdir',
-                             'rename','copy','move','restore'} or
-                     (scope and key in {'trash','purge'})) for key,value in caps.items()}
+                    key in scope for key,value in caps.items()}
             return
         row = payload['upload']
         actual = row['id']

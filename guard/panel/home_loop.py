@@ -113,6 +113,15 @@ def run(focus,desk,nav,display,touch,sleeping):
         events,turns=nav.read(touch,wait)
         if not (events or turns):continue
         if sleeping:
+            from clockface import layout
+            hit=next(((x,y) for kind,x,y,_ in events if kind=='down'),None)
+            if hit and 4<=hit[1]<=36:
+                for i,(x,w) in enumerate(layout(count,devices)):
+                    if w and x<=hit[0]<x+w:
+                        if i==0:return 2
+                        from device_panel import directory
+                        directory(desk,display,touch,nav,screen)
+                        break
             sleeping=False
             wake=time.monotonic()+.32
             nav.last=time.monotonic()
@@ -140,9 +149,10 @@ def run(focus,desk,nav,display,touch,sleeping):
             focus=nav.index
             if action is not None:break
         if action is not None:
+            if action=='accounts':return 5
             if action=='devices':
-                from device_panel import manage
-                manage(desk,display,touch,nav,screen)
+                from device_panel import directory
+                directory(desk,display,touch,nav,screen)
                 focus=-1
                 last=None
                 refresh=0

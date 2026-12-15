@@ -83,7 +83,7 @@ class Desk:
     def buttons(self):
         if self.card:return [('dismiss',TITLE),('show',(0,46,319,171))]
         if self.log:return [('home',TITLE),('prev',L),('next',R),('detail',(0,45,319,117))]
-        return [(str(i),r) for i,r in enumerate(RECT)]+[('devices',(74,1,206,42))]
+        return list(zip(('devices','accounts','2','3','4'),RECT))
     def load(self,older=False):
         self.err=False
         try:
@@ -123,11 +123,7 @@ class Desk:
         return int(a)
     def paint(self,f):
         if not self.log and not self.card:
-            im=draw(f).copy()
-            d=ImageDraw.Draw(im)
-            d.rectangle((51,0,208,44),fill='#060708')
-            key(d,(74,1,206,42),'Устройства',f==5)
-            return im
+            return draw(f).copy()
         im=Image.new('RGB',(320,172),'#07080a')
         d=ImageDraw.Draw(im)
         if self.card:
@@ -136,7 +132,7 @@ class Desk:
             key(d,TITLE,'Скрыть',f==0)
             text(d,11,65,who,298,21,'white',True)
             text(d,11,95,desc,298,17,'#ff918b' if i==1 else GRAY)
-            key(d,(5,117,315,168),'Открыть '+['Guard','Guests','Sessions','Устройства'][i],f==1)
+            key(d,(5,117,315,168),['Проверить','Ожидать запрос','Открыть сеансы','Открыть устройства'][i],f==1)
         else:
             lines=self.lines()
             if lines:
