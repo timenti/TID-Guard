@@ -13,8 +13,8 @@ MODES={'confirm':'Свайп на KVM','auto':'iPhone · S3'}
 
 def directory(desk,display,touch,nav,screen):
     """Hosts are USB sources. Only clients have a revocable Storage binding."""
-    def call(action):
-        r=desk.client._rpc(dict(op='devices',action=action))
+    def call(action,**args):
+        r=desk.client._rpc(dict(op='devices',action=action,**args))
         if not r.get('ok'):raise ApprovalError('directory')
         return r
     def choose(title,items,start=0):
@@ -63,16 +63,83 @@ def directory(desk,display,touch,nav,screen):
                     action=nav.turn(turn,controls)
                     if action:return action
                     display.show(nav.decorate(im,controls,screen))
+    def edit_label(value):
+        # A page holds at most 18 large keys. Rotate or tap to select.
+        pages=['abcdefghijklmno','pqrstuvwxyz@.-_', 'абвгдеёжзийклмно','прстуфхцчшщъыьэюя',
+               '0123456789 +@.-_']
+        page=0
+        upper=False
+        while True:
+            im=Image.new('RGB',(320,172),'black')
+            d=ImageDraw.Draw(im)
+            text(d,7,18,value[-18:] or 'Имя',206,17,bold=True)
+            keys=[('back',(222,1,316,34),'Назад')]
+            letters=pages[page].upper() if upper else pages[page]
+            for i,ch in enumerate(letters):
+                x=3+(i%6)*53
+                y=36+(i//6)*33
+                keys.append((ch,(x,y,x+48,y+30),ch if ch!=' ' else '␣'))
+            for i,(tag,label) in enumerate([('layout','АБВ'),('upper','Aa'),('clear','⌫'),('save','Готово')]):
+                x=3+i*79
+                keys.append((tag,(x,136,x+76,170),label))
+            for tag,r,label in keys:key(d,r,label,False)
+            touch.rearm()
+            gesture=Gesture(time.monotonic()+.14)
+            a=None
+            nav.reset(('name',page),time.monotonic(),delay=.14)
+            until=time.monotonic()+60
+            while not a:
+                a=nav.action(display,touch,gesture,[(k,r) for k,r,_ in keys],screen,
+                             ('name',page),im,.25,False)
+                im=None
+                if time.monotonic()>until:return None
+            if a=='back':return None
+            if a=='save':return value.strip()
+            if a=='clear':value=value[:-1]
+            elif a=='layout':page=(page+1)%len(pages)
+            elif a=='upper':upper=not upper
+            elif len(a)==1 and len(value)<48:value+=a
+
+    def profile(host):
+        while True:
+            label=host['alias'] or host['name']
+            action=choose(label,[('names','Учётные записи Windows'),('alias','Имя на экране'),('disks','Диски ПК')])
+            if action=='back':return
+            if action=='disks':
+                choose(label,[('back',d) for d in host['disks']] or [('back','Нет связи с ПК')])
+                continue
+            alias=host['alias']
+            names=host['accounts'][:]
+            if action=='names':
+                options=[(str(i),v) for i,v in enumerate(names)]
+                if len(names)<8:options.append(('new','Добавить имя'))
+                which=choose('Имена Windows',options)
+                if which=='back':continue
+                index=len(names) if which=='new' else int(which)
+                result=edit_label('' if which=='new' else names[index])
+                if result is None:continue
+                if result and result.casefold() in [n.casefold() for i,n in enumerate(names) if i!=index]:
+                    display.show(screen.notice('Имя уже есть',()))
+                    time.sleep(.8)
+                    continue
+                if result:names[index:index+1]=[result]
+                elif index<len(names):names.pop(index)
+            else:
+                alias=edit_label(alias)
+                if alias is None:continue
+            if names==host['accounts'] and alias==host['alias']:continue
+            rows=call('label_host',host=host['id'],alias=alias,accounts=names,revision=host['revision'])['hosts']
+            host=next(r for r in rows if r['id']==host['id'])
+
     try:
         while True:
             what=choose('Устройства',[('hosts','ПК с KVM · USB'),('clients','Доступ к файлам')])
             if what=='back':return
             if what=='hosts':
                 hosts=call('hosts')['hosts']
-                index=choose('ПК с KVM',[(str(i),r['name']) for i,r in enumerate(hosts)])
+                index=choose('ПК с KVM',[(str(i),r['alias'] or r['name']) for i,r in enumerate(hosts)])
                 if index!='back':
-                    host=hosts[int(index)]
-                    choose(host['name'],[('back',d) for d in host['disks']] or [('back','Нет связи с ПК')])
+                    profile(hosts[int(index)])
                 continue
             group=choose('Доступ к файлам',[('windows','Компьютеры'),('phone','Телефоны'),('settings','Настройки S3')])
             if group=='back':continue

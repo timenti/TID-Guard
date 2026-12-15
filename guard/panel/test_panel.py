@@ -75,6 +75,26 @@ def check(root,device=True):
             return dict(ok=True,device=row,code='123456',count=1,index=0,request=False)
         replies.append(packet)
         return dict(ok=True)
+    assert d.buttons()[1][0]=='accounts'
+    with patch.object(device_panel,'manage') as manager:
+        picks=iter(['clients','windows','unique','back'])
+        class Pad:
+            def __init__(self):self.visible=False
+            def reset(self,*a):self.given=False
+            def read(self,*a):
+                if not self.given:
+                    self.given=True
+                    return [],['click']
+                raise AssertionError('missing navigation')
+            def turn(self,ev,controls):
+                pick=next(picks)
+                assert pick in dict(controls)
+                return pick
+        def clients(packet):
+            assert packet['action']=='directory'
+            return dict(ok=True,clients=[dict(row,id='unique',connected=True)])
+        device_panel.directory(NS(client=NS(_rpc=clients)),display,NS(rearm=lambda:None),Pad(),ui)
+        assert manager.call_args.kwargs==dict(selected='unique')
     inputs=iter([[(100,85)],[(186,60)],[(245,22)],[(42,100),(154,100),(260,100),(290,100)],
                  [(40,140)],[(150,100)],[(276,22)]])
     def read(*args):

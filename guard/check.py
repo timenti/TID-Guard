@@ -257,7 +257,8 @@ async def check():
         assert gateway.detach(users[2]) and not gateway.owns(users[2])
         assert len(gateway.controllers) == 3 and gateway.owns(users[0])
         assert any(r.canonical == "/guard/channel" for r in app.router.resources())
-        assert len(set(guest_policy.TOOLS)) == 13
+        assert len(set(guest_policy.TOOLS)) == 15
+        assert {'storage_download','storage_upload','storage_delete'} <= set(guest_policy.OPTIONAL)
         assert 'storage_delete' not in guest_policy.STANDARD
         assert "storage" not in guest_policy.STANDARD
         mapping = guard_storage.map_request

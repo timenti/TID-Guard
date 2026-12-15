@@ -132,6 +132,17 @@ class DeviceTest(unittest.TestCase):
         with self.assertRaises(ExchangeError):
             migrated.policy(dict(rights=['upload','overwrite'],volumes=['builtin']),['builtin'])
 
+    def test_local_host_labels(self):
+        host='a'*32
+        sources={host:dict(name='PC',disks=['C'])}
+        self.assertEqual(self.db.hosts(sources)['hosts'][0]['accounts'],[])
+        edit=dict(host=host,revision=0,alias='Студия',accounts=['Work','Personal'])
+        self.assertEqual(self.db.hosts(sources,edit)['hosts'][0]['accounts'],edit['accounts'])
+        self.assertFalse(self.db.panel(dict(action='directory'))['clients'])
+        with self.assertRaises(ExchangeError):self.db.hosts(sources,edit)
+        with self.assertRaises(ExchangeError):self.db.hosts({},dict(edit,revision=1))
+        with self.assertRaises(ExchangeError):self.db.hosts(sources,dict(edit,revision=1,accounts=['A','a']))
+
     def test_expiry(self):
         row=self.create()
         with patch('guard_devices.time.time',return_value=row['until']+1):

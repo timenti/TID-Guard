@@ -333,8 +333,8 @@ class Handler(BaseHTTPRequestHandler):
                     elif action=='disable_legacy':
                         result=self.app.devices.owner(data,{})
                     else:
-                        result={} if action=='hosts' else self.app.devices.panel(data)
-                        if action in ('hosts','show') and (action=='hosts' or result.get('device')):
+                        result={} if action in ('hosts','label_host') else self.app.devices.panel(data)
+                        if action in ('hosts','label_host') or (action=='show' and result.get('device')):
                             from guard_devices import volume_key
                             hosts={}
                             labels={'builtin':'Встроенная память','sd':'SD-карта'}
@@ -345,7 +345,7 @@ class Handler(BaseHTTPRequestHandler):
                                 disk='Диск '+v['disk_label'].rstrip(':')
                                 if v.get('available'):h['disks'].append(disk)
                                 labels[volume_key(v)]=h['name']+' · '+disk
-                            if action=='hosts':result=dict(hosts=list(hosts.values()))
+                            if action in ('hosts','label_host'):result=self.app.devices.hosts(hosts,data if action=='label_host' else None)
                             else:result['labels']=labels
                 else:
                     volumes={}
