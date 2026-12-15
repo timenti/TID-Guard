@@ -2,7 +2,7 @@
 from datetime import datetime, timezone, timedelta
 from functools import lru_cache
 from PIL import Image,ImageDraw,ImageFont
-import os
+import os,time
 ZONE=timezone(timedelta(hours=3))
 DAYS='Понедельник Вторник Среда Четверг Пятница Суббота Воскресенье'.split()
 MONTHS='января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split()
@@ -70,23 +70,46 @@ def badge(title,width,device):
     d.text((x+42,28),title,font=f,anchor='lm',fill=8)
     return im.resize((width,30),Image.Resampling.LANCZOS)
 
-def layout(a,b):
-    if a and b:return ((18,138),(164,138))
-    return ((91,138) if a else (91,0),(91,138) if b else (229,0))
+def layout(a,b,tx=0):
+    width=125 if a and b and tx else 138
+    sizes=(width if a else 0,width if b else 0,44 if tx else 0)
+    x=(320-sum(sizes)-6*max(0,sum(bool(w) for w in sizes)-1))//2
+    result=[]
+    for w in sizes:
+        result.append((x if w else 160,w))
+        if w:x+=w+6
+    return tuple(result)
 
-def frame(minute,count,devices,old=(0,0),t=1):
+@lru_cache(maxsize=3)
+def arrows(tx):
+    im=Image.new('L',(88,60))
+    d=ImageDraw.Draw(im)
+    d.rounded_rectangle((0,0,87,59),29,fill=248)
+    for n in (1,2):
+        if not (tx&n):continue
+        x=44 if tx!=3 else (30 if n==1 else 58)
+        a,b=(14,45) if n==1 else (45,14)
+        y=b+(-11 if n==1 else 11)
+        d.line((x,a,x,b),8,4)
+        d.line([(x-11,y),(x,b),(x+11,y)],8,4,joint='curve')
+    return im.resize((44,30),Image.Resampling.LANCZOS)
+
+def frame(minute,count,devices,tx=0,old=(0,0,0),t=1):
     dt=datetime.fromtimestamp(minute*60,ZONE)
     im=Image.new('L',(320,172))
     d=ImageDraw.Draw(im)
     mix=lambda a,b:round(a+(b-a)*t)
-    shift=mix(18 if any(old) else 0,18 if count or devices else 0)
-    for i,((x0,w0),(x1,w1)) in enumerate(zip(layout(*old),layout(count,devices))):
+    old=(*old,0)[:3]
+    new=(count,devices,tx)
+    shift=mix(18 if any(old) else 0,18 if any(new) else 0)
+    for i,((x0,w0),(x1,w1)) in enumerate(zip(layout(*old),layout(*new))):
         x,w=mix(x0,x1),mix(w0,w1)
         if w<2:continue
-        n=(count,devices)[i] or old[i]
-        pill=badge(caption(n,i==1),max(138,w),i==1)
-        if w<138:
-            pill=pill.crop(((138-w)//2,0,(138-w)//2+w,30)).point(lambda c:c*w/138)
+        n=new[i] or old[i]
+        full=max(w0,w1)
+        pill=arrows(n) if i==2 else badge(caption(n,i==1),full,i==1)
+        if w<full:
+            pill=pill.crop(((full-w)//2,0,(full-w)//2+w,30)).point(lambda c:c*w/full)
         im.paste(pill,(x,5))
     digits=dt.strftime('%H%M')
     widths=[44 if c=='1' else 62 for c in digits]
@@ -106,8 +129,8 @@ def frame(minute,count,devices,old=(0,0),t=1):
     return im.convert('RGB')
 
 @lru_cache(maxsize=3)
-def clock(minute,count=0,devices=0):
-    return frame(minute,count,devices)
+def clock(minute,count=0,devices=0,tx=0):
+    return frame(minute,count,devices,tx)
 
 def transition(display,minute,old,new):
     import time
@@ -115,6 +138,38 @@ def transition(display,minute,old,new):
         start=time.monotonic()
         for i in range(1,8):
             t=i/8
-            display.show(frame(minute,*new,old,t*t*(3-2*t)))
+            display.show(frame(minute,*new,old=old,t=t*t*(3-2*t)))
             time.sleep(max(0,start+.023*i-time.monotonic()))
     display.show(clock(minute,*new))
+
+def transfer_frame(ui,row,multiple=False):
+    from touch_ui import short,glyph
+    im=Image.new('RGB',(320,172),'black')
+    d=ImageDraw.Draw(im)
+    d.rounded_rectangle((5,4,314,42),18,fill='#1b1c1f')
+    glyph(d,'phone' if row['device'] else 'person',28,23)
+    d.text((53,22),short(ui,row['who'],220,16,True),anchor='lm',font=ui.face(16,True),fill='white')
+    glyph(d,'right',292,23,'#b3b4ba')
+    up=row['up']
+    path=row['path'].replace('\\','/')
+    folder,_,name=path.rpartition('/')
+    d.line([(17,63),(48,63),(62,77),(62,121),(17,121),(17,63)],fill='white',width=3,joint='curve')
+    d.line([(47,64),(47,78),(61,78)],fill='white',width=2)
+    a,b=(109,86) if up else (86,109)
+    d.line((39,a,39,b),'white',3)
+    y=b+(9 if up else -9)
+    d.line([(30,y),(39,b),(48,y)],fill='white',width=3)
+    d.text((80,63),'Загрузка' if up else 'Скачивание',anchor='lm',font=ui.face(14),fill='#aaaab1')
+    if multiple:
+        d.rounded_rectangle((245,49,314,80),12,fill='#242427')
+        d.text((280,64),'Все',anchor='mm',font=ui.face(14,True),fill='white')
+    d.text((80,91),short(ui,name,230,18,True),anchor='lm',font=ui.face(18,True),fill='white')
+    d.text((80,118),short(ui,folder,230,14),anchor='lm',font=ui.face(14),fill='#c5c6cb')
+    d.rounded_rectangle((13,145,306,153),4,fill='#303136')
+    if row['total']:
+        end=min(306,13+round(293*row['done']/row['total']))
+        if end>13:d.rounded_rectangle((13,145,end,153),4,fill='white')
+    else:
+        x=13+round(213*abs(time.monotonic()%2-1))
+        d.rounded_rectangle((x,145,x+80,153),4,fill='white')
+    return im

@@ -19,7 +19,7 @@ class Editor:
     @classmethod
     def visit(cls):
         return cls(dict(name='Разовый',enabled=True,auto=False,tools=STANDARD),temporary=True)
-    def __init__(self,row,temporary=False):
+    def __init__(self,row,temporary=False,permissions=False):
         self.temporary=temporary
         self.seconds=None
         self.row=row
@@ -35,15 +35,15 @@ class Editor:
                 self.items.append((k,s,4+j*315//len(cells),(j+1)*315//len(cells),i))
         if row['enabled']:
             self.items.append(('allow','Далее',200,316,-1) if temporary else ('tools','Сохранить',200,316,-1))
-            first=0 if temporary else 1
-            if not temporary:line(0,('auto','Вход без свайпа'))
+            first=0 if temporary or permissions else 1
+            if not temporary and not permissions:line(0,('auto','Вход без свайпа'))
             line(first,('standard','Стандарт'),('all','Все'),('none','Просмотр'))
             ordered=list(LABELS.items())
             for i in range(0,11,2):line(first+1+i//2,*ordered[i:min(11,i+2)])
             line(first+7,ordered[11])
             line(first+8,*ordered[12:14])
             line(first+9,ordered[14])
-            if not temporary:
+            if not temporary and not permissions:
                 line(first+10,('block','Заблокировать вход'))
                 line(first+11,('erase','Удалить аккаунт'))
         else:

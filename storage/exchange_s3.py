@@ -405,6 +405,7 @@ class S3Application:
     def __init__(self,store,config_path,*,volume_registry=None):
         self.store,self.config_path=store,str(config_path)
         self.devices=Devices(store)
+        self.devices.activity.source='s3'
         self.multipart=MultipartStore(store)
         from exchange_s3_namespace import KVMNamespace
         self.namespace=KVMNamespace(self,volume_registry=volume_registry)
@@ -578,6 +579,9 @@ class S3Handler(BaseHTTPRequestHandler):
                             if n<=0: error('InternalError','Storage short write',500)
                             view=view[n:]
                         progress(written)
+                        if getattr(self,'lcd_key',''):
+                            self.app.devices.activity.update(self.request_id,self.lcd_device.get('name','S3'),self.lcd_key,
+                                True,written,decoded,self.lcd_device.get('id',''))
                     else:
                         if written>limit: error('EntityTooLarge','Control request is too large',413)
                         raw.extend(block)
@@ -669,8 +673,7 @@ class S3Handler(BaseHTTPRequestHandler):
         try:
             first=next(stream,b''); self._headers(status,length=stop-start,content_type=info['content_type'],extra=extra)
             if self.command!='HEAD':
-                if first: self.wfile.write(first)
-                for block in stream: self.wfile.write(block)
+                self.app.devices.activity.pump(self,first,stream,key,stop-start,'S3')
         finally: stream.close()
     def _list(self,q,bucket):
         prefix=q.get('prefix',''); delimiter=q.get('delimiter','')
@@ -751,6 +754,9 @@ class S3Handler(BaseHTTPRequestHandler):
             self._framing(); q=self._query()
             route=self.auth['path'].lstrip('/'); bucket,sep,key=route.partition('/')
             device=self.auth['device']
+            self.lcd_key=key
+            self.lcd_device=device or {}
+
             if device:
                 if bucket and bucket!='kvm': error('AccessDenied','Device namespace only',403)
                 self.app.devices.seen(device,client_ip(self))
@@ -852,7 +858,9 @@ class S3Handler(BaseHTTPRequestHandler):
             error('NotImplemented','Operation is not supported',501)
         except (S3Error,ExchangeError,ValueError,OSError) as exc: self._send_error(exc)
         except Exception: self._send_error(S3Error('InternalError','Operation could not be completed',500))
-        finally: self.app.record(self.operation,self.status,self.error_code,self.body_bytes,self.declared_body_bytes,self.part_count)
+        finally:
+            self.app.devices.activity.finish(self.request_id)
+            self.app.record(self.operation,self.status,self.error_code,self.body_bytes,self.declared_body_bytes,self.part_count)
     def _delete(self,key):
         if key.endswith('/'):
             directory=keyname(key,directory=True)

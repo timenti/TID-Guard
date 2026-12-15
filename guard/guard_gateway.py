@@ -1216,6 +1216,8 @@ class Channel:
                 tid_events.record(self.gateway, 'Storage', self, note='Открытие хранилища')
                 self.storage_logged = True
             url = config.exchange_base.rstrip("/") + suffix
+            from urllib.parse import quote
+            headers['x-tid-lcd']=quote((getattr(self.principal,'email',None) or getattr(self.principal,'username',None) or ('Гость' if guest else 'Владелец'))[:48],safe='')
             fixed_headers, ssl = config.exchange_headers, True
         else:
             if not policy.native(self,method,path,GUEST_HTTP):raise ProtocolError('forbidden')

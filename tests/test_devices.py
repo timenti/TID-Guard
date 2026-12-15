@@ -52,6 +52,50 @@ class DeviceTest(unittest.TestCase):
         with self.assertRaises(ExchangeError): self.db.owner(claim,{})
         return result
 
+    def test_independent_volume_rights(self):
+        from exchange_s3 import S3Error
+        ticket=self.db.owner(dict(action='create',name='Test',kind='phone',mode='auto',rights=['download'],volumes=['builtin','sd']),self.dirs)
+        self.decide()
+        self.db.owner(dict(action='claim',**ticket),{})
+        r=self.db.panel({'action':'show'})['device']
+        req=dict(action='volume_rights',id=r['id'],version=r['version'],volume='sd',rights=['upload'])
+        with self.assertRaises(ExchangeError):self.db.panel(dict(req,volume='other'))
+        with self.assertRaises(ExchangeError):self.db.panel(dict(req,rights=['upload','overwrite']))
+        self.db.panel(req)
+        with self.assertRaises(ExchangeError):self.db.panel(req)
+        policy=self.db.panel({'action':'show'})['device']
+        self.assertEqual(policy['volume_rights'],{'builtin':['download'],'sd':['upload']})
+        ns=object.__new__(KVMNamespace)
+        ns.device=policy
+        drive=lambda k:types.SimpleNamespace(volume_id=k,generation=None)
+        ns.need('download',drive('builtin'))
+        ns.need('upload',drive('sd'))
+        for operation,volume in [('download','sd'),('upload','builtin'),('delete','sd'),('overwrite','sd')]:
+            with self.assertRaises(S3Error):ns.need(operation,drive(volume))
+
+    def test_display_activity(self):
+        import io,time
+        activity=self.db.activity
+        server=types.SimpleNamespace(wfile=io.BytesIO())
+        activity.pump(server,b"abc",[b"",b"def"],"KVM/file",6,"test")
+        self.assertEqual(server.wfile.getvalue(),b"abcdef")
+        item,=activity.snapshot()
+        self.assertEqual((item['done'],item['total'],item['finished']),(6,6,True))
+        self.assertFalse((self.root/'.lcd-web').exists())
+        other=Devices(self.store).activity
+        other.source='s3'
+        other.update('test','Laptop','KVM/file',True,3,7,'device')
+        worker=other.worker
+        try:
+            for _ in range(50):
+                if any(r['device']=='device' for r in activity.snapshot()):break
+                time.sleep(.02)
+            self.assertTrue(any(r['device']=='device' and r['done']==3 for r in activity.snapshot()))
+        finally:
+            with other.lock:other.current.clear()
+            worker.join(2)
+        self.assertFalse((self.root/'.lcd-s3').exists())
+
     def test_owner(self):
         url='/exchange/api/devices'
         self.assertEqual(map_request('POST',url,'owner'),'/api/devices')

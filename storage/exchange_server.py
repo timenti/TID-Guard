@@ -234,6 +234,12 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(data,dict): fail('invalid_body','Ожидался объект JSON')
         return data
 
+    def _lcd_user(self):
+        from urllib.parse import unquote
+        if self.app.guard_id:
+            return unquote(self.headers.get('X-Tid-Lcd',''))[:48] or 'Storage'
+        return 'Storage'
+
     def _download(self,*,token=None,oid=None,who=None,store=None):
         store=self.app.store if store is None else store
         if token is not None and not self.app.auth.clock_ok(): fail('clock_unhealthy','Время NanoKVM требует синхронизации')
@@ -263,8 +269,8 @@ class Handler(BaseHTTPRequestHandler):
             if partial: extra['Content-Range']=f'bytes {start}-{stop-1}/{size}'
             self._headers(206 if partial else 200,'application/octet-stream',stop-start,extra)
             if self.command!='HEAD':
-                if first: self.wfile.write(first)
-                for block in stream: self.wfile.write(block)
+                self.app.devices.activity.pump(self,first,stream,getattr(self,'lcd_root','KVM')+'/'+str(info.get('path') or info['name']),
+                                               stop-start,'Общая ссылка' if token is not None else self._lcd_user())
         finally: stream.close()
 
     def do_GET(self): self._dispatch()
@@ -394,6 +400,7 @@ class Handler(BaseHTTPRequestHandler):
                 selection=self.app.volumes.resolve(volume_id,generation=generation,write=self.command in {'POST','PUT'})
                 path='/api'+suffix
             store=selection.store
+            self.lcd_root={'builtin':'KVM/Память','sd':'KVM/SD-карта'}.get(selection.id,'ПК')
             if self.command=='POST': body=self._body()
             if self.command in {'GET','HEAD'}:
                 if path=='/api/volumes':
@@ -446,6 +453,8 @@ class Handler(BaseHTTPRequestHandler):
                 if count>MAX_CHUNK: fail('chunk_too_large','Слишком большая сетевая порция; отправитель должен разделить её автоматически')
                 if self.headers.get_content_type()!='application/octet-stream': fail('invalid_body','Ожидались байты файла')
                 value=store.append(actor,match[1],int(query['offset'][0]),self.rfile,count)
+                self.app.devices.activity.update(match[1],self._lcd_user(),self.lcd_root+'/'+str(value.get('path') or value.get('name') or 'Файл'),
+                                                 True,value.get('offset',0),value.get('size'))
                 self._json(200,{'ok':True,'upload':upload_result(value)}); return
             if self.command=='POST':
                 if path=='/api/windows/bundle':
@@ -480,6 +489,7 @@ class Handler(BaseHTTPRequestHandler):
                 if match:
                     if match[2]=='commit': value,code=self.app.submit_commit(actor,match[1],selection=selection)
                     else: value,code=store.abort(actor,match[1]),200
+                    self.app.devices.activity.finish(match[1])
                     self._json(code,{'ok':True,'upload':upload_result(value)}); return
                 match=re.fullmatch(r'/api/owner/uploads/([a-f0-9]{32})/abort',path)
                 if match:

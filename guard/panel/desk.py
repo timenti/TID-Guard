@@ -32,6 +32,7 @@ class Desk:
         self.pos=self.sub=0
         self.rows=[]
         self.live=False
+        self.transfers=[]
         self.device_count=0
         self.device_request=None
         self.offline=False
@@ -42,9 +43,11 @@ class Desk:
             s,state=read_session(self.client)
             notice=self.client._rpc({'op':'desk_notice'}).get('notice')
             self.offline=False
+            self.transfers=[]
             try:
                 status=self.client._rpc(dict(op='devices',action='overview'))
                 self.device_count=int(status.get('connected',0))
+                self.transfers=status.get('transfers',[])
                 self.device_request=status.get('request')
             except (OSError,ValueError,TypeError,AttributeError,ApprovalError):
                 self.device_count=0
@@ -53,6 +56,7 @@ class Desk:
         except (OSError,ValueError,TypeError,KeyError,AttributeError,ApprovalError):
             self.card=None
             self.live=False
+            self.transfers=[]
             self.offline=True
     def update(self,request,s,notice,now):
         self.live=s.get('total',1) if s else 0

@@ -109,8 +109,16 @@ class KVMNamespace:
 
     device = None
 
-    def need(self, right):
-        if self.device and right not in self.device['rights']:
+    def need(self, right, selection=None):
+        if not self.device:return
+        rights=self.device['rights']
+        if selection is not None:
+            from guard_devices import volume_key
+            key=volume_key(dict(id=selection.volume_id,generation=selection.generation))
+            if key not in self.device['volumes']:
+                error('AccessDenied','Drive unavailable',403)
+            rights=self.device.get('volume_rights',{}).get(key,rights)
+        if right not in rights or right=='overwrite' and not {'upload','delete'}.issubset(rights):
             error('AccessDenied','Device operation disabled',403)
 
     def descriptors(self):
@@ -275,7 +283,7 @@ class KVMNamespace:
         if policy != WRITE_POLICY:
             error('InvalidArgument', 'Unsupported desktop write policy')
         current = self.info(selection, missing=True)
-        if current is not None: self.need('overwrite')
+        if current is not None: self.need('overwrite',selection)
         if current is not None and current['type'] != 'file':
             error('Conflict', 'A directory cannot be replaced by a file', 409)
         snapshot = {'revision': None if current is None else self._revision(current)}
@@ -317,6 +325,7 @@ class KVMNamespace:
         row = dict(raw)
         selected = self.registry.resolve(row['volume_id'], generation=json.loads(row['generation']), write=write)
         selection = NamespaceSelection(selected.id, selected.generation, row['prefix'], row['relative_key'], selected.store)
+        self.need('upload',selection)
         return row, selection, self.multipart_backend(selection)
 
     @classmethod
@@ -336,7 +345,7 @@ class KVMNamespace:
         snapshot = json.loads(row['write_snapshot']) if row.get('write_snapshot') is not None else None
         condition = self.destination_condition(headers, snapshot)
         replace = bool(headers.get('If-Match')) or (snapshot is not None and snapshot['revision'] is not None)
-        if replace: self.need('overwrite')
+        if replace: self.need('overwrite',selection)
         if row['state'] == 'completed':
             # A retry must identify the same immutable parts even after the
             # namespace cached its result. Backend journals enforce this.
@@ -373,6 +382,7 @@ class KVMNamespace:
 
     def delete(self, key, headers):
         selection = self.resolve(key, write=True)
+        self.need('delete',selection)
         if not selection.relative:
             error('AccessDenied', 'Drive roots cannot be removed', 403)
         info = self.info(selection, missing=True)
@@ -536,6 +546,7 @@ class NamespaceHandler:
                                    'Last-Modified': email.utils.formatdate(0, usegmt=True)})
             return
         selection = self.ns.resolve(key)
+        if self.h.command=='GET' and not key.endswith('/'):self.ns.need('download',selection)
         info = self.ns.info(selection)
         if info['type'] == 'directory' and not key.endswith('/'):
             error('NoSuchKey', 'Use a trailing slash for a directory marker', 404)
@@ -583,8 +594,8 @@ class NamespaceHandler:
             first = next(stream, b'')
             self.h._headers(status, length=stop - start, content_type=info['content_type'], extra=extra)
             if self.h.command != 'HEAD':
-                if first: self.h.wfile.write(first)
-                for block in stream: self.h.wfile.write(block)
+                device=self.ns.device or {}
+                self.h.app.devices.activity.pump(self.h,first,stream,key,stop-start,device.get('name','S3'),device.get('id',''))
         finally:
             stream.close()
 
@@ -661,6 +672,7 @@ class NamespaceHandler:
         else:
             keyname(source_key)
             origin = NamespaceSelection('builtin', None, BUILTIN_ROOT, source_key, self.ns.app.store)
+        self.ns.need('download',origin)
         source_info = self.ns.info(origin)
         check_conditions(source_info, self.h.headers, prefix='x-amz-copy-source-')
         destination = self.ns.resolve(key, write=True)
@@ -672,12 +684,12 @@ class NamespaceHandler:
         if directive == 'COPY': ct, meta = source_info['content_type'], source_info['metadata']
         meta = {name: value for name, value in meta.items() if name != WRITE_POLICY_METADATA}
         if source_info['type'] == 'directory':
-            self.ns.need('mkdir')
+            self.ns.need('mkdir',destination)
             self.ns.mkdir(destination); return {'etag': EMPTY_MD5, 'mtime': time.time()}
         same_object = (origin.volume_id, origin.generation, origin.relative) == (
             destination.volume_id, destination.generation, destination.relative)
-        self.ns.need('upload')
-        if same_object: self.ns.need('overwrite')
+        self.ns.need('upload',destination)
+        if same_object or self.h.headers.get('If-Match'): self.ns.need('overwrite',destination)
         # S3 changes timestamps/metadata by copying an object to itself. No
         # caller-supplied bytes enter this operation. Pin the source revision
         # and compare it under publication lock, including for legacy clients.
@@ -816,6 +828,9 @@ class NamespaceHandler:
             # incoming body. A device swap cannot redirect a pending PUT.
             virtual = key.rstrip('/') in self.ns._virtual_paths(self.ns.descriptors())
             selection = None if virtual else self.ns.resolve(key, write=True)
+            if selection:
+                self.ns.need('mkdir' if key.endswith('/') else 'upload',selection)
+                if h.headers.get('If-Match'):self.ns.need('overwrite',selection)
             snapshot = None if virtual or key.endswith('/') else self.ns.write_snapshot(selection, h.headers)
             meta.pop(WRITE_POLICY_METADATA, None)  # A request policy is not file metadata.
             data = h._read_body(to_file=True)
@@ -835,6 +850,8 @@ class NamespaceHandler:
             if 'uploads' in q:
                 h.operation = 'KVMCreateMultipartUpload'; ct, meta = h._metadata()
                 selection = self.ns.resolve(key, write=True)
+                self.ns.need('upload',selection)
+                if h.headers.get('If-Match'):self.ns.need('overwrite',selection)
                 snapshot = self.ns.write_snapshot(selection, h.headers)
                 meta.pop(WRITE_POLICY_METADATA, None)
                 uid = self.ns.create_upload(key, self.actor, ct, meta, selection=selection, write_snapshot=snapshot)

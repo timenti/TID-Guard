@@ -149,7 +149,7 @@ class PhysicalBroker:
                   role=user.role,ip=str(channel.source)[:45],
                   minutes=int((time.monotonic()-channel.authorized_at)/60))
         if many:
-            info.update(snapshot=snapshot,total=len(channels),position=idx,visit=getattr(user,'auth_kind',None)=='physical_visit',
+            info.update(account_id=getattr(user,'user_id',None),snapshot=snapshot,total=len(channels),position=idx,visit=getattr(user,'auth_kind',None)=='physical_visit',
                         joined=getattr(channel,'joined_ns',0))
         return {'ok':True,'session':info}
 

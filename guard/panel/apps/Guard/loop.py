@@ -33,87 +33,64 @@ def sessions(client, display, touch, ui, *, guard=False):
     with Controls() as nav:
         return _sessions(nav,client,display,touch,ui,guard=guard)
 
-def _sessions(nav,client, display, touch, ui, *, guard=False):
-    mode, page, last, drawn = 'list', 0, None, None
-    s, state, pages = None, 'empty', []
-    step=0
-    refresh = confirm_until = 0
-    gesture = Gesture()
+def _sessions(nav,client,display,touch,ui,*,guard=False):
+    from touch_ui import choose_row,confirm
+    positions={}
     while True:
-        now = time.monotonic()
-        if now >= refresh:
-            if guard:
-                req = client.current(now=time.time())
-                if req:
-                    return req
-            try:
-                new, state = read_session(client, s and s['id'], step)
-            except (ApprovalError,ValueError,TypeError,KeyError):
-                new, state = None,'offline'
-            step=0
-            if identity(new) != identity(s) or (s and new and s.get('snapshot')!=new.get('snapshot')):
-                mode,page = 'list',0
-                pages = ui.session_pages(new) if new else []
-            s = new
-            refresh = time.monotonic()+1.0
-        if mode in ('confirm','all') and time.monotonic() >= confirm_until:
-            mode='list'
-        multi=bool(s and s['total']>1)
-        view = (identity(s),state,mode,page,s and s['total'],s and s['position'])
-        changed = last != view
-        if changed:
-            gesture = Gesture()
-        frame = view,gesture.x,s and s['minutes']
-        new_image=None
-        if frame!=drawn:
-            if mode=='all':
-                from touch_ui import slide_frame
-                new_image=slide_frame(ui,'Завершить все сеансы?','Включая сеанс владельца',gesture.x,False)
-            else:new_image=ui.session(s,pages,page,mode=='confirm',gesture.x,state)
-            if changed:
-                touch.rearm()
-                gesture.armed=time.monotonic()+ARM_DELAY
-            last,drawn = view,frame
-        if mode in ('confirm','all'):
-            buttons=[('back',EXIT),('slide',KNOB)]
-        else:
-            buttons=[('exit',EXIT)]
-            if s:
-                if multi and s.get('snapshot'):buttons.append(('all',(132,0,202,48)))
-                if len(pages)>1 or multi:
-                    buttons.append(('page',LEFT))
-                buttons.append(('open',RIGHT if len(pages)>1 or multi else BAR))
-        action=nav.action(display,touch,gesture,buttons,ui,view,new_image,refresh-time.monotonic(),mode=='list')
-        if action:
-            if action=='exit':
-                return None
-            if action=='back':
-                mode='list'
-            if action=='page':
-                page=(page+1)%len(pages)
-                if page==0 and multi:
-                    step,refresh=1,0
-            if action in ('open','all'):
-                mode='all' if action=='all' else 'confirm'
-                confirm_until=time.monotonic()+18
-            if action=='slide':
-                every=mode=='all'
-                mode,refresh='list',0
-                try:
-                    current,_=read_session(client,s['id'])
-                    if identity(current)!=identity(s) or time.monotonic()>=confirm_until:
-                        message='Проверьте сеанс'
-                    elif every:
-                        reply=client._rpc({'op':'disconnect_all','snapshot':s['snapshot']})
-                        message='Сеансы завершены' if reply=={'ok':True} else 'Список изменился'
-                    else:
-                        reply=client._rpc({'op':'disconnect','id':s['id']})
-                        message='Сеанс завершён' if reply=={'ok':True} else 'Сеанс изменился'
-                except (ApprovalError,ValueError,TypeError,KeyError):
-                    message='Ответ не получен'
-                display.show(ui.notice(message,('Обновляю список…',)))
-                time.sleep(1.15)
+        if guard:
+            request=client.current(now=time.time())
+            if request:return request
+        try:
+            first,state=read_session(client)
+            people=[]
+            if first:
+                people=[first]
+                while len(people)<min(64,first['total']):
+                    item,_=read_session(client,people[-1]['id'],1)
+                    if not item or item.get('snapshot')!=first.get('snapshot'):break
+                    people.append(item)
+        except (OSError,ValueError,TypeError,KeyError,ApprovalError):
+            people=[];state='offline'
+        rows=[(s['id'],'Разовый гость' if s['visit'] else s['user'],'session',
+               s['ip']+'  ·  '+str(s['minutes'])+' мин') for s in people]
+        empty={'pending':'Запрос на проверке','offline':'Нет связи с Guard'}.get(state,'Нет активных сеансов')
+        action=choose_row(nav,display,touch,ui,'Сеансы',rows,tool=('all','exit') if people else None,
+                          empty=empty,position=positions,refresh=2)
+        if action=='back':return
+        if action=='refresh':continue
+        if action=='all':
+            if confirm(nav,display,touch,ui,'Завершить все сеансы?','Включая сеанс владельца'):
+                reply=client._rpc({'op':'disconnect_all','snapshot':first['snapshot']})
+                if not reply.get('ok'):display.show(ui.notice('Список изменился',()));time.sleep(.8)
             continue
+        target=next((p for p in people if p['id']==action),None)
+        if not target:continue
+        while True:
+            s,_=read_session(client,target['id'])
+            if identity(s)!=identity(target):break
+            title='Разовый гость' if s['visit'] else s['user']
+            rows=[]
+            if not s['visit']:
+                rows.append(('account','Открыть аккаунт','person','Владелец' if s['role']=='owner' else 'Гость'))
+            rows.append(('end','Отключить','exit',s['ip']+'  ·  '+str(s['minutes'])+' мин'))
+            act=choose_row(nav,display,touch,ui,title,rows,refresh=3)
+            if act=='back':break
+            if act=='account':
+                if s['role']=='owner':
+                    from device_panel import directory
+                    from types import SimpleNamespace
+                    directory(SimpleNamespace(client=client),display,touch,nav,ui,'owner')
+                elif s.get('account_id'):
+                    from pathlib import Path
+                    import runpy
+                    guest=runpy.run_path(str(Path(__file__).resolve().parents[1]/'Guests/main.py'))
+                    peer=guest['Panel']()
+                    try:guest['account_menu'](peer,ui,touch,display,nav,s['account_id'])
+                    finally:peer.close()
+            if act=='end' and confirm(nav,display,touch,ui,'Отключить сеанс?',title):
+                current,_=read_session(client,s['id'])
+                if identity(current)==identity(s):client._rpc({'op':'disconnect','id':s['id']})
+                break
 
 
 def review(request,client,display,touch,ui):

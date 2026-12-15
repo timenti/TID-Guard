@@ -22,6 +22,14 @@ def run(focus,desk,nav,display,touch,sleeping):
     from panel import Screen,wrap
     screen=Screen()
     journal=None
+    active=None
+    known=set()
+    def pick_transfer(rows):
+        from touch_ui import choose_row
+        if len(rows)==1:return rows[0]['uid']
+        picked=choose_row(nav,display,touch,screen,'Передачи',
+            [(r['uid'],r['path'].split('/')[-1],'disk',r['who']) for r in rows])
+        return None if picked=='back' else picked
     focus=-1
     last=None
     refresh=0
@@ -33,7 +41,7 @@ def run(focus,desk,nav,display,touch,sleeping):
             desk.poll()
             now=time.monotonic()
             if desk.card:nav.last=now
-            refresh=now+(2.0 if now-nav.last>=IDLE else 1.0)
+            refresh=now+(.65 if desk.transfers else 2.0 if now-nav.last>=IDLE else 1.0)
         if desk.card and desk.card[0]==3:
             from device_panel import manage
             desk.card=None
@@ -91,7 +99,39 @@ def run(focus,desk,nav,display,touch,sleeping):
         minute=int(time.time()//60)
         count=0 if desk.offline else int(desk.live)
         devices=0 if desk.offline else desk.device_count
-        view=('clock',minute,count,devices) if sleeping else desk.view()
+        items=desk.transfers
+        tx=(1 if any(not t['up'] and not t['finished'] for t in items) else 0)|(2 if any(t['up'] and not t['finished'] for t in items) else 0)
+        known.intersection_update(t['uid'] for t in items)
+        if sleeping and items:
+            fresh=[t for t in items if t['uid'] not in known]
+            known.update(t['uid'] for t in items)
+            if fresh and not active:active=fresh[0]['uid']
+            shown=next((t for t in items if t['uid']==active),None)
+            if shown:
+                from clockface import transfer_frame
+                if not last or last[0]!='transfer' or last[1]!=active:
+                    touch.rearm();nav.reset('transfer',now,0,False,.16)
+                    armed=now+.16
+                frame=('transfer',active,shown['done'],len(items),shown['finished'])
+                if frame!=last or not shown['total']:display.show(transfer_frame(screen,shown,len(items)>1))
+                last=frame
+                events,turns=nav.read(touch,.25 if not shown['total'] else .55)
+                press=next(((x,y) for kind,x,y,stamp in events if kind=='down' and stamp>=armed),None)
+                if not (press or turns):continue
+                active=None
+                if press and press[1]<=44:
+                    if shown['device']:
+                        from device_panel import manage
+                        manage(desk,display,touch,nav,screen,selected=shown['device'])
+                    else:return 2
+                elif len(items)>1 and (turns or (press and press[0]>=235 and press[1]<=84)):
+                    active=pick_transfer(items)
+                last=None
+                refresh=0
+                continue
+            active=None
+        elif not sleeping or not items:active=None
+        view=('clock',minute,count,devices,tx) if sleeping else desk.view()
         buttons=desk.buttons()
         if view!=last:
             if desk.card:focus=-1
@@ -99,8 +139,8 @@ def run(focus,desk,nav,display,touch,sleeping):
             elif last:focus=-1
             if focus>=len(buttons):focus=0
             if sleeping and last and last[0]=='clock':
-                transition(display,minute,last[2:],(count,devices))
-            else:display.show(clock(minute,count,devices) if sleeping else desk.paint(focus))
+                transition(display,minute,last[2:],(count,devices,tx))
+            else:display.show(clock(minute,count,devices,tx) if sleeping else desk.paint(focus))
             touch.rearm()
             now=time.monotonic()
             delay=0 if sleeping else .30 if desk.card else .14
@@ -116,12 +156,17 @@ def run(focus,desk,nav,display,touch,sleeping):
             from clockface import layout
             hit=next(((x,y) for kind,x,y,_ in events if kind=='down'),None)
             if hit and 4<=hit[1]<=36:
-                for i,(x,w) in enumerate(layout(count,devices)):
+                for i,(x,w) in enumerate(layout(count,devices,tx)):
                     if w and x<=hit[0]<x+w:
                         if i==0:return 2
+                        if i==2:
+                            active=pick_transfer(items)
+                            last=None;refresh=0
+                            break
                         from device_panel import directory
                         directory(desk,display,touch,nav,screen)
                         break
+            if active:continue
             sleeping=False
             wake=time.monotonic()+.32
             nav.last=time.monotonic()

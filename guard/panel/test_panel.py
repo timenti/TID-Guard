@@ -88,7 +88,7 @@ def check(root,device=True):
         return dict(ok=True)
     assert d.buttons()[2][0]=='accounts'
     with patch.object(device_panel,'manage') as manager:
-        picks=iter(['windows','unique','back'])
+        picks=iter(['windows','unique','back','back'])
         class Pad:
             def __init__(self):self.visible=False
             def reset(self,*a):self.given=False
@@ -111,6 +111,32 @@ def check(root,device=True):
             assert packet['action']=='hosts'
             return dict(ok=True,hosts=[])
         assert device_panel.directory(NS(client=NS(_rpc=empty_hosts)),display,NS(rearm=lambda:None),Pad(),ui,'accounts')=='guests'
+    import touch_ui,loop
+    def host_data(packet):
+        assert packet['action']=='hosts'
+        return dict(ok=True,hosts=[dict(id='usb',name='Home PC',alias='',disks=['C','D'])])
+    route=iter([('Владелец','hosts'),('Мои ПК','0'),('Home PC','back'),('Мои ПК','back'),('Владелец','back')])
+    def select(nav,display,touch,ui,title,rows,**kw):
+        name,pick=next(route)
+        assert title==name
+        if name=='Home PC':assert [r[0] for r in rows]==['names','alias']
+        if name=='Устройства':assert [r[0] for r in rows]==['windows','phone']
+        assert pick=='back' or any(r[0]==pick for r in rows)
+        return pick
+    with patch.object(touch_ui,'choose_row',select):
+        device_panel.directory(NS(client=NS(_rpc=host_data)),display,None,Pad(),ui,'owner')
+        assert next(route,None) is None
+        route=iter([('Устройства','back')])
+        device_panel.directory(NS(client=NS(_rpc=clients)),display,None,Pad(),ui)
+        assert next(route,None) is None
+        owner=dict(id='session1',user='Owner',role='owner',ip='192.0.2.7',minutes=2,
+                   total=1,position=0,visit=False,joined=1,snapshot='v1')
+        def session_rpc(packet):
+            assert packet['op']=='sessions'
+            return dict(ok=True,session=owner)
+        route=iter([('Сеансы','session1'),('Owner','account'),('Владелец','back'),('Owner','back'),('Сеансы','back')])
+        loop._sessions(Pad(),NS(_rpc=session_rpc),display,None,ui)
+        assert next(route,None) is None
     import local_cards
     from PIL import ImageDraw
     card_frames=[]
@@ -160,7 +186,11 @@ def check(root,device=True):
     replies.clear()
     from clockface import caption,clock,layout
     assert caption(11)=='11 сессий' and caption(22,True)=='22 устройства'
-    assert layout(0,1)[1]==(91,138) and layout(1,1)[0]==(18,138)
+    for i in range(1,8):
+        bars=[(x,w) for x,w in layout(i&1,i&2,i&4) if w]
+        assert bars[0][0]+sum(bars[-1])==320
+        assert all(x+w+6==y for (x,w),(y,_) in zip(bars,bars[1:]))
+    assert layout(0,1)[1]==(91,138) and layout(1,1)[0]==(19,138)
     for values in ((1,1),(0,0),(1,0),(0,1)):assert clock(100,*values).size==(320,172)
     def proposal(packet):
         if packet['action']=='show':

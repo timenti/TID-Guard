@@ -50,6 +50,7 @@ def verify(key, proof, message):
 
 class Devices:
     def __init__(self, store):
+        self.activity=Activity(store,'web')
         self.path = store.meta / 'guard-devices.sqlite'
         fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
         os.close(fd)
@@ -251,7 +252,7 @@ class Devices:
                    FROM devices WHERE state IN ('pending','active') ORDER BY rowid DESC""").fetchall()
                 request=next((r for r in rows if (r['state']=='pending' and r['until']>now) or
                               (r['pending'] and r['deadline']>now)),None)
-                return dict(connected=sum(self.connected(r,now) for r in rows),
+                return dict(transfers=self.activity.snapshot(),connected=sum(self.connected(r,now) for r in rows),
                             request=(request['id']+':'+str(request['version'])) if request else '')
         with self.db() as db:
             self.clean(db,now)
@@ -274,7 +275,7 @@ class Devices:
                 edit=db.execute("SELECT * FROM owner_edits WHERE device=? AND expires>?",(row['id'],now)).fetchone()
                 if edit and row['state']=='pending':
                     preview.update(mode=edit['mode'],**json.loads(edit['policy']))
-                return dict(count=len(rows),index=index,server_time=now,device=preview,editing=bool(edit),
+                return dict(count=len(rows),index=index,server_time=now,device=preview,connected=self.connected(row,now),editing=bool(edit),
                             code=change['code'] if change else row['code'] if row['state']=='pending' else None,
                             change=dict(mode=change['mode'],rights=json.loads(change['policy'])['rights']) if change else None,
                             request=bool(row['pending']))
@@ -301,7 +302,23 @@ class Devices:
                     db.execute("UPDATE devices SET state='blocked',until=0,version=version+1 WHERE id=?",(row['id'],))
                     self.event(db,row['id'],'reject')
                     return {}
-            if action=='rights':
+            if action=='volume_rights':
+                require(row['state'] in ('active','blocked') and not row['pending'])
+                current=public(row)
+                volume=data.get('volume')
+                require(isinstance(volume,str) and volume in current['volumes'])
+                allowed=json.loads(self.policy(dict(rights=data.get('rights'),volumes=[volume]),[volume]))['rights']
+                scopes={v:current.get('volume_rights',{}).get(v,current['rights']) for v in current['volumes']}
+                scopes[volume]=allowed
+                # A reader without per-drive support sees only the common subset.
+                common=sorted(set.intersection(*(set(value) for value in scopes.values())))
+                policy=json.dumps(dict(rights=common,volumes=current['volumes'],volume_rights=scopes))
+                db.execute('UPDATE devices SET policy=?,version=version+1 WHERE id=?',(policy,row['id']))
+            elif action=='disconnect':
+                require(row['kind']=='windows' and row['state']=='active' and not row['pending'])
+                db.execute('DELETE FROM credentials WHERE device=?',(row['id'],))
+                db.execute('UPDATE devices SET mount=NULL,until=0,version=version+1 WHERE id=?',(row['id'],))
+            elif action=='rights':
                 require(row['state'] in ('active','blocked','pending'))
                 mode=data.get('mode')
                 require(mode in (('confirm',) if row['kind']=='windows' else ('auto',)))
@@ -441,7 +458,10 @@ class Devices:
             require(row is not None)
             if row['kind']=='windows':
                 require(row['mount'] and (row['mode']!='confirm' or row['until']>time.time()))
-            return dict(secret=row['secret'],mount=row['mount'],**public(row))
+            info=public(row)
+            if info.get('volume_rights'):
+                info['rights']=sorted({right for values in info['volume_rights'].values() for right in values})
+            return dict(secret=row['secret'],mount=row['mount'],**info)
 
     def continuing(self,device):
         with self.db(False) as db:
@@ -479,3 +499,104 @@ def client_ip(handler):
         return str(ipaddress.ip_address(value))
     except ValueError:
         return 'unknown'
+
+class Activity:
+    """Bounded LCD view. Data transfers never depend on the display being online."""
+    def __init__(self,store,source):
+        import threading
+        self.lock=threading.Lock()
+        self.source=source
+        self.root=store.meta
+        self.current={}
+        self.worker=None
+
+    @staticmethod
+    def clean(value,n):
+        return ''.join(c for c in str(value) if c.isprintable())[-n:]
+
+    def update(self,uid,who,path,up,done,total,device='',*,finished=False):
+        try:
+            now=time.monotonic()
+            with self.lock:
+                row=self.current.get(uid)
+                if row and not finished and now-row['stamp']<.38:return
+                if len(self.current)>=16 and not row:
+                    self.current.pop(next(iter(self.current)))
+                self.current[uid]=dict(uid=uid,who=self.clean(who,48),path=self.clean(path,130),
+                    up=bool(up),done=max(0,int(done)),total=max(0,int(total or 0)),device=device,
+                    stamp=now,finished=finished)
+                if self.source!='web' and self.worker is None:
+                    import threading
+                    worker=threading.Thread(target=self._flush,daemon=True)
+                    worker.start()
+                    self.worker=worker
+        except (OSError,ValueError,TypeError,OverflowError,RuntimeError):pass
+
+    def finish(self,uid):
+        with self.lock:
+            r=self.current.get(uid)
+        if r:self.update(uid,r['who'],r['path'],r['up'],r['done'],r['total'],r['device'],finished=True)
+
+    def _active(self,now):
+        self.current={k:v for k,v in self.current.items() if 0<=now-v['stamp']<(3 if v['finished'] else 10)}
+        return list(self.current.values())[-8:]
+
+    def _flush(self):
+        # One writer per process. Never wait for the LCD on an S3 request.
+        previous=None
+        while True:
+            with self.lock:
+                rows=self._active(time.monotonic())
+                if not rows:
+                    try:(self.root/('.lcd-'+self.source)).unlink()
+                    except OSError:pass
+                    self.worker=None
+                    return
+            if rows!=previous:
+                try:
+                    self._publish(rows)
+                    previous=rows
+                except OSError:pass
+            time.sleep(.5)
+
+    def _publish(self,rows):
+        # Only S3 and the public single-file process cross a process boundary.
+        # Private, fixed names outside published files. No tokens or request headers.
+        import tempfile
+        file=self.root/('.lcd-'+self.source)
+        with tempfile.NamedTemporaryFile(dir=self.root,delete=False) as out:
+            name=out.name
+            try:out.write(json.dumps(rows,ensure_ascii=False).encode())
+            except BaseException:
+                out.close();os.unlink(name);raise
+        try:os.replace(name,file)
+        finally:
+            if os.path.exists(name):os.unlink(name)
+
+    def snapshot(self):
+        now=time.monotonic()
+        with self.lock:items=self._active(now)
+        for channel in ('s3','link'):
+            try:
+                fd=os.open(self.root/('.lcd-'+channel),os.O_RDONLY|getattr(os,'O_NOFOLLOW',0)|getattr(os,'O_NONBLOCK',0))
+                with os.fdopen(fd,'rb') as f:
+                    if os.name=='posix' and os.fstat(fd).st_mode & 0o077:continue
+                    rows=json.loads(f.read(16384))
+                for r in rows[:8]:
+                    if 0<=now-r['stamp']<(3 if r['finished'] else 10):items.append(r)
+            except (OSError,ValueError,TypeError,KeyError):continue
+        return sorted(items,key=lambda r:(r['finished'],-r['stamp']))[:8]
+
+    def pump(self,handler,first,stream,path,total,who,device=''):
+        from itertools import chain
+        uid=secrets.token_hex(10)
+        done=0
+        self.update(uid,who,path,False,done,total,device)
+        try:
+            for block in chain((first,),stream):
+                if not block:continue
+                handler.wfile.write(block)
+                done+=len(block)
+                self.update(uid,who,path,False,done,total,device)
+        finally:
+            self.update(uid,who,path,False,done,total,device,finished=True)

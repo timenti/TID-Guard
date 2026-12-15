@@ -17,60 +17,15 @@ def directory(desk,display,touch,nav,screen,section='devices'):
         r=desk.client._rpc(dict(op='devices',action=action,**args))
         if not r.get('ok'):raise ApprovalError('directory')
         return r
-    def choose(title,items,start=0):
-        pos=min(start,max(0,len(items)-1))
-        while True:
-            im=Image.new('RGB',(320,172),'black')
-            d=ImageDraw.Draw(im)
-            text(d,9,21,title,209,19,bold=True)
-            controls=[('back',(222,1,316,41))]
-            key(d,controls[0][1],'Назад',False)
-            for i,(tag,label) in enumerate(items[pos:pos+2]):
-                rect=(4,46+62*i,315,102+62*i)
-                controls.append((tag,rect))
-                d.rounded_rectangle(rect,14,fill='#19191c')
-                text(d,16,74+62*i,label,274,18,bold=True)
-                text(d,293,74+62*i,'›',19,21,GRAY)
-            if not items:text(d,12,105,'Пока нет подключений',299,19,GRAY)
-            if len(items)>2:
-                y=47+round(84*pos/(len(items)-2))
-                d.rounded_rectangle((316,y,319,y+32),2,fill=GRAY)
-            touch.rearm()
-            now=time.monotonic()
-            nav.reset(('directory',title,pos),now,0,False,.16)
-            gesture=Gesture(now+.16)
-            start_y=None
-            display.show(im)
-            until=now+60
-            changed=False
-            while not changed:
-                if time.monotonic()>until:return 'back'
-                events,turns=nav.read(touch,.25)
-                for ev in events:
-                    kind,x,y,stamp=ev
-                    if kind=='down':start_y=y
-                    if kind=='up' and start_y is not None and abs(start_y-y)>24:
-                        pos=max(0,min(max(0,len(items)-2),pos+(1 if y<start_y else -1)))
-                        changed=True
-                        break
-                    action=gesture.event(*ev,time.monotonic(),controls)
-                    if action:return action
-                for turn in turns:
-                    if turn==1 and nav.visible and nav.index==len(controls)-1 and pos+2<len(items):
-                        pos+=1;changed=True;break
-                    if turn==-1 and nav.visible and nav.index==0 and pos:
-                        pos-=1;changed=True;break
-                    action=nav.turn(turn,controls)
-                    if action:return action
-                    display.show(nav.decorate(im,controls,screen))
+    from touch_ui import choose_row
+    positions={}
+    def choose(title,items,tool=None):
+        return choose_row(nav,display,touch,screen,title,items,position=positions,tool=tool,empty='Нет подключений')
     def profile(host):
         while True:
             label=host['alias'] or host['name']
-            action=choose(label,[('names','Учётные записи Windows'),('alias','Имя на экране'),('disks','Диски ПК')])
+            action=choose(label,[('names','Учётные записи Windows','person'),('alias','Изменить имя','edit','Только подпись на KVM')])
             if action=='back':return
-            if action=='disks':
-                choose(label,[('back',d) for d in host['disks']] or [('back','Нет связи с ПК')])
-                continue
             from local_cards import accounts, edit_alias
             if action=='names':
                 accounts(host,display,touch,nav,screen)
@@ -81,47 +36,144 @@ def directory(desk,display,touch,nav,screen,section='devices'):
             host=next(r for r in rows if r['id']==host['id'])
 
     def hosts_menu():
-        index=0
         while True:
             hosts=call('hosts')['hosts']
-            pick=choose('Мои ПК',[(str(i),r['alias'] or r['name']) for i,r in enumerate(hosts)],index)
+            pick=choose('Мои ПК',[(str(i),r['alias'] or r['name'],'pc','У KVM' if r.get('disks') else 'Нет связи') for i,r in enumerate(hosts)])
             if pick=='back':return
             index=int(pick)
             profile(hosts[index])
 
     try:
         while True:
-            if section=='accounts':
-                role=choose('Аккаунты',[('owner','Владелец'),('guests','Гости')])
+            if section in ('accounts','owner'):
+                role='owner' if section=='owner' else choose('Аккаунты',[('owner','Владелец','person','Мой аккаунт'),('guests','Гости','person','Гостевые аккаунты')])
                 if role=='back':return
                 if role=='guests':return 'guests'
                 while True:
-                    item=choose('Владелец',[('hosts','Мои ПК'),('settings','Доступ к файлам')])
+                    item=choose('Владелец',[('hosts','Мои ПК','pc','Подключённые компьютеры')])
                     if item=='back':break
-                    if item=='settings':manage(desk,display,touch,nav,screen,settings_only=True)
-                    else:hosts_menu()
+                    hosts_menu()
+                if section=='owner':return
                 continue
-            group=choose('Устройства',[('windows','Компьютеры'),('phone','Телефоны'),('hosts','Мои ПК · USB'),('settings','Доступ к файлам')])
+            rows=call('directory')['clients']
+            def count(kind):
+                n=sum(1 for r in rows if r['kind']==kind and r['connected'])
+                return str(n)+' в сети' if n else 'Нет активных'
+            group=choose('Устройства',[('windows','Компьютеры','pc',count('windows')),('phone','Телефоны','phone',count('phone'))],('settings','settings'))
             if group=='back':return
-            if group=='hosts':
-                hosts_menu()
-                continue
             if group=='settings':
                 manage(desk,display,touch,nav,screen,settings_only=True)
                 continue
-            rows=[r for r in call('directory')['clients'] if r['kind']==group]
-            items=[]
-            for r in rows:
-                status='заблокирован' if r['state']=='blocked' else 'в сети' if r['connected'] else 'не в сети'
-                label=r['name']+' · '+status
-                if sum(t['name']==r['name'] for t in rows)>1:
-                    label+=' · '+(r['ip'] or r['id'][-4:])
-                items.append((r['id'],label))
-            choice=choose('Компьютеры' if group=='windows' else 'Телефоны',items)
-            if choice!='back':manage(desk,display,touch,nav,screen,selected=choice)
+            def clients(saved=False):
+                title='Сохранённые' if saved else ('Компьютеры' if group=='windows' else 'Телефоны')
+                while True:
+                    subset=[r for r in call('directory')['clients'] if r['kind']==group]
+                    items=[]
+                    for r in subset:
+                        if bool(r['connected'])==saved:continue
+                        status='Заблокировано' if r['state']=='blocked' else 'В сети' if r['connected'] else 'Вне сети'
+                        if sum(t['name']==r['name'] for t in subset)>1:status+=' · '+(r['ip'] or r['id'][-4:])
+                        items.append((r['id'],r['name'],'pc' if group=='windows' else 'phone',status))
+                    if not saved and any(not r['connected'] for r in subset):
+                        items.append(('saved','Сохранённые','clock','Устройства вне сети'))
+                    choice=choose(title,items)
+                    if choice=='back':return
+                    if choice=='saved':clients(True)
+                    else:manage(desk,display,touch,nav,screen,selected=choice)
+            clients()
     except (OSError,ValueError,TypeError,KeyError,AttributeError,ApprovalError):
         display.show(screen.notice('Нет связи со Storage',()))
         time.sleep(1)
+
+def volume_frame(ui,label,rights,focus=None):
+    from touch_ui import header,short
+    from editor import switch
+    im,d=header(ui,'')
+    caption='Память KVM' if label=='Встроенная память' else label
+    d.text((140,21),short(ui,caption,156,17,True),anchor='mm',font=ui.face(17,True),fill='white')
+    controls=[('back',(4,3,53,41)),('save',(229,3,315,41))]
+    d.rectangle((224,0,319,43),fill='black')
+    d.rounded_rectangle(controls[1][1],13,fill='white')
+    d.text((272,21),'Сохранить',anchor='mm',font=ui.face(13,True),fill='black')
+    for i,(tag,caption) in enumerate([('download','Скачивать'),('upload','Загружать'),('mkdir','Папки'),('delete','Удалять')]):
+        x,y=5+158*(i%2),47+62*(i//2)
+        r=(x,y,x+151,y+56)
+        controls.append((tag,r))
+        d.rounded_rectangle(r,14,fill='#1b1c1f')
+        d.text((x+10,y+28),caption,font=ui.face(15),fill='white',anchor='lm')
+        im.paste(switch(tag in rights),(x+106,y+17))
+    if focus is not None:d.rounded_rectangle(controls[focus][1],13,outline='#b9b9bd' if focus==1 else 'white',width=2)
+    return im,controls
+
+def edit_volume(nav,display,touch,screen,rpc,row,volume,label):
+    rights=set(row.get('volume_rights',{}).get(volume,row['rights']))
+    touch.rearm()
+    now=time.monotonic()
+    gesture=Gesture(now+.18)
+    nav.reset(('volume',volume),now,0,False,.18)
+    focus=None
+    dirty=True
+    while time.monotonic()-now<60:
+        if dirty:
+            im,buttons=volume_frame(screen,label,rights,focus)
+            display.show(im);dirty=False
+        events,turns=nav.read(touch,.25)
+        act=None
+        if events:
+            focus=None;dirty=True
+            for event in events:
+                act=gesture.event(*event,time.monotonic(),buttons)
+                if act:break
+        for turn in turns:
+            gesture.press=None
+            if turn=='click' and focus is not None:
+                act=buttons[focus][0];break
+            focus=2 if focus is None else (focus+turn)%len(buttons)
+            dirty=True
+        if act=='back':return
+        if act=='save':
+            if {'upload','delete'}<=rights:rights.add('overwrite')
+            else:rights.discard('overwrite')
+            rpc('volume_rights',id=row['id'],version=row['version'],volume=volume,rights=sorted(rights))
+            return
+        if act in RIGHTS:
+            rights.symmetric_difference_update([act]);dirty=True
+
+def client_menu(rpc,selected,display,touch,nav,screen):
+    from touch_ui import choose_row,confirm
+    pos={}
+    while True:
+        reply=rpc('show')
+        row=reply.get('device')
+        if not row or row['id']!=selected:return
+        if reply.get('request') or row['state']=='pending':return 'pending'
+        active=row['state']=='active'
+        actions=[('drives','Диски и права','disk','Доступ по накопителям')]
+        if reply.get('connected') and row['kind']=='windows':
+            actions.append(('disconnect','Отключить диск','exit','Привязка останется'))
+        actions.extend([('block' if active else 'approve','Заблокировать' if active else 'Разблокировать','ban' if active else 'person','Привязка останется'),
+                        ('revoke','Забыть устройство','trash','Удалить привязку')])
+        act=choose_row(nav,display,touch,screen,row['name'],actions,position=pos)
+        if act=='back':return
+        if act=='drives':
+            while True:
+                result=rpc('show')
+                device=result.get('device')
+                if not device or device['id']!=selected or result.get('request') or device['state']=='pending':break
+                labels=result.get('labels',{})
+                options=[]
+                for v in device['volumes']:
+                    title=labels.get(v,{'builtin':'Встроенная память','sd':'SD-карта'}.get(v,'Диск ПК вне сети'))
+                    options.append((v,title,'disk'))
+                key=choose_row(nav,display,touch,screen,'Диски и права',options,position=pos)
+                if key=='back':break
+                name=next(label for v,label,_ in options if v==key)
+                edit_volume(nav,display,touch,screen,rpc,device,key,name.split(' · ')[-1])
+            continue
+        prompt={'block':'Заблокировать?','approve':'Разблокировать?','disconnect':'Отключить диск?','revoke':'Забыть устройство?'}[act]
+        if confirm(nav,display,touch,screen,prompt,row['name'],act=='approve'):
+            rpc(act,id=row['id'],version=row['version'])
+            if act=='revoke':return
 
 def manage(desk,display,touch,nav,screen,selected=None,settings_only=False):
     index=page=focus=0
@@ -137,6 +189,8 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False):
         return reply
     while True:
         try:
+            if selected and not storage and not decision and not page and not editing:
+                if client_menu(rpc,selected,display,touch,nav,screen)!='pending':return
             if storage and not decision:
                 settings=rpc('storage_info')
             if not storage and not decision and not editing and not page:
@@ -174,13 +228,13 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False):
                 pending=result['request'] or row['state']=='pending'
                 change=result.get('change')
                 if pending:
-                    selected=change or row
+                    proposed=change or row
                     text(d,8,21,row['name'],205,20,bold=True)
                     if page:
-                        text(d,9,54,'Вход · '+MODES[selected['mode']],202,17,bold=True)
+                        text(d,9,54,'Вход · '+MODES[proposed['mode']],202,17,bold=True)
                         for i,(tag,label) in enumerate(RIGHTS.items()):
                             x,y=9+102*(i%3),79+24*(i//3)
-                            enabled=tag in selected['rights']
+                            enabled=tag in proposed['rights']
                             text(d,x,y,('+ ' if enabled else '− ')+label,99,15,'#99f1ce' if enabled else '#aaaeb7',enabled)
                         buttons=[('review_back',(220,1,316,41),'Назад'),
                                  ('volumes',(4,120,155,168),'Диски'),

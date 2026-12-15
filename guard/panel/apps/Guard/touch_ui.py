@@ -58,6 +58,152 @@ def swipe(gesture,event,now):
     gesture.x=0
     return 'slide' if ok else 'back'
 
+BACK=(4,3,53,41)
+TOOLS=(266,3,315,41)
+def short(ui,s,w,size=16,bold=False):
+    f=ui.face(size,bold)
+    s=' '.join(str(s).split())
+    if f.getlength(s)>w:
+        while s and f.getlength(s+'…')>w:s=s[:-1]
+        s+='…'
+    return s
+
+def glyph(d,icon,x,y,c='white'):
+    def path(*coords):d.line([(x+a,y+b) for a,b in coords],fill=c,width=2,joint='curve')
+    def box(a,b,u,v,r=2):d.rounded_rectangle((x+a,y+b,x+u,y+v),r,outline=c,width=2)
+    if icon=='back':path((4,-8),(-4,0),(4,8))
+    elif icon=='right':path((-2,-5),(3,0),(-2,5))
+    elif icon in ('pc','session'):
+        box(-11,-9,11,5);path((0,5),(0,9));path((-5,9),(5,9))
+        if icon=='session':path((-7,-2),(-4,-2),(-2,-5),(1,1),(3,-2),(7,-2))
+    elif icon=='phone':
+        box(-7,-11,7,11,3);path((-2,7),(2,7))
+    elif icon=='disk':
+        box(-11,0,11,9,3);path((-11,2),(-7,-8),(7,-8),(11,2));path((5,4),(7,4))
+    elif icon=='clock':
+        d.ellipse((x-10,y-10,x+10,y+10),outline=c,width=2);path((0,-6),(0,0),(5,3))
+    elif icon=='exit':
+        path((1,-9),(-9,-9),(-9,9),(1,9));path((-2,0),(11,0));path((5,-6),(11,0),(5,6))
+    elif icon=='settings':
+        for b,a in [(-6,-4),(1,5),(8,-2)]:
+            path((-10,b),(10,b));d.ellipse((x+a-3,y+b-3,x+a+3,y+b+3),fill=c)
+    elif icon=='trash':
+        box(-7,-5,7,10);path((-10,-7),(10,-7));path((-4,-10),(4,-10))
+        for a in (-2,2):path((a,-2),(a,7))
+    elif icon=='ban':
+        d.ellipse((x-10,y-10,x+10,y+10),outline=c,width=2);path((-7,-7),(7,7))
+    elif icon=='edit':
+        path((-9,9),(-7,3),(5,-9),(10,-4),(-2,8),(-9,9))
+    else:
+        d.ellipse((x-5,y-10,x+5,y),outline=c,width=2)
+        d.arc((x-10,y+2,x+10,y+19),180,360,fill=c,width=2)
+
+def header(ui,title,tool=None):
+    im=Image.new('RGB',(320,172),'black')
+    d=ImageDraw.Draw(im)
+    d.rounded_rectangle(BACK,13,fill='#1b1c1f')
+    glyph(d,'back',28,22)
+    d.text((160,21),short(ui,title,204,18,True),anchor='mm',font=ui.face(18,True),fill='white')
+    if tool:
+        d.rounded_rectangle(TOOLS,13,fill='#1b1c1f')
+        glyph(d,tool,291,22,'#ff938a' if tool=='exit' else 'white')
+    return im,d
+
+def menu_frame(ui,title,rows,pos=0,tool=None,empty='Список пуст',focus=None):
+    im,d=header(ui,title,tool and tool[1])
+    buttons=[('back',BACK)]
+    if tool:buttons.append((tool[0],TOOLS))
+    if not rows:d.text((160,102),empty,anchor='mm',font=ui.face(17),fill='#b9bbc1')
+    for i,r in enumerate(rows[pos:pos+2]):
+        key,label,icon,*detail=r
+        sub=detail[0] if detail else ''
+        y=47+62*i
+        rect=(5,y,311 if len(rows)>2 else 314,y+56)
+        buttons.append((key,rect))
+        d.rounded_rectangle(rect,14,fill='#1b1c1f')
+        col='#ff948e' if icon in ('ban','trash','exit') else 'white'
+        glyph(d,icon,31,y+28,col)
+        d.text((56,y+(18 if sub else 27)),short(ui,label,223,16,True),anchor='lm',font=ui.face(16,True),fill=col)
+        if sub:d.text((56,y+39),short(ui,sub,224,13),anchor='lm',font=ui.face(13),fill='#b6b7bd')
+        glyph(d,'right',292,y+28,'#adb0b8')
+    if len(rows)>2:
+        y=47+round(84*pos/(len(rows)-2))
+        d.rounded_rectangle((315,y,318,y+34),2,fill='#95969e')
+    if focus is not None and 0<=focus<len(buttons):
+        d.rounded_rectangle(buttons[focus][1],13,outline='white',width=2)
+    return im,buttons
+
+def choose_row(nav,display,touch,ui,title,rows,*,tool=None,empty='Список пуст',position=None,refresh=0,pulse=None):
+    from panel import Gesture
+    count=len(rows)
+    limit=max(0,count-2)
+    pos=min(limit,position.get(title,0) if position is not None else 0)
+    head=1+int(bool(tool))
+    armed=time.monotonic()+.16
+    touch.rearm()
+    nav.reset(('rows',title),time.monotonic(),0,False,.16)
+    focus=None
+    gesture=Gesture(armed)
+    started=last=time.monotonic()
+    dirty=True
+    origin=None
+    while True:
+        if dirty:
+            im,buttons=menu_frame(ui,title,rows,pos,tool,empty,focus)
+            display.show(im)
+            if position is not None:position[title]=pos
+            dirty=False
+        now=time.monotonic()
+        if pulse:pulse()
+        if now-last>=60:return 'back'
+        if refresh and now-started>=refresh and origin is None and focus is None:return 'refresh'
+        events,turns=nav.read(touch,.25)
+        if events or turns:last=time.monotonic()
+        for ev in events:
+            kind,x,y,stamp=ev
+            if kind=='down':
+                origin=y if stamp>=armed and y>=45 else None
+                if focus is not None:focus=None;dirty=True
+            if kind=='up' and origin is not None:
+                dy=origin-y;origin=None
+                if abs(dy)>22:
+                    pos=max(0,min(limit,pos+(1 if dy>0 else -1)))
+                    gesture.press=None;dirty=True;break
+            action=gesture.event(*ev,time.monotonic(),buttons)
+            if action is not None:return action
+        for turn in turns:
+            gesture.press=None;origin=None
+            if turn=='click':
+                if focus is not None:return buttons[focus][0]
+                # Always let the controller resolve the selected action.
+                nav.index=head if count else 0
+                return nav.turn(turn,buttons)
+            if focus is None:focus=head if count else 0
+            elif turn==1 and focus==len(buttons)-1 and pos<limit:pos+=1
+            elif turn==-1 and focus==head and pos:pos-=1
+            else:focus=(focus+turn)%len(buttons)
+            dirty=True
+            if dirty:break
+
+def confirm(nav,display,touch,ui,title,subtitle,positive=False,pulse=None):
+    from panel import Gesture
+    touch.rearm()
+    now=time.monotonic()
+    gesture=Gesture(now+.25)
+    nav.reset(('confirm',title),now,0,False,.25)
+    last=None
+    while time.monotonic()<now+20:
+        if pulse:pulse()
+        if gesture.x!=last:
+            display.show(slide_frame(ui,title,subtitle,gesture.x,positive))
+            last=gesture.x
+        events,turns=nav.read(touch,.25)
+        if turns:return False
+        for e in events:
+            act=swipe(gesture,e,time.monotonic())
+            if act:return act=='slide' and time.monotonic()<now+20
+    return False
+
 class Timeline:
     def __init__(self,file):
         self.file=Path(file).resolve()
@@ -107,7 +253,7 @@ class Timeline:
         if at<ts or k not in ('move','up'):return
         if sy<112:
             if k=='up' and abs(x-sx)<20 and abs(y-sy)<20:
-                if sy<44:return 'exit' if sx>=205 else 'reload'
+                if sy<44:return 'exit' if sx<=58 else 'reload'
                 return 'more'
             return
         if not self.ids or (k=='move' and now-self.last<.045):return
@@ -119,33 +265,30 @@ class Timeline:
         elif abs(x-sx)>=5 or k=='up':
             self.move(round((len(self.ids)-1)*max(0,min(1,(x-12)/295))))
     def paint(self,ui,wrap):
-        img=Image.new('RGB',(320,172),'black')
-        d=ImageDraw.Draw(img)
-        def label(x,y,s,size=15,ink='white',bold=False,anchor='lm'):
-            d.text((x,y),s,font=ui.face(size,bold),anchor=anchor,fill=ink)
-        label(10,21,str(self.row[1]) if self.row else 'Журнал',15,'#bebec2')
-        d.rounded_rectangle((209,2,317,42),20,fill='#202023')
-        label(263,21,'Назад',16,'white',True,'mm')
+        stamp=str(self.row[1]) if self.row else ''
+        date,_,clock=stamp.partition(' ')
+        img,d=header(ui,date or 'Журнал')
+        def text(x,y,s,size=15,tone='white',bold=False,anchor='lm'):
+            d.text((x,y),s,font=ui.face(size,bold),anchor=anchor,fill=tone)
+        text(312,22,clock[:8],14,'#b7b7bd',anchor='rm')
         if self.row:
             _,_,kind,who,role,ip,note=self.row
-            lines=[s for item in (kind,who+' · '+role if who!='—' else '',ip,note)
-                   if item and item!='—' for s in wrap(item,ui.face(15,True),298)]
+            items=[kind,who+(' · '+role if role and role!='—' else '') if who!='—' else '',ip,note]
+            lines=[s for item in items if item and item!='—' for s in wrap(item,ui.face(16,True),296)]
             pages=max(1,(len(lines)+2)//3)
             self.part%=pages
             for i,line in enumerate(lines[self.part*3:self.part*3+3]):
-                label(10,54+i*21,line,15,'white' if not i else '#c6c6c9',not i)
-            if pages>1:label(10,117,f'Ещё  {self.part+1}/{pages}',13,'#c6c6c9')
+                text(12,58+24*i,line,16,'white' if not i else '#bfc0c6',not i)
+            if pages>1:
+                for i in range(min(pages,16)):
+                    x=160+8*i-4*(min(pages,16)-1)
+                    d.ellipse((x-2,122,x+2,126),fill='white' if i==self.part else '#535457')
         else:
-            msg='Ошибка чтения' if self.failed else 'Обновите журнал' if self.ids else 'Пока нет событий'
-            label(160,77,msg,18,'white',True,'mm')
-        n=len(self.ids)
-        if n:
-            label(310,117,f'{self.cursor+1:,} / {n:,}'.replace(',',' '),14,'white',True,'rm')
-            count=min(n,31)
-            for i in range(count):
-                x=12+round(295*i/max(1,count-1))
-                r=2 if i%5==0 else 1
-                d.ellipse((x-r,146-r,x+r,146+r),fill='#89898e')
-            x=12+round(self.cursor*295/max(1,n-1))
-            d.rounded_rectangle((x-5,132,x+5,161),5,fill='white')
+            text(160,88,'Ошибка чтения' if self.failed else 'Пока нет событий',17,'#bfc0c6',anchor='mm')
+        if self.ids:
+            for i in range(31):
+                x=10+i*10;r=5 if i%5==0 else 2
+                d.rounded_rectangle((x-1,150-r,x+1,150+r),1,fill='#89898e')
+            x=10+round(300*self.cursor/max(1,len(self.ids)-1))
+            d.rounded_rectangle((x-4,135,x+4,165),4,fill='white')
         return img

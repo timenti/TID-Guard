@@ -102,9 +102,71 @@ from controls import Controls
 from touch_ui import slide_frame
 from editor import Editor,LABELS,STANDARD
 
+def account_menu(peer,ui,touch,display,nav,user=None):
+    from touch_ui import choose_row,confirm
+    position={}
+    last=0
+    def pulse():
+        nonlocal last
+        if time.monotonic()-last>.65:
+            if not peer.call('pause').get('ok'):raise ApprovalError('panel_offline')
+            last=time.monotonic()
+    def choose(title,options):
+        return choose_row(nav,display,touch,ui,title,options,position=position,pulse=pulse,
+                          empty='Нет гостевых аккаунтов')
+    selected=user
+    while True:
+        pulse()
+        rows=peer.call('directory')['rows']
+        if selected is None:
+            selected=choose('Гости',[(r['id'],r['name'],'person','Постоянный гость' if r['enabled'] else 'Заблокирован') for r in rows])
+            if selected=='back':return
+        row=next((r for r in rows if r['id']==selected),None)
+        if row is None:
+            if user:return
+            selected=None;continue
+        title=row['name'].split('@')[0]
+        options=[('rights','Разрешения','settings','Панель KVM и Storage'),
+                 ('verify','Подтверждение входа','person','Нет' if row['auto'] else 'Да'),
+                 ('block','Заблокировать','ban','Аккаунт останется')] if row['enabled'] else [('restore','Разблокировать','person')]
+        options.append(('erase','Удалить аккаунт','trash','Без восстановления'))
+        action=choose(title,options)
+        if action=='back':
+            if user:return
+            selected=None;continue
+        extra={}
+        caption={'block':'Заблокировать вход?','restore':'Разблокировать?','erase':'Удалить аккаунт?'}.get(action)
+        if action=='verify':
+            answer=choose('Запрашивать свайп?',[(k,label,'person','Выбрано' if (k=='no')==row['auto'] else '')
+                         for k,label in [('yes','Да'),('no','Нет')]])
+            if answer=='back' or (answer=='no')==row['auto']:continue
+            extra=dict(tools=row['tools'],auto=answer=='no')
+            caption='Вход без свайпа?' if extra['auto'] else 'Вход со свайпом?'
+            action='tools'
+        if action=='rights':
+            ed=Editor(row,permissions=True)
+            nav.reset(('rights',selected),time.monotonic())
+            nav.last=time.monotonic();touch.rearm()
+            armed=nav.last+.18
+            while True:
+                pulse()
+                act=ed.step(nav,ui,1,display,touch,armed,.2)
+                if act:break
+            if act!='tools':continue
+            caption='Сохранить права?'
+            action='tools'
+            extra=dict(auto=row['auto'],tools=sorted(ed.draft))
+        if confirm(nav,display,touch,ui,caption,row['name'],action in ('restore','tools'),pulse):
+            if not peer.call(action,id=row['id'],version=row['version'],**extra).get('ok'):
+                display.show(ui.notice('Данные изменились',()));time.sleep(.8)
+            if action=='erase':
+                if user:return
+                selected=None
+
 def run(peer,ui,touch,display):
     with Controls() as nav:
         directory='--accounts' in sys.argv
+        if directory:return account_menu(peer,ui,touch,display,nav)
         mode='accounts' if directory else 'listen'
         info={}
         idx=part=section=0
