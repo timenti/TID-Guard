@@ -135,7 +135,10 @@ def check(root,device=True):
             assert packet['op']=='sessions'
             return dict(ok=True,session=owner)
         route=iter([('Сеансы','session1'),('Owner','account'),('Владелец','back'),('Owner','back'),('Сеансы','back')])
-        loop._sessions(Pad(),NS(_rpc=session_rpc),display,None,ui)
+        with patch.dict(sys.modules),patch.object(sys,'path',[p for p in sys.path if p!=str(root.resolve())]):
+            for mod in ('device_panel','desk','tid_home','guard_history'):
+                sys.modules.pop(mod,None)
+            loop._sessions(Pad(),NS(_rpc=session_rpc),display,None,ui)
         assert next(route,None) is None
     import local_cards
     from PIL import ImageDraw

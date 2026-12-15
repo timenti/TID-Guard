@@ -16,22 +16,22 @@
 
 ## 1　Запустите мост
 
-В терминале NanoKVM выполните блок целиком. Он скачает [архив 0.6.0](https://github.com/timenti/TID-Guard/releases/download/v0.6.0/tid-guard-0.6.0.tar.gz) и [SHA256SUMS](https://github.com/timenti/TID-Guard/releases/download/v0.6.0/SHA256SUMS), проверит архив до распаковки и затем сверит файлы по манифесту. Нужны `curl`, `awk`, `sha256sum`, `tar` и Python 3.
+В терминале NanoKVM выполните блок целиком. Он скачает [архив 0.7.0](https://github.com/timenti/TID-Guard/releases/download/v0.7.0/tid-guard-0.7.0.tar.gz) и [SHA256SUMS](https://github.com/timenti/TID-Guard/releases/download/v0.7.0/SHA256SUMS), проверит архив до распаковки и затем сверит файлы по манифесту. Нужны `curl`, `awk`, `sha256sum`, `tar` и Python 3.
 
 ```sh
 (
   set -eu
-  mkdir -m 700 tid-release-0.6.0
-  cd tid-release-0.6.0
-  release=https://github.com/timenti/TID-Guard/releases/download/v0.6.0
-  archive=tid-guard-0.6.0.tar.gz
+  mkdir -m 700 tid-release-0.7.0
+  cd tid-release-0.7.0
+  release=https://github.com/timenti/TID-Guard/releases/download/v0.7.0
+  archive=tid-guard-0.7.0.tar.gz
   curl -fL "$release/$archive" -o "$archive"
   curl -fL "$release/SHA256SUMS" -o SHA256SUMS
   awk -v file="$archive" '$2 == file { print }' SHA256SUMS | sha256sum -c -
   tar -xzf "$archive"
-  cd TID-Guard-0.6.0
+  cd TID-Guard-0.7.0
   python3 tools/bundle.py --check
-) && cd tid-release-0.6.0/TID-Guard-0.6.0
+) && cd tid-release-0.7.0/TID-Guard-0.7.0
 ```
 
 Дождитесь успешной проверки манифеста. Прочитайте `install.sh`. В терминале администратора **на KVM** выполните одну команду.

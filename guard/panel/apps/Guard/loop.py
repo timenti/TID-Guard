@@ -33,6 +33,22 @@ def sessions(client, display, touch, ui, *, guard=False):
     with Controls() as nav:
         return _sessions(nav,client,display,touch,ui,guard=guard)
 
+def owner_profile(client,display,touch,nav,ui):
+    # Sessions also runs as a standalone User APP, without the launcher imports.
+    import sys,importlib.util
+    from pathlib import Path
+    from types import SimpleNamespace
+    root=Path(__file__).resolve().parents[2]
+    if str(root) not in sys.path:sys.path.insert(1,str(root))
+    if 'tid_home' not in sys.modules:
+        spec=importlib.util.spec_from_file_location('tid_home',root/'main.py')
+        home=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(home)
+        sys.modules['tid_home']=home
+    from device_panel import directory
+    directory(SimpleNamespace(client=client),display,touch,nav,ui,'owner')
+
+
 def _sessions(nav,client,display,touch,ui,*,guard=False):
     from touch_ui import choose_row,confirm
     positions={}
@@ -77,9 +93,7 @@ def _sessions(nav,client,display,touch,ui,*,guard=False):
             if act=='back':break
             if act=='account':
                 if s['role']=='owner':
-                    from device_panel import directory
-                    from types import SimpleNamespace
-                    directory(SimpleNamespace(client=client),display,touch,nav,ui,'owner')
+                    owner_profile(client,display,touch,nav,ui)
                 elif s.get('account_id'):
                     from pathlib import Path
                     import runpy

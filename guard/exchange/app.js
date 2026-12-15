@@ -978,7 +978,7 @@ async function renderDevices(fields,config) {
       setup.append(icon(windows?'laptop':'mobile','product'),el('strong',windows?'1. Установите Tid Drive':'Подключите iPhone'));
       if(windows){
         const download=el('a','Скачать для Windows','drive-download');
-        download.href='https://github.com/timenti/TID-Guard/releases/download/v0.6.0/TIDDrive.exe';
+        download.href='https://github.com/timenti/TID-Guard/releases/download/v0.7.0/TIDDrive.exe';
         download.target='_blank';download.rel='noopener noreferrer';
         download.prepend(icon('download'));
         setup.append(note('Откройте TIDDrive.exe на ноутбуке и нажмите «Установить».'),download);

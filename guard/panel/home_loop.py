@@ -58,7 +58,7 @@ def run(focus,desk,nav,display,touch,sleeping):
             if desk.log:
                 desk.log=False
                 desk.rows=[]
-                focus=3
+                focus=-1
         if desk.log and not desk.card and not sleeping:
             if journal is None:
                 journal=Timeline(FILE)
@@ -217,7 +217,7 @@ def run(focus,desk,nav,display,touch,sleeping):
             selected=desk.pick(action)
             if selected is not None:return selected
             if waslog and not desk.log:
-                focus=3
+                focus=-1
                 desk.rows=[]
             elif not waslog:focus=-1
             last=None
