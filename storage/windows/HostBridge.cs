@@ -326,14 +326,62 @@ namespace PortableKVM {
             }
             using (Guard g = new Guard(this, path)) { Entry e = Register(path, g.Final.Value); lock (indexGate) SaveIndex(); return Public(e); }
         }
+        // A temporary folder must be private from its first instant. Do not
+        // request WRITE_OWNER on user volumes. A normal creator can secure
+        // its own directory even where Windows denies ownership changes.
+        static bool PrivateWorkspaceAcl(DirectorySecurity acl, SecurityIdentifier user, SecurityIdentifier system) {
+            if (!acl.AreAccessRulesProtected || !user.Equals(acl.GetOwner(typeof(SecurityIdentifier)))) return false;
+            bool ownerRule = false, systemRule = false;
+            foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier))) {
+                if (rule.IsInherited || rule.AccessControlType != AccessControlType.Allow ||
+                    rule.FileSystemRights != FileSystemRights.FullControl || rule.PropagationFlags != PropagationFlags.None ||
+                    rule.InheritanceFlags != (InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit)) return false;
+                if (user.Equals(rule.IdentityReference)) ownerRule = true;
+                else if (system.Equals(rule.IdentityReference)) systemRule = true;
+                else return false;
+            }
+            return ownerRule && systemRule;
+        }
+        void PrepareWorkspace(string path, bool hidden) {
+            string phase = "create";
+            try {
+                SecurityIdentifier user = WindowsIdentity.GetCurrent().User, system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+                DirectorySecurity security = new DirectorySecurity();
+                security.SetAccessRuleProtection(true, false);
+                foreach (SecurityIdentifier sid in new[] { user, system })
+                    security.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                using (Guard parent = new Guard(this, path, true, false, true)) {
+                    if (!parent.Final.HasValue) Directory.CreateDirectory(parent.Full, security);
+                    using (Guard entry = new Guard(this, path, false, false, true)) {
+                        if (!Native.IsDirectory(entry.Final.Value)) throw new BridgeError("unsafe_path", "Transfer workspace is not a directory.");
+                        phase = "verify";
+                        DirectorySecurity actual = Directory.GetAccessControl(entry.Full);
+                        if (!user.Equals(actual.GetOwner(typeof(SecurityIdentifier))))
+                            throw new BridgeError("access_denied", "Windows workspace belongs to a different account.");
+                        if (!PrivateWorkspaceAcl(actual, user, system)) {
+                            // Only repair a previously interrupted, empty workspace
+                            // owned by this user. Never modify a foreign directory.
+                            if (Directory.EnumerateFileSystemEntries(entry.Full).Any())
+                                throw new BridgeError("access_denied", "Windows workspace permissions do not match.");
+                            phase = "protect";
+                            Directory.SetAccessControl(entry.Full, security);
+                            if (!PrivateWorkspaceAcl(Directory.GetAccessControl(entry.Full), user, system))
+                                throw new BridgeError("access_denied", "Windows workspace protection could not be verified.");
+                        }
+                        phase = "hide";
+                        if (hidden && (entry.Final.Value.Attributes & (uint)FileAttributes.Hidden) == 0)
+                            File.SetAttributes(entry.Full, File.GetAttributes(entry.Full) | FileAttributes.Hidden);
+                    }
+                }
+            } catch (UnauthorizedAccessException) {
+                throw new BridgeError("access_denied", "Windows denied transfer folder operation (" + phase + ").");
+            }
+        }
         string MakeWorkspace(string parent, string uid, string category) {
             string work = Join(parent, Workspace);
-            using (Guard g = new Guard(this, work, true, false, true)) {
-                if (g.Final.HasValue && !Native.IsDirectory(g.Final.Value)) throw new BridgeError("unsafe_path", "Transfer workspace is not a directory.");
-                J.PrivateDirectory(g.Full); File.SetAttributes(g.Full, File.GetAttributes(g.Full) | FileAttributes.Hidden);
-            }
+            PrepareWorkspace(work, true);
             string target = Join(work, category + "-" + uid);
-            using (Guard g = new Guard(this, target, true, false, true)) { J.PrivateDirectory(g.Full); }
+            PrepareWorkspace(target, false);
             return target;
         }
         void DeletePrivate(string relative) {
@@ -917,6 +965,30 @@ namespace PortableKVM {
                 Dictionary<string, object> config = J.Obj("host_id", J.Id(), "state_directory", state, "exclude_paths", new[] { state });
                 Dictionary<string, object> root = J.Obj("id", "test", "label", "Test", "path", volume, "volumeSerial", Native.Serial(volume), "writable", true);
                 Disk disk = new Disk(config, root, J.Id()); string actor = "selftest"; byte[] payload = new byte[131071]; new Random(7102).NextBytes(payload);
+                string probe = prefix + "/workspace-check";
+                disk.Rpc("mkdir", J.Obj("path", probe));
+                string privatePath = disk.Absolute(probe + "/" + disk.Workspace);
+                Directory.CreateDirectory(privatePath);
+                DirectorySecurity inherited = Directory.GetAccessControl(privatePath);
+                inherited.SetAccessRuleProtection(false, true); Directory.SetAccessControl(privatePath, inherited);
+                Assert(!Directory.GetAccessControl(privatePath).AreAccessRulesProtected, "fixture should inherit");
+                string marker = Path.Combine(privatePath, "keep.txt");
+                File.WriteAllText(marker, "keep");
+                bool refused = false;
+                try { disk.Rpc("begin_path", J.Obj("actor", actor, "request_id", "occupied", "path", probe + "/nested.txt", "size", payload.Length, "sha256", Hash(payload))); }
+                catch (BridgeError ex) { refused = ex.Code == "access_denied"; }
+                Assert(refused && File.ReadAllText(marker) == "keep" && !Directory.GetAccessControl(privatePath).AreAccessRulesProtected, "occupied workspace changed");
+                File.Delete(marker);
+                passed.Add("nonempty inherited workspace remains untouched");
+                byte[] sample = new byte[127];
+                var tiny = J.Map(disk.Rpc("begin_path", J.Obj("actor", actor, "request_id", "nested", "path", probe + "/nested.txt", "size", sample.Length, "sha256", Hash(sample))));
+                Assert(Directory.GetAccessControl(privatePath).AreAccessRulesProtected, "incomplete workspace still inherits");
+                string nested = J.Str(tiny, "id");
+                disk.Append(J.Obj("uid", nested, "actor", actor, "offset", 0), sample);
+                disk.Rpc("commit", J.Obj("uid", nested, "actor", actor));
+                Assert(J.Str(Wait(disk, nested, actor), "state") == "committed", "nested upload");
+                Assert(File.ReadAllBytes(Path.Combine(data, "workspace-check", "nested.txt")).SequenceEqual(sample), "nested bytes");
+                passed.Add("protect interrupted workspace and upload inside a new folder");
                 string path = prefix + "/unicode-\u0442\u0435\u0441\u0442.txt";
                 Dictionary<string, object> begin = J.Map(disk.Rpc("begin_path", J.Obj("actor", actor, "request_id", "native-1", "path", path, "size", payload.Length, "sha256", Hash(payload)))); string uid = J.Str(begin, "id");
                 byte[] first = payload.Take(65536).ToArray(), second = payload.Skip(65536).ToArray();
