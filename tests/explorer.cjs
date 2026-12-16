@@ -28,7 +28,11 @@ await p.addInitScript(()=>{
  if(window.online)for(let d of ['C','D'])result.volumes.push(volume(host+d.toLowerCase(),d+':','host',{computer:'HOME-PC',host_label:'Windows PC',disk_label:d,folders:d==='C'?{desktop:'Users/test/Desktop',downloads:'Users/test/Downloads',documents:'Users/test/Documents',pictures:'Users/test/Pictures'}:{}}));
  if(url.pathname.endsWith('/devices')){
  const r=JSON.parse(o.body);
- if(r.action==='list')Object.assign(result,{volumes:{builtin:'Память KVM',sd:'SD-карта'},devices:[],events:[],legacy:true});
+ if(r.action==='list')Object.assign(result,{volumes:{builtin:'Память KVM',sd:'SD-карта',...window.fixtureVolumes},devices:[],events:[],legacy:true});
+ else if(r.action==='edit'){
+   window.fixtureEdit=r;
+   Object.assign(result,{code:'010101',until:Math.floor(Date.now()/1000)+60,server_time:Math.floor(Date.now()/1000)});
+ }
  else if(r.action==='create'){
    (window.fixtureRequests??=[]).push(r);
    window.fixtureDevice={id:'example'+window.fixtureRequests.length,state:r.kind==='windows'?'pair':'pending',until:Math.floor(Date.now()/1000)+(r.kind==='windows'?120:60)};
@@ -100,6 +104,41 @@ await click('#manage-devices');
 await p.locator('.device-description').waitFor();
 await p.getByText('TPM подтверждён',{exact:false}).waitFor();
 await shot('mydevices');
+await p.evaluate(()=>{
+  const host='host_'+'a'.repeat(32)+'_';
+  window.fixtureVolumes={[host+'v2'+'1'.repeat(24)]:'HOME-PC / C',[host+'v2'+'2'.repeat(24)]:'HOME-PC / D'};
+  window.fixtureDevice.volumes=['builtin','sd',host+'c@'+'a'.repeat(32),host+'d@'+'b'.repeat(32)];
+});
+await click('.device-tools button:last-child');
+await p.locator('.device-scope summary').click();
+await p.getByText('Нужно заново выбрать диски ПК.').waitFor();
+assert.doesNotMatch(await p.locator('.device-scope').innerText(),/host_|Диск не в сети/);
+await p.getByRole('button',{name:'Настроить',exact:true}).click();
+const disks=p.getByRole('group',{name:'Диски',exact:true});
+assert.doesNotMatch(await p.locator('.tid-devices').innerText(),/Microsoft Pluton|host_/);
+assert.equal(await disks.getByRole('checkbox').count(),4);
+assert.doesNotMatch(await disks.innerText(),/host_|@/);
+for(const name of ['HOME-PC / C','HOME-PC / D']){
+ const box=disks.getByRole('checkbox',{name});
+ assert.equal(await box.isChecked(),false);
+ await box.check();
+}
+await shot('disk-migration');
+await click('.tid-devices .main-action');
+await p.waitForFunction(()=>window.fixtureEdit);
+assert.deepEqual(await p.evaluate(()=>fixtureEdit.volumes),await p.evaluate(()=>['builtin','sd',...Object.keys(fixtureVolumes)]));
+assert.deepEqual(await p.evaluate(()=>fixtureEdit.rights),['download']);
+const offline=await p.evaluate(()=>{
+ const [c,d]=Object.keys(fixtureVolumes);
+ const offline=deviceDisks({[c]:'HOME-PC / C'},['sd',c,d]);
+ const stable=deviceDisks(fixtureVolumes,[c,d]);
+ if(stable.expired||Object.keys(stable.choices).length!==2)throw Error('unexpected disk migration');
+ const legacy='host_'+'a'.repeat(32)+'_c@'+'b'.repeat(32);
+ if(deviceDisks({[legacy]:'HOME-PC / C'},[legacy]).choices[legacy]!=='HOME-PC / C')throw Error('live legacy drive missing');
+ window.fixtureVolumes={};
+ return [offline.choices[d],offline.choices.sd,offline.expired];
+});
+assert.deepEqual(offline,['Диск ПК · не в сети','SD-карта · не в сети',false]);
 await click('button[data-view="connections"]');
 await click('#connect-iphone');
 await click('.tid-devices .main-action');

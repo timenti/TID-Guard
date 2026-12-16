@@ -852,6 +852,26 @@ async function loadLinks(){
   }
 }
 let nextDevice=null;
+// Keep the grant key private to the form. A legacy @generation that is
+// no longer advertised cannot identify a replacement disk by its letter.
+function deviceDisks(available,selected=[]) {
+  const choices=Object.create(null);
+  const offline=[];
+  let expired=false;
+  for(const [key,label] of Object.entries(available)){
+    const name=typeof label==='string'?label.trim():'';
+    choices[key]=name&&!/^host_[a-f0-9]{32}_/i.test(name)?name:'Диск ПК';
+  }
+  for(const key of selected){
+    if(Object.hasOwn(choices,key))continue;
+    if(/^host_.*@[a-f0-9]{32}$/i.test(key)){expired=true;continue;}
+    if(key==='sd')choices[key]='SD-карта · не в сети';
+    else if(key==='builtin')choices[key]='Память KVM · не в сети';
+    else offline.push(key);
+  }
+  offline.forEach((key,i)=>{choices[key]='Диск ПК'+(offline.length>1?' '+(i+1):'')+' · не в сети';});
+  return {choices,expired};
+}
 async function deviceSetup(kind){
   nextDevice=kind;state.s3=null;
   await navigate('phone','',{volume:'builtin',generation:null});
@@ -1001,9 +1021,9 @@ async function renderDevices(fields,config) {
       const title=el('label','Название устройства','device-name');
       title.append(name);box.append(title);
     }
-    const extra=el('details',undefined,'guide');
-    extra.open=!!old;extra.append(el('summary',old?'Изменить права':'Диски и права'));
-    if(kind==='windows'){
+    const extra=el(old?'div':'details',undefined,'guide');
+    if(!old)extra.append(el('summary','Диски и права'));
+    if(kind==='windows'&&!old){
       box.append(note('Нужен Microsoft Pluton на AMD. При привязке подтвердите запрос Windows, затем сверяйте код на KVM.'));
     }
     const grid=el('div',undefined,'access-grid');extra.append(grid);
@@ -1015,10 +1035,12 @@ async function renderDevices(fields,config) {
       });
       group.className='device-choices';grid.append(group);return ()=>inputs.filter(c=>c.checked).map(c=>c.value);
     }
-    const volumes=checks('Диски',{...Object.fromEntries((old?.volumes||[]).map(v=>[v,v])),...data.volumes},old?.volumes||['builtin']);
+    const disks=deviceDisks(data.volumes,old?.volumes);
+    if(disks.expired)extra.insertBefore(note('Старая привязка истекла. Выберите диски ПК заново.'),grid);
+    const volumes=checks('Диски',disks.choices,old?.volumes||['builtin']);
     const rights=checks('Разрешения',state.owner?labels:Object.fromEntries(Object.entries(labels).filter(([id])=>data.ceiling?.includes(id))),old?.rights||['download']);
     grid.append(note('Для замены файла нужны загрузка и удаление.'));
-    if(old)box.append(note('Доступ приостановится до подтверждения на KVM.'));
+    if(old)box.append(note('После сохранения доступ приостановится до подтверждения на KVM.'));
     const actions=el('div',undefined,'pair-actions');
     box.append(extra,actions);actions.append(
       button(old?'Сохранить':kind==='windows'?'Получить код':'Подключить',async()=>{
@@ -1053,7 +1075,12 @@ async function renderDevices(fields,config) {
     const title=el('div',undefined,'device-title');title.append(el('strong',row.name),status);
     description.append(title,note([mode,row.ip,row.last_seen?new Date(row.last_seen*1000).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):''].filter(Boolean).join(' · ')));
     const scope=el('details',undefined,'device-scope');
-    scope.append(el('summary','Диски и права'),note(row.volumes.map(x=>data.volumes[x]||'Диск не в сети').join(', ')),note(row.rights.map(x=>labels[x]).join(', ')||'Просмотр списка'));
+    const disks=deviceDisks(data.volumes,row.volumes);
+    const granted=row.volumes.map(x=>disks.choices[x]).filter(Boolean);
+    scope.append(el('summary','Диски и права'));
+    if(granted.length)scope.append(note(granted.join(', ')));
+    if(disks.expired)scope.append(note('Нужно заново выбрать диски ПК.'));
+    scope.append(note(row.rights.map(x=>labels[x]).join(', ')||'Просмотр списка'));
     description.append(scope);
     card.append(icon(row.kind==='phone'?'mobile':'laptop','product'),description,controls);
     function paint(){
