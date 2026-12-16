@@ -246,12 +246,13 @@ flowchart LR
     Home --> Clients["Устройства"]
     Home --> Accounts["Аккаунты"]
     Home --> Log["Журнал · дата и шкала"]
-    Accounts --> Owner["Владелец"] --> Hosts["Мои ПК · физические подключения"]
+    Accounts --> Owner["Владелец"] --> Guide["Как восстановить пароль Guard или 2FA"]
+    Clients --> Hosts["ПК по USB"] --> Local["Имя ПК и локальные записи Windows"]
     Accounts --> Guests["Гостевые аккаунты"]
     Sessions -->|карточка| Accounts
     Sessions -->|отключить один или все| Review["Подтверждение на KVM"]
     Guests --> Review
-    Clients --> FileClients["Компьютеры и телефоны"]
+    Clients --> FileClients["Доступ к файлам · TID Drive и телефоны"]
     FileClients --> Disks["Диски и права"] -->|сохранить права одного тома| Socket
     FileClients -->|блокировка или отзыв| Review
     Clock -->|стрелки| Transfer["Файл, путь и ход операции"]

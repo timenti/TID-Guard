@@ -229,7 +229,7 @@ def accounts(host, display, touch, nav, screen, *, initial=''):
         new=book.raw is None
         if new:
             im,d=header(screen,'Защита записей')
-            d.text((160,61),'Задайте пароль для записей',anchor='mm',fill='white',font=screen.face(17,False))
+            d.text((160,61),'Отдельный пароль для записей',anchor='mm',fill='white',font=screen.face(17,False))
             d.text((160,89),'От 12 символов · Без восстановления',anchor='mm',fill='#aaaab3',font=screen.face(14,False))
             actions=[('back',BACK),('go',FULL)]
             button(screen,d,FULL,'Продолжить',primary=True)
@@ -255,10 +255,10 @@ def accounts(host, display, touch, nav, screen, *, initial=''):
         new=index==len(book.rows)
         item=dict(login='',password='') if new else dict(book.rows[index])
         while True:
-            buttons=[('login','Логин   ·   '+(item['login'] or 'Введите имя')),
+            buttons=[('login','Имя   ·   '+(item['login'] or 'Имя пользователя')),
                      ('password','Пароль   ·   '+('••••••••' if item['password'] else 'Введите пароль')),
                      ('save','Сохранить')]
-            result=menu('Аккаунт Windows',buttons)
+            result=menu('Вход в Windows',buttons)
             if result=='back':return
             if result=='save':
                 if not item['login'] or not item['password']:
@@ -273,7 +273,7 @@ def accounts(host, display, touch, nav, screen, *, initial=''):
                 if book.secret is None and not unlock():continue
                 book.save(updated)
                 return
-            value=enter('Логин' if result=='login' else 'Пароль Windows',result=='password',
+            value=enter('Имя пользователя' if result=='login' else 'Пароль Windows',result=='password',
                         item['login'] if result=='login' else '')
             if value is not None:item[result]=value
 
@@ -286,10 +286,13 @@ def accounts(host, display, touch, nav, screen, *, initial=''):
             return value
         book=Notebook(host['id'])
         if book.raw is not None and not unlock():return
+        if not book.rows:
+            card(0)
+            if not book.rows:return
         page=0
         while True:
             entries=[(str(i),r['login']) for i,r in enumerate(book.rows)]
-            if len(entries)<8:entries.append(('new','Добавить аккаунт'))
+            if len(entries)<8:entries.append(('new','Добавить запись'))
             page=min(page,(len(entries)-1)//2)
             buttons=entries[page*2:page*2+2]
             if len(entries)>2:buttons.append(('next','Дальше  ›'))

@@ -126,7 +126,7 @@ def check(root,device=True):
         return dict(ok=True)
     assert d.buttons()[2][0]=='accounts'
     with patch.object(device_panel,'manage') as manager:
-        picks=iter(['windows','unique','back','back'])
+        picks=iter(['files','windows','unique','back','back','back'])
         class Pad:
             def __init__(self):self.visible=False
             def reset(self,*a):self.given=False
@@ -144,7 +144,7 @@ def check(root,device=True):
             return dict(ok=True,clients=[dict(row,id='unique',connected=True)])
         device_panel.directory(NS(client=NS(_rpc=clients)),display,NS(rearm=lambda:None),Pad(),ui)
         assert manager.call_args.kwargs==dict(selected='unique')
-        picks=iter(['owner','hosts','back','back','guests'])
+        picks=iter(['owner','back','guests'])
         def empty_hosts(packet):
             assert packet['action']=='hosts'
             return dict(ok=True,hosts=[])
@@ -153,17 +153,32 @@ def check(root,device=True):
     def host_data(packet):
         assert packet['action']=='hosts'
         return dict(ok=True,hosts=[dict(id='usb',name='Home PC',alias='',disks=['C','D'])])
-    route=iter([('Владелец','hosts'),('Мои ПК','0'),('Home PC','back'),('Мои ПК','back'),('Владелец','back')])
+    profile_frames={}
+    route=iter([('Устройства','hosts'),('ПК по USB','0'),('Home PC','back'),('ПК по USB','back'),('Устройства','back')])
     def select(nav,display,touch,ui,title,rows,**kw):
         name,pick=next(route)
         assert title==name
+        profile_frames[title]=touch_ui.menu_frame(ui,title,rows,tool=kw.get('tool'))[0]
         if name=='Home PC':assert [r[0] for r in rows]==['names','alias']
-        if name=='Устройства':assert [r[0] for r in rows]==['windows','phone']
+        if name=='Устройства':assert [r[0] for r in rows]==['hosts','files']
+        if name=='Владелец':assert [r[0] for r in rows]==['password','factor']
         assert pick=='back' or any(r[0]==pick for r in rows)
         return pick
     with patch.object(touch_ui,'choose_row',select):
-        device_panel.directory(NS(client=NS(_rpc=host_data)),display,None,Pad(),ui,'owner')
+        device_panel.directory(NS(client=NS(_rpc=host_data)),display,None,Pad(),ui)
         assert next(route,None) is None
+        route=iter([('Устройства','files'),('Доступ к файлам','back'),('Устройства','back')])
+        device_panel.directory(NS(client=NS(_rpc=clients)),display,None,Pad(),ui)
+        assert next(route,None) is None
+        route=iter([('Владелец','password'),('Владелец','factor'),('Владелец','back')])
+        class GuidePad:
+            def reset(self,*args,**kw):pass
+            def action(self,display,touch,gesture,keys,screen,view,image,*args):
+                assert image.size==(320,172) and list(dict(keys))==['back','done']
+                profile_frames[view[1]]=image
+                return 'done'
+        device_panel.directory(NS(),display,NS(rearm=lambda:None),GuidePad(),ui,'owner')
+        assert next(route,None) is None and {'password','factor'}<=profile_frames.keys()
         route=iter([('Устройства','back')])
         device_panel.directory(NS(client=NS(_rpc=clients)),display,None,Pad(),ui)
         assert next(route,None) is None
@@ -198,7 +213,8 @@ def check(root,device=True):
                 local_cards.accounts(target,display,NS(rearm=lambda:None),pad,ui)
             assert not list(pad.choices)
         factory=local_cards.Notebook
-        interact(['new','login','a','b','c','save','password','layout','p','save','save','go']+pin+pin+['back'])
+        interact(['back'])
+        interact(['login','a','b','c','save','password','layout','p','save','save','go']+pin+pin+['back'])
         interact(pin+['0','edit','password','c','d','save','save','back'])
         record=factory(target['id'],Path(cards)/'data')
         record.open(''.join(pin[:-1]))
@@ -208,6 +224,11 @@ def check(root,device=True):
             sheet=Image.new('RGB',(968,348),'#333')
             for n,i in enumerate((0,1,3,4,5,6)):sheet.paste(card_frames[i],(324*(n%3),176*(n//3)))
             sheet.save(Path(tempfile.gettempdir())/'TID-local-cards.png')
+            preview=Image.new('RGB',(968,524),'#454549')
+            keyboard=local_cards.keyboard_frame(0,False,'Пароль Windows','',True,ui.face)[0]
+            for n,im in enumerate([profile_frames[x] for x in ('Устройства','ПК по USB','Home PC','Доступ к файлам','Владелец','password')]+[card_frames[0],keyboard,profile_frames['factor']]):
+                preview.paste(im,(324*(n%3),176*(n//3)))
+            preview.save(Path(tempfile.gettempdir())/'TID-usb-menu.png')
     inputs=iter([[(100,85)],[(186,60)],[(245,22)],[(42,100),(154,100),(260,100),(290,100)],
                  [(40,140)],[(150,100)],[(276,22)]])
     def read(*args):

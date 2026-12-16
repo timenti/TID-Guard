@@ -10,6 +10,25 @@ from touch_ui import (BACK, PRIMARY, SECONDARY, SAVE, button, deadline_line, edi
 LABELS={'rights':'Сохранить','approve':'Разрешить','block':'Блокировать','revoke':'Забыть','reject':'Отказать'}
 RIGHTS={'download':'Скачать','upload':'Записать','delete':'Удалить','mkdir':'Папки'}
 MODES={'confirm':'Свайп на KVM','auto':'iPhone · S3'}
+DEVICE_GROUPS=[('hosts','ПК по USB','pc','К нему подключена KVM'),
+               ('files','Доступ к файлам','devices','TID Drive и телефоны')]
+OWNER_HELP={'password':('Пароль Guard','Забыли пароль?','key'),
+            'factor':('Код 2FA','Нет доступа к 2FA?','phone')}
+
+
+def recovery_guide(nav,display,touch,screen,kind):
+    from touch_ui import FULL, alert_frame, check_alert
+    title,link,_=OWNER_HELP[kind]
+    touch.rearm()
+    view=('recovery',kind)
+    start=time.monotonic()
+    nav.reset(view,start,delay=.16)
+    gesture=Gesture(start+.16)
+    image=alert_frame(screen,title,'На сайте нажмите','«'+link+'»','Понятно')
+    while time.monotonic()-start<60:
+        check_alert(nav)
+        if nav.action(display,touch,gesture,[('back',BACK),('done',FULL)],screen,view,image,.25,False):return
+        image=None
 
 
 def permission_summary(draw,rights):
@@ -40,7 +59,7 @@ def directory(desk,display,touch,nav,screen,section='devices'):
     def profile(host):
         while True:
             label=host['alias'] or host['name']
-            action=choose(label,[('names','Аккаунты Windows','person'),('alias','Изменить имя','edit','Только подпись на KVM')])
+            action=choose(label,[('names','Вход в Windows','key','Имя и пароль на KVM'),('alias','Имя ПК','edit','Только подпись на KVM')])
             if action=='back':return
             from local_cards import accounts, edit_alias
             if action=='names':
@@ -54,43 +73,53 @@ def directory(desk,display,touch,nav,screen,section='devices'):
     def hosts_menu():
         while True:
             hosts=call('hosts')['hosts']
-            pick=choose('Мои ПК',[(str(i),r['alias'] or r['name'],'pc','У KVM' if r.get('disks') else 'Нет связи') for i,r in enumerate(hosts)])
+            pick=choose('ПК по USB',[(str(i),r['alias'] or r['name'],'pc','Подключён' if r.get('disks') else 'Нет связи') for i,r in enumerate(hosts)])
             if pick=='back':return
             index=int(pick)
             profile(hosts[index])
 
+    files=False
     try:
         while True:
             if section in ('accounts','owner'):
-                role='owner' if section=='owner' else choose('Аккаунты',[('owner','Владелец','person','Мой аккаунт'),('guests','Гости','person','Гостевые аккаунты')])
+                role='owner' if section=='owner' else choose('Аккаунты',[('owner','Владелец','person','Восстановление доступа'),('guests','Гости','person','Гостевые аккаунты')])
                 if role=='back':return
                 if role=='guests':return 'guests'
                 while True:
-                    item=choose('Владелец',[('hosts','Мои ПК','pc','Подключённые компьютеры')])
+                    item=choose('Владелец',[(k,title,icon,'Как восстановить') for k,(title,_,icon) in OWNER_HELP.items()])
                     if item=='back':break
-                    hosts_menu()
+                    recovery_guide(nav,display,touch,screen,item)
                 if section=='owner':return
                 continue
+            if not files:
+                category=choose('Устройства',DEVICE_GROUPS,('settings','settings'))
+                if category=='back':return
+                if category=='settings':
+                    manage(desk,display,touch,nav,screen,settings_only=True)
+                    continue
+                if category=='hosts':
+                    hosts_menu()
+                    continue
+                files=True
             rows=call('directory')['clients']
             def count(kind):
                 n=sum(1 for r in rows if r['kind']==kind and r['connected'])
                 return str(n)+' в сети' if n else 'Нет активных'
-            group=choose('Устройства',[('windows','Компьютеры','pc',count('windows')),('phone','Телефоны','phone',count('phone'))],('settings','settings'))
-            if group=='back':return
-            if group=='settings':
-                manage(desk,display,touch,nav,screen,settings_only=True)
+            group=choose('Доступ к файлам',[('windows','TID Drive','laptop',count('windows')),('phone','Телефоны','phone',count('phone'))])
+            if group=='back':
+                files=False
                 continue
             def clients(saved=False):
-                title='Сохранённые' if saved else ('Компьютеры' if group=='windows' else 'Телефоны')
+                title='Сохранённые' if saved else ('TID Drive' if group=='windows' else 'Телефоны')
                 while True:
                     subset=[r for r in call('directory')['clients'] if r['kind']==group]
                     items=[]
                     for r in subset:
                         if bool(r['connected'])==saved:continue
                         status='Заблокировано' if r['state']=='blocked' else 'В сети' if r['connected'] else 'Вне сети'
-                        if sum(t['name']==r['name'] for t in subset)>1:
-                            status+=' · '+(r['ip'] if r['ip'] and sum(t['ip']==r['ip'] for t in subset)==1 else r['id'][-4:])
-                        items.append((r['id'],r['name'],'pc' if group=='windows' else 'phone',status))
+                        if sum(t['name']==r['name'] and bool(t['connected'])==bool(r['connected']) for t in subset)>1:
+                            status+=' · '+(r['ip'] if r.get('ip') and r['ip']!='127.0.0.1' and sum(t.get('ip')==r['ip'] for t in subset)==1 else r['id'][-4:])
+                        items.append((r['id'],r['name'],'laptop' if group=='windows' else 'phone',status))
                     if not saved and any(not r['connected'] for r in subset):
                         items.append(('saved','Сохранённые','clock','Устройства вне сети'))
                     choice=choose(title,items)

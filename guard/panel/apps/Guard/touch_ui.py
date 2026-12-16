@@ -122,6 +122,10 @@ def glyph(d,icon,x,y,c='white'):
         d.ellipse((x-10,y-10,x+10,y+10),outline=c,width=2);path((-7,-7),(7,7))
     elif icon=='edit':
         path((-9,9),(-7,3),(5,-9),(10,-4),(-2,8),(-9,9))
+    elif icon=='key':
+        d.ellipse((x-1,y-11,x+11,y+1),outline=c,width=2)
+        path((1,-1),(-10,10),(-13,7))
+        path((-6,6),(-9,3))
     else:
         d.ellipse((x-5,y-10,x+5,y),outline=c,width=2)
         d.arc((x-10,y+2,x+10,y+19),180,360,fill=c,width=2)
