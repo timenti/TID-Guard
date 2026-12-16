@@ -140,8 +140,9 @@ def keyboard_frame(page, upper, prompt, value, masked, face):
     shown = '•'*min(len(value),13) if masked else value[-16:]
     shown = shown or prompt
     f = face(14,False)
-    while shown and f.getlength(shown)>178:
-        shown = shown[1:]
+    if not value and f.getlength(shown)>212:f=face(13,False)
+    while shown and f.getlength(shown)>212:
+        shown=shown[1:]
     d.text((65,16),shown,font=f,anchor='lm',fill='white' if value else '#c2c2ca')
     d.text((307,16),str(len(value)),font=face(12,False),anchor='rm',fill='#acacb0')
     keys.append(('back',(4,1,53,31)))
@@ -239,7 +240,7 @@ def accounts(host, display, touch, nav, screen, *, initial=''):
             if len(master)<12:
                 notice('Нужно от 12 символов')
                 return
-            repeat=enter('Повторите пароль защиты')
+            repeat=enter('Повторите пароль')
             if repeat is None:return
             if repeat!=master:
                 notice('Пароли различаются')

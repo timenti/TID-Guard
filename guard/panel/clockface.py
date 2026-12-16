@@ -45,7 +45,7 @@ def date_font():
     return ImageFont.truetype('C:/Windows/Fonts/segoeui.ttf' if os.name=='nt' else '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',18)
 def caption(n,device=False):
     if not n:return ''
-    forms=('устройство','устройства','устройств') if device else ('сессия','сессии','сессий')
+    forms=('устройство','устройства','устройств') if device else ('сеанс','сеанса','сеансов')
     index=2 if 11<=n%100<=14 else 0 if n%10==1 else 1 if 2<=n%10<=4 else 2
     return str(n)+' '+forms[index]
 
@@ -147,7 +147,7 @@ def transfer_frame(ui,row,multiple=False):
     im=Image.new('RGB',(320,172),'black')
     d=ImageDraw.Draw(im)
     d.rounded_rectangle((5,4,314,42),18,fill='#1b1c1f')
-    glyph(d,'phone' if row['device'] else 'person',28,23)
+    glyph(d,'devices' if row['device'] else 'person',28,23)
     d.text((53,22),short(ui,row['who'],220,16,True),anchor='lm',font=ui.face(16,True),fill='white')
     glyph(d,'right',292,23,'#b3b4ba')
     up=row['up']
@@ -165,7 +165,12 @@ def transfer_frame(ui,row,multiple=False):
     if multiple:
         d.rounded_rectangle((245,49,314,80),12,fill='#242427')
         d.text((280,64),'Все',anchor='mm',font=ui.face(14,True),fill='white')
-    d.text((80,91),short(ui,name,230,18,True),anchor='lm',font=ui.face(18,True),fill='white')
+    shown=short(ui,name,230,18,True)
+    stem,sep,suffix=name.rpartition('.')
+    if shown!=name and stem and sep and 1<=len(suffix)<=8:
+        width=230-ui.face(18,True).getlength(sep+suffix)
+        if width>60:shown=short(ui,stem,width,18,True)+sep+suffix
+    d.text((80,91),shown,anchor='lm',font=ui.face(18,True),fill='white')
     d.text((80,118),short(ui,folder,230,14),anchor='lm',font=ui.face(14),fill='#c5c6cb')
     d.rounded_rectangle((13,145,306,153),4,fill='#303136')
     if row['total']:

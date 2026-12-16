@@ -56,7 +56,7 @@ def check(root,device=True):
         samples=[timed(t,x) for t in (60,30,7,0)]
         for box in ((0,0,320,60),(0,149,320,172)):
             assert len({im.crop(box).tobytes() for im in samples})==1
-        counts=[sum(p>130 for p in im.crop((10,61,310,66)).convert('L').getdata()) for im in samples]
+        counts=[sum(p>130 for p in im.crop((10,61,310,66)).convert('L').tobytes()) for im in samples]
         assert counts[0]>counts[1]>counts[2]>counts[3]==0
     for purpose in ('owner_enroll','password_reset','owner_recover','guest_recover'):
         req=NS(purpose=purpose,email='test@example.org',match_code='123456')
@@ -226,7 +226,10 @@ def check(root,device=True):
     assert replies[0]['rights']==['download','upload']
     replies.clear()
     from clockface import caption,clock,layout
-    assert caption(11)=='11 сессий' and caption(22,True)=='22 устройства'
+    for n,form in ((1,'сеанс'),(2,'сеанса'),(5,'сеансов'),(11,'сеансов'),(14,'сеансов'),
+                   (21,'сеанс'),(22,'сеанса'),(25,'сеансов'),(111,'сеансов')):
+        assert caption(n)==str(n)+' '+form
+    assert caption(0)=='' and caption(22,True)=='22 устройства'
     for i in range(1,8):
         bars=[(x,w) for x,w in layout(i&1,i&2,i&4) if w]
         assert bars[0][0]+sum(bars[-1])==320
@@ -314,6 +317,20 @@ def check(root,device=True):
     d.pick('dismiss')
     d.update(None,dict(id=4,user='test',ip='192.0.2.1'),None,101)
     assert d.card and d.card[0]==2
+    # All alert kinds use the same return target. A dismissal is never approval.
+    for target in range(6):
+        for action in ('dismiss','show'):
+            alerts=desk.Desk()
+            if target==3:alerts.device_request='device'
+            if target>=4:alerts.queue[(target,'test')]=(('device','Событие','Ноутбук','Права изменены'),150)
+            alerts.update(NS(id='test',purpose='password_reset') if target==0 else None,
+                          dict(id=1,user='alex',ip='192.0.2.1') if target==2 else None,
+                          dict(at=99,ip='192.0.2.1') if target==1 else None,100)
+            assert alerts.card[0]==target and alerts.buttons()[0]==('dismiss',touch_ui.BACK)
+            assert alerts.paint(-1).size==(320,172)
+            expected=target if target<4 else ('activity','device','Права изменены')
+            assert alerts.pick(action)==(expected if action=='show' else None)
+            assert alerts.card is None
     from touch_ui import check_alert,ReturnHome
     draft=editor.Editor.visit()
     draft.choose('storage')

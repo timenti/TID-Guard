@@ -96,6 +96,11 @@ def glyph(d,icon,x,y,c='white'):
     elif icon in ('pc','session'):
         box(-11,-9,11,5);path((0,5),(0,9));path((-5,9),(5,9))
         if icon=='session':path((-7,-2),(-4,-2),(-2,-5),(1,1),(3,-2),(7,-2))
+    elif icon=='devices':
+        # The transfer feed identifies the binding but not its hardware type.
+        path((1,6),(-11,6),(-11,-9),(8,-9),(8,-5))
+        path((-4,7),(-4,10));path((-9,10),(0,10))
+        box(4,-2,12,11,2)
     elif icon=='laptop':
         box(-13,-10,13,7,3)
         path((-16,10),(-13,10),(13,10),(16,10))
@@ -179,7 +184,9 @@ def heading(ui,d,title,subtitle=None,icon=None):
             d.text((65,y),short(ui,label,width,size,bold),anchor='lm',font=ui.face(size,bold),fill=col)
         if icon:glyph(d,icon,292,23,'#d7d7da')
     else:
-        d.text((160,21),short(ui,title,204,18,True),anchor='mm',font=ui.face(18,True),fill='white')
+        size=18
+        while size>14 and ui.face(size,True).getlength(title)>204:size-=1
+        d.text((160,21),short(ui,title,204,size,True),anchor='mm',font=ui.face(size,True),fill='white')
 
 
 @lru_cache(maxsize=3)
@@ -233,7 +240,9 @@ def menu_frame(ui,title,rows,pos=0,tool=None,empty='Список пуст',focus
         d.rounded_rectangle(rect,14,fill='#1b1c1f')
         col='#ff948e' if icon in ('ban','trash','exit') else 'white'
         glyph(d,icon,31,y+28,col)
-        d.text((56,y+(18 if sub else 27)),short(ui,label,223,16,True),anchor='lm',font=ui.face(16,True),fill=col)
+        size=16
+        while size>14 and ui.face(size,True).getlength(label)>223:size-=1
+        d.text((56,y+(18 if sub else 27)),short(ui,label,223,size,True),anchor='lm',font=ui.face(size,True),fill=col)
         if sub:d.text((56,y+39),short(ui,sub,224,13),anchor='lm',font=ui.face(13),fill='#b6b7bd')
         glyph(d,'right',292,y+28,'#adb0b8')
     if len(rows)>2:

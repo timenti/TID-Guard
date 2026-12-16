@@ -42,7 +42,7 @@ def paint(ui,mode,row,progress,info,idx,count,lines,part,minutes=15,section=0,ma
         busy=info.get('busy') or info.get('blocked')
         img=ui.base('Доступ',accent=MUTED if busy else GREEN)
         ui.label((12,69),'Идёт проверка' if info.get('blocked') else 'Разовый вход занят' if busy else 'Ожидание запроса',20,WHITE,True)
-        ui.label((12,96),'Откройте защиту' if info.get('blocked') else 'По аккаунту войти можно' if busy else 'Оставьте этот экран открытым',16,MUTED)
+        ui.label((12,96),'Дождитесь завершения' if info.get('blocked') else 'По аккаунту войти можно' if busy else 'Оставьте этот экран открытым',16,MUTED)
         ui.button(BAR,'Гостевые аккаунты')
     elif mode=='settings':
         img=ui.base(f'Гость {idx+1} / {count}',True)
@@ -74,9 +74,11 @@ def paint(ui,mode,row,progress,info,idx,count,lines,part,minutes=15,section=0,ma
             ui.button(rect,text)
         ui.button(BAR,'Выбрать права',WHITE)
     elif mode=='mail':
-        img=ui.base(('Вход' if request.get('member') else 'Аккаунт')+f' · {section+1}/{len(mail)}',True)
+        img=ui.base('Вход гостя' if request.get('member') else 'Регистрация',subtitle=request['ip'])
         for n,line in enumerate(mail[section]):
             ui.label((10,63+n*24),line,17,WHITE,True)
+        from touch_ui import deadline_line
+        deadline_line(ui.draw,request['seconds'])
         ui.button(BAR,'Далее' if section+1<len(mail) else 'Разрешить вход' if request.get('member') else 'Разрешить регистрацию',WHITE)
     else:
         confirm=mode!='request'
@@ -186,7 +188,7 @@ def run(peer,ui,touch,display):
         editing={'accounts','settings','tools','block','restore','erase'}
         expiry=float("inf")
         def notify(ok,msg):
-            display.show(ui.notice(msg if ok else 'Данные изменились',('Доступ проверен' if ok else 'Повторите выбор',)))
+            display.show(ui.notice(msg if ok else 'Данные изменились',() if ok else ('Повторите выбор',)))
             time.sleep(.65)
         while True:
             now=time.monotonic()
@@ -345,7 +347,7 @@ def main():
         pass
     except (OSError,ValueError,KeyError,ApprovalError):
         if display:
-            display.show(ui.notice('Связь прервана',('Откройте «Гости» ещё раз',)))
+            display.show(ui.notice('Связь прервана',('Повторите попытку',)))
             time.sleep(2)
     finally:
         if peer: peer.close()

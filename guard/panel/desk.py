@@ -87,13 +87,15 @@ class Desk:
         self.live=s.get('total',1) if s else 0
         active={}
         if request:
-            active[0]=(request.id,'Нужна проверка','Откройте Guard','Сверьте запрос на экране')
+            purpose={'password_reset':'Сброс пароля','owner_enroll':'Регистрация владельца',
+                     'owner_recover':'Сброс 2FA','guest_recover':'Сброс 2FA гостя'}.get(getattr(request,'purpose',None),'Новый запрос')
+            active[0]=(request.id,'Подтверждение',purpose,'Проверьте данные запроса')
         if self.device_request:
             active[3]=(self.device_request,'Устройство','Новый запрос','Проверьте доступ')
         if s:
             active[2]=(s['id'],'Новый сеанс',s['user'],s['ip'])
         if notice and 0<=now-notice['at']<60:
-            active[1]=(notice['at'],'Гостевой запрос',str(ipaddress.ip_address(notice['ip'])),'Отказано · нужен новый запрос')
+            active[1]=(notice['at'],'Гостевой запрос',str(ipaddress.ip_address(notice['ip'])),'Нужен повторный запрос')
         if self.card:
             i,info,end=self.card
             if (i<4 and active.get(i)!=info) or end<=now:self.card=None
@@ -168,7 +170,9 @@ class Desk:
             i,(_,title,who,desc),end=self.card
             class Fonts:
                 face=staticmethod(font)
-            action=['Проверить','Ожидать запрос','Открыть сеансы','Открыть устройства','Открыть устройство','К источнику'][i]
+            action=['Проверить','Ждать повторного запроса','Открыть сеансы','Проверить',
+                    'Открыть журнал' if desc=='Доступ отозван' else 'Открыть устройство',
+                    'Открыть устройство' if self.card[1][0] else 'Открыть сеансы'][i]
             return alert_frame(Fonts,title,who,desc,action,f,i==1)
         else:
             lines=self.lines()

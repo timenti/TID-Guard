@@ -127,9 +127,9 @@ class Screen(Renderer):
     def session(self, s, pages, page, confirm, progress, state):
         if not s:
             img = self.base('Сеансы',accent=MUTED)
-            title,hint = {'pending':('Запрос в Guard','Откройте Guard на KVM'),
+            title,hint = {'pending':('Запрос на проверке','Дождитесь завершения'),
                           'offline':('Нет связи с Guard','Повторяю подключение…'),
-                          'empty':('Нет подключений','Ожидаю вход через Guard') }[state]
+                          'empty':('Нет активных сеансов','Ожидаю вход через Guard') }[state]
             self.label((160,88),title,22,WHITE,True,center=True)
             self.label((160,125),hint,17,MUTED,center=True)
             return img

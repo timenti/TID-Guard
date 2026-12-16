@@ -40,7 +40,7 @@ def directory(desk,display,touch,nav,screen,section='devices'):
     def profile(host):
         while True:
             label=host['alias'] or host['name']
-            action=choose(label,[('names','Учётные записи Windows','person'),('alias','Изменить имя','edit','Только подпись на KVM')])
+            action=choose(label,[('names','Аккаунты Windows','person'),('alias','Изменить имя','edit','Только подпись на KVM')])
             if action=='back':return
             from local_cards import accounts, edit_alias
             if action=='names':
@@ -293,7 +293,7 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False,reque
             gesture.x=0
             def draw_controls():
                 if storage and decision:
-                    return slide_frame(screen,'Изменить S3' if decision in modes else 'Отключить','Режим · '+modes[decision] if decision in modes else 'Общий ключ',gesture.x,False)
+                    return slide_frame(screen,'Диски устройств' if decision in modes else 'Отключить','Режим · '+modes[decision] if decision in modes else 'Общий ключ',gesture.x,False,action='Применить' if decision in modes else 'Отключить')
                 if decision:
                     if end:
                         left=max(0,min(60,int(end-time.time()+.999)))
