@@ -22,7 +22,7 @@ using System.Runtime.InteropServices;
 
 
 [assembly: AssemblyTitle("Tid Drive")]
-[assembly: AssemblyVersion("0.7.8.0")]
+[assembly: AssemblyVersion("0.7.9.0")]
 sealed class TIDDrive : Form {
     public sealed class Profile {
         public string id, endpoint, region, mode;
@@ -38,7 +38,8 @@ sealed class TIDDrive : Form {
         public int revision;
         public string outcome;
         public bool wait,expired,pending,tpm_required,tpm_verified,tpm_candidate;
-        public string challenge,salt;
+        public string challenge,salt,credential;
+        public bool ek_verified,ek_alias,ek_chain;
         public long approval_until,server_time;
     }
     #pragma warning restore 0649
@@ -61,7 +62,7 @@ sealed class TIDDrive : Form {
         byte[] raw=ProtectedData.Unprotect(File.ReadAllBytes(FileName),null,DataProtectionScope.CurrentUser);
         return Json.Deserialize<Profile>(Encoding.UTF8.GetString(raw));
     }
-    static async Task<Reply> Request(Profile p,string action,string mount,string ticket=null,string proposed=null,string[] rights=null,int revision=0,Dictionary<string,string> evidence=null) {
+    static async Task<Reply> Request(Profile p,string action,string mount,string ticket=null,string proposed=null,string[] rights=null,int revision=0,Dictionary<string,string> evidence=null,string[] certs=null) {
         long stamp=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         string nonce=RandomId();
         string message=String.Join("|","TID1",action,p.id,mount,nonce,stamp.ToString(),p.mode);
@@ -69,6 +70,15 @@ sealed class TIDDrive : Form {
             {"id",p.id},{"stamp",stamp},{"action",action},{"mode",p.mode},{"nonce",nonce},{"mount",mount}
         };
         if(evidence!=null)foreach(var pair in evidence)body.Add(pair.Key,pair.Value);
+        if(certs!=null)body.Add("certs",certs);
+        if(action=="ek_begin"||action=="ek_finish"){
+            var parts=action=="ek_begin"?new[]{evidence["ak"]}.Concat(certs).ToArray():
+                new[]{evidence["ak"],evidence["subject"],evidence["signed"],evidence["signature"]};
+            using(var hash=SHA256.Create()){
+                var digest=hash.ComputeHash(Encoding.ASCII.GetBytes(String.Join("|",parts)));
+                message+="|"+BitConverter.ToString(digest).Replace("-","").ToLowerInvariant();
+            }
+        }
         if(action=="settings"){
             body["mode"]=proposed;body["rights"]=rights;body["revision"]=revision;
             message=String.Join("|","TID1",action,p.id,mount,nonce,stamp.ToString(),proposed,revision.ToString(),
@@ -200,6 +210,64 @@ sealed class TIDDrive : Form {
         if(enroll&&verdict.tpm_candidate&&!verdict.tpm_required)return pin;
         throw new CryptographicException();
     }
+    [DllImport("ncrypt.dll",CharSet=CharSet.Unicode)]
+    static extern int NCryptSetProperty(SafeNCryptKeyHandle key,string name,byte[] buf,int len,int flags);
+    [DllImport("crypt32.dll")]
+    static extern bool CertCloseStore(IntPtr store,int flags);
+
+    // Explicit diagnostic only. Never publish persistent EK identifiers in logs or in a mount.
+    static string[] EkCertificates(SafeNCryptProviderHandle provider,string name,int count){
+        int n;
+        var ptr=new byte[IntPtr.Size];
+        Check(NCryptGetProperty(provider,name,ptr,ptr.Length,out n,0));
+        if(n!=8)throw new CryptographicException();
+        var handle=new IntPtr(BitConverter.ToInt64(ptr,0));
+        if(handle==IntPtr.Zero)throw new CryptographicException();
+        try{
+            using(var store=new System.Security.Cryptography.X509Certificates.X509Store(handle)){
+                var all=store.Certificates;
+                if(all.Count!=count)throw new CryptographicException();
+                return all.Cast<System.Security.Cryptography.X509Certificates.X509Certificate2>()
+                          .Select(c=>Convert.ToBase64String(c.RawData)).ToArray();
+            }
+        }finally{CertCloseStore(handle,0);}
+    }
+
+    static async Task Factory(Profile p,string mount,Action checkedChain=null){
+        p=new Profile{id=p.id,endpoint=p.endpoint,region=p.region,mode="confirm"};
+        byte[] nonce;
+        using(var ak=Authority(p.id,false))
+        using(var provider=ak.ProviderHandle)
+        using(var a=ak.Handle){
+            var area=Area(Prop(a,"PCP_TPM12_IDBINDING"),0);
+            var certs=EkCertificates(provider,"PCP_RSA_EKNVCERT",1)
+                .Concat(EkCertificates(provider,"PCP_INTERMEDIATE_CA_EKCERT",2)).ToArray();
+            var fields=new Dictionary<string,string>{{"ak",Convert.ToBase64String(area)}};
+            var reply=await Request(p,"ek_begin",mount,evidence:fields,certs:certs).ConfigureAwait(false);
+            if(!reply.ek_chain)throw new CryptographicException();
+            if(checkedChain!=null)checkedChain();
+            Console.WriteLine(reply.ek_alias?"Pluton certificate signatures verified (SVN04/SVN06 alias).":
+                                              "Pluton certificate signatures verified.");
+            var blob=Convert.FromBase64String(reply.credential);
+            if(blob.Length!=328)throw new CryptographicException();
+            const string property="PCP_TPM12_IDACTIVATION";
+            var secret=new byte[512];
+            try{
+                int n;
+                Check(NCryptSetProperty(a,property,blob,blob.Length,0));
+                Check(NCryptGetProperty(a,property,secret,secret.Length,out n,0));
+                if(n!=32)throw new CryptographicException();
+                var input=Encoding.ASCII.GetBytes("TID-EK1|").Concat(secret.Take(n))
+                    .Concat(Encoding.ASCII.GetBytes(p.id+mount)).Concat(area).ToArray();
+                try{using(var hash=SHA256.Create())nonce=hash.ComputeHash(input);}
+                finally{Array.Clear(input,0,input.Length);}
+            }finally{Array.Clear(secret,0,secret.Length);}
+        }
+        var claim=await Claim(p,nonce,false).ConfigureAwait(false);
+        var verified=await Request(p,"ek_finish",mount,evidence:claim.Item1).ConfigureAwait(false);
+        if(!verified.ek_verified)throw new CryptographicException();
+    }
+
     // Called by the AWS SDK in rclone. Never pass an access key on a command line.
     static int Lease() {
         string mount=Environment.GetEnvironmentVariable("TID_MOUNT");
@@ -372,7 +440,7 @@ sealed class TIDDrive : Form {
             string rights=answer.rights==null?"":answer.rights.Length==0?"Просмотр":answer.rights.Contains("upload")?"Запись":answer.rights.Contains("download")?"Чтение":"Свои права";
             probe=ready?"ok":"failed";
             line=answer.pending?"Запрос ждёт подтверждения на KVM":!ready?"Guard на связи. Проверьте WinFsp и Tid Drive.":answer.mode=="confirm"?
-                (answer.tpm_required?"TPM ✓ · ":"Guard ")+watch.ElapsedMilliseconds+" мс · "+(rights==""?"":rights+" · ")+disk:"Нужно обновить режим входа на KVM";
+                (answer.ek_verified?"Pluton ✓ · ":"Ключ TPM ✓ · ")+watch.ElapsedMilliseconds+" мс · "+(rights==""?"":rights+" · ")+disk:"Нужно обновить режим входа на KVM";
         }catch(CryptographicException){probe="failed";line="Проверьте ключ устройства в Windows.";}
         catch(InvalidOperationException e){probe="failed";line=e.Message=="Нет свободной буквы для диска."?e.Message:"Guard отклонил запрос. Проверьте привязку.";}
         catch(FileNotFoundException){probe="failed";line="Нет привязки. Вставьте код из Storage.";}
@@ -400,12 +468,33 @@ sealed class TIDDrive : Form {
             }
         };
     }
+    async Task CheckFactory(){
+        if(modal||checking||!Dashboard||!File.Exists(FileName))return;
+        bool chain=false;
+        try{
+            var p=LoadProfile();
+            if(!await Ask("Проверить TPM Pluton?","Публичные сертификаты чипа получит только\nваша KVM ("+
+                    new Uri(p.endpoint).IdnHost+").","Проверить"))return;
+            checking=true;
+            probe="checking";SyncArt();
+            state.Text="Проверяем сертификаты Pluton…";
+            await Factory(p,RandomId(),()=>chain=true);
+            probe="ok";
+            state.Text="Происхождение ключа TPM подтверждено";
+        }catch(Exception e){
+            probe="failed";
+            state.Text=chain?"Сертификаты верны. Ответ TPM не подтверждён.":
+                "Не удалось проверить сертификаты Pluton.";
+            if(e is CryptographicException)state.Text+="\n0x"+e.HResult.ToString("X8");
+        }finally{checking=false;SyncArt();}
+    }
     void SetupTray(){
         var menu=new ContextMenuStrip{BackColor=Ink,ForeColor=Color.White,ShowImageMargin=false,RenderMode=ToolStripRenderMode.System};
         driveSummary=menu.Items.Add("Tid Drive",null,delegate{Reveal();});
         menu.Items.Add(new ToolStripSeparator());
         driveOpen=menu.Items.Add("Открыть диск",null,delegate{if(mapped!=null)Process.Start("explorer.exe",mapped+"\\");else Reveal();});
         menu.Items.Add("Проверить связь",null,async delegate{Reveal();await RunAction(0);});
+        menu.Items.Add("Проверить TPM Pluton",null,async delegate{Reveal();await CheckFactory();});
         menu.Items.Add("Права доступа",null,async delegate{Reveal();await RunAction(1);});
         driveStart=menu.Items.Add("Подключить",null,async delegate{Reveal();if(Dashboard&&active==null&&!modal)await Toggle();});
         driveStop=menu.Items.Add("Отключить",null,delegate{if(!modal){Stop();Reveal();}});
@@ -567,9 +656,9 @@ sealed class TIDDrive : Form {
         if(setup){
             bool installed=File.Exists(Target);
             title.Text=installed?"Обновление Tid Drive":"Tid Drive";
-            state.Text="Версия 0.7.8";
+            state.Text="Версия 0.7.9";
             details.Visible=true;connect.Width=340;
-            details.Click+=delegate{Process.Start("https://github.com/timenti/TID-Guard/releases/tag/v0.7.8");};
+            details.Click+=delegate{Process.Start("https://github.com/timenti/TID-Guard/releases/tag/v0.7.9");};
             connect.Text=installed?"Обновить":"Установить";
             connect.Top=380;
             ClientSize=new Size(462,458);
@@ -876,6 +965,16 @@ sealed class TIDDrive : Form {
     [STAThread]
     public static int Main(string[] args) {
         ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
+        if(args.Length==1&&args[0]=="--check-factory"){
+            try{
+                Factory(LoadProfile(),RandomId()).GetAwaiter().GetResult();
+                Console.WriteLine("TPM factory proof verified.");
+                return 0;
+            }catch(Exception e){
+                Console.Error.WriteLine("TPM factory proof NOT confirmed ("+e.GetType().Name+" 0x"+e.HResult.ToString("X8")+").");
+                return 1;
+            }
+        }
         if(args.Length==1&&(args[0]=="--tpm-enroll"||args[0]=="--check-tpm")){
             try {
                 Console.WriteLine(Attest(LoadProfile(),RandomId(),args[0]=="--tpm-enroll").GetAwaiter().GetResult());

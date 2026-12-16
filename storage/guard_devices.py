@@ -66,6 +66,10 @@ class Devices:
                 mount TEXT, pending TEXT, deadline INTEGER DEFAULT 0);
               CREATE TABLE IF NOT EXISTS credentials(
                 access TEXT PRIMARY KEY, device TEXT, secret TEXT, expires INTEGER);
+              CREATE TABLE IF NOT EXISTS ek_pending(device TEXT PRIMARY KEY, mount TEXT, pin TEXT,
+                  expected BLOB, expires INTEGER, valid_until INTEGER);
+              CREATE TABLE IF NOT EXISTS ek_verified(device TEXT PRIMARY KEY, pin TEXT, verified INTEGER,
+                  valid_until INTEGER);
               CREATE TABLE IF NOT EXISTS tpm_pins(device TEXT PRIMARY KEY, pin TEXT NOT NULL);
               CREATE TABLE IF NOT EXISTS tpm_candidates(
                 device TEXT PRIMARY KEY, pin TEXT, pub TEXT, expires INTEGER);
@@ -150,7 +154,7 @@ class Devices:
 
     @staticmethod
     def clean(db, now):
-        for table in ('tpm_candidates','tpm_challenges','tpm_sessions'):
+        for table in ('ek_pending','tpm_candidates','tpm_challenges','tpm_sessions'):
             db.execute(f'DELETE FROM {table} WHERE expires<=?', (now,))
         db.execute("DELETE FROM proposals WHERE expires<=?",(now-300,))
         db.execute("DELETE FROM owner_edits WHERE expires<=?",(now,))
@@ -160,6 +164,7 @@ class Devices:
         db.execute("UPDATE devices SET state='blocked',version=version+1 WHERE state='pending' AND ticket IS NULL AND mount IS NULL AND until<=?",(now,))
         db.execute("DELETE FROM devices WHERE state IN ('pair','pending','ready') AND until<=?", (now,))
         db.execute('DELETE FROM credentials WHERE expires<=?', (now,))
+        db.execute('DELETE FROM ek_verified WHERE valid_until<=?', (now,))
         db.execute('DELETE FROM proofs WHERE expires<=?', (now,))
         db.execute("UPDATE devices SET pending=NULL,version=version+1 WHERE pending IS NOT NULL AND deadline<=?", (now,))
 
@@ -281,16 +286,23 @@ class Devices:
         else:
             db.execute("UPDATE devices SET state='revoked',ticket=NULL,pub=NULL,mount=NULL,pending=NULL,version=version+1 WHERE id=?",(did,))
         if row['kind']=='windows':
-            for table in ('tpm_candidates','tpm_challenges','tpm_sessions'):
+            for table in ('ek_pending','ek_verified','tpm_candidates','tpm_challenges','tpm_sessions'):
                 db.execute(f'DELETE FROM {table} WHERE device=?',(did,))
             if action=='revoke':
                 db.execute('DELETE FROM tpm_pins WHERE device=?',(did,))
         if action=='revoke' or row['kind']=='windows':
             db.execute('DELETE FROM credentials WHERE device=?',(did,))
 
+    @staticmethod
+    def factory_verified(db,row,now):
+        return bool(db.execute("""SELECT 1 FROM ek_verified JOIN tpm_pins USING(device,pin)
+                                  WHERE device=? AND verified<=? AND valid_until>?""",
+                               (row['id'],now,now)).fetchone())
+
     def list_entry(self,db,row,now):
         item=dict(public(row),connected=self.connected(row,now))
         if row['kind']=='windows':
+            item['ek_verified']=self.factory_verified(db,row,now)
             item['tpm_pinned']=tpm.policy(db,row,row['mount'],now)['tpm_required']
             if row['state']=='pending' and row['mount']:
                 item['check_code']=row['code']
@@ -427,7 +439,7 @@ class Devices:
         now=int(time.time())
         did, action, mount, nonce, stamp = (data.get(k) for k in ('id','action','mount','nonce','stamp'))
         require(all(isinstance(x,str) and re.fullmatch('[a-f0-9]{32}',x) for x in (did,mount,nonce)))
-        require(action in ('challenge','attest','pair','status','open','lease','close','settings','preferences','decision','withdraw') and type(stamp) is int and abs(stamp-now)<=60)
+        require(action in ('ek_begin','ek_finish','challenge','attest','pair','status','open','lease','close','settings','preferences','decision','withdraw') and type(stamp) is int and abs(stamp-now)<=60)
         with self.db() as db:
             self.clean(db,now)
             row=self.get(db,did)
@@ -449,9 +461,25 @@ class Devices:
                 require(isinstance(rights,list) and all(v in RIGHTS for v in rights) and len(rights)<=len(RIGHTS))
                 require(data.get('revision')==row['version'])
                 message+='|'+str(row['version'])+'|'+','.join(sorted(set(rights)))
+            if action in ('ek_begin','ek_finish'):
+                require(row['state']=='active' and mode==row['mode']=='confirm')
+                if action=='ek_begin':
+                    certs=data.get('certs')
+                    require(isinstance(certs,list) and len(certs)==3)
+                    fields=[data.get('ak'),*certs]
+                else:
+                    fields=[data.get(k) for k in ('ak','subject','signed','signature')]
+                require(all(isinstance(x,str) and x.isascii() and '|' not in x for x in fields))
+                message+='|'+tpm.sha('|'.join(fields).encode('ascii')).hex()
             verify(key,data['proof'],message)
             require(not db.execute('SELECT 1 FROM proofs WHERE nonce=?',(nonce,)).fetchone())
             db.execute('INSERT INTO proofs VALUES(?,?)',(nonce,now+125))
+            if action in ('ek_begin','ek_finish'):
+                import guard_factory
+                try:
+                    return guard_factory.exchange(db,row,data,now)
+                except guard_factory.INVALID:
+                    require(False)
             if action in ('challenge','attest'):
                 require(row['state']=='active' and mode==row['mode']=='confirm')
                 try:
@@ -502,6 +530,7 @@ class Devices:
                     db.execute('UPDATE devices SET last_seen=? WHERE id=?',(now,did))
                 return dict(wait=row['state']!='active' or row['mount']!=mount,mode=row['mode'],
                             pending=bool(row['pending'] or row['state']=='pending'),rights=public(row)['rights'],
+                            ek_verified=self.factory_verified(db,row,now),
                             **tpm.policy(db,row,mount,now))
             require(mode==row['mode']=='confirm')
             if action=='close':

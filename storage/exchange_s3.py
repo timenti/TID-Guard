@@ -735,9 +735,10 @@ class S3Handler(BaseHTTPRequestHandler):
         if self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length',[]))!=1:
             error('InvalidRequest','Invalid length')
         length=int(self.headers['Content-Length'])
-        if not 0<length<=4096: error('InvalidRequest','Invalid length')
+        if not 0<length<=8192: error('InvalidRequest','Invalid length')
         data=json.loads(self.rfile.read(length))
         if not isinstance(data,dict): error('InvalidRequest','Invalid request')
+        if length>4096 and data.get('action')!='ek_begin': error('InvalidRequest','Invalid length')
         result=self.app.devices.windows(data,client_ip(self))
         raw=json.dumps(result).encode()
         self._headers(200,length=len(raw),content_type='application/json')

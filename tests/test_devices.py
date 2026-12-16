@@ -281,6 +281,10 @@ class DeviceTest(unittest.TestCase):
         def send(action,**extra):
             nonce,stamp=secrets.token_hex(16),int(time.time())
             msg=f'TID1|{action}|{did}|{mount}|{nonce}|{stamp}|confirm'.encode()
+            if action.startswith('ek_'):
+                fields=([extra['ak']]+extra['certs'] if action=='ek_begin' else
+                        [extra[k] for k in ('ak','subject','signed','signature')])
+                msg+=b'|'+t.sha('|'.join(fields).encode()).hex().encode()
             return self.db.windows(dict(action=action,id=did,mode='confirm',mount=mount,nonce=nonce,
                 stamp=stamp,proof=t.encode(sign(key,msg)),**extra),'127.0.0.1')
         def evidence(nonce,authority=ak,subject=None):
@@ -309,6 +313,45 @@ class DeviceTest(unittest.TestCase):
         pin(fp)
         mount=secrets.token_hex(16)
         self.assertTrue(send('status')['tpm_required'])
+        # A software EK in a unit test models ActivateCredential only. Supplying
+        # a public certificate is never sufficient to promote this device.
+        import guard_factory as factory
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
+        import hmac
+        self.assertEqual(len(factory.anchors()),12)
+        attempt=dict(ak=t.encode(area(ak,True)),certs=['AA==']*3)
+        with self.assertRaises(ExchangeError):send('ek_begin',**attempt)
+        with self.assertRaises(ExchangeError):send('ek_finish',**evidence(bytes(32)))
+        ek=generate()
+        expiry=int(time.time())+600
+        def factory_proof():
+            with patch('guard_factory.certificate',return_value=(ek.public_key(),False,expiry)):
+                reply=send('ek_begin',**attempt)
+                self.assertTrue(reply['ek_chain'])
+                blob=t.decode(reply['credential'],328)
+            self.assertEqual(len(blob),328)
+            seed=ek.decrypt(blob[72:],padding.OAEP(padding.MGF1(hashes.SHA256()),hashes.SHA256(),b'IDENTITY\0'))
+            identity=t.name(area(ak,True))
+            mac_key=hmac.digest(seed,bytes.fromhex('00000001')+b'INTEGRITY\0'+bytes.fromhex('00000100'),'sha256')
+            self.assertEqual(blob[4:36],hmac.digest(mac_key,blob[36:70]+identity,'sha256'))
+            aes=hmac.digest(seed,bytes.fromhex('00000001')+b'STORAGE\0'+identity+bytes.fromhex('00000080'),'sha256')[:16]
+            decrypt=Cipher(algorithms.AES(aes),factory.CFB(bytes(16))).decryptor()
+            secret=decrypt.update(blob[36:70])+decrypt.finalize()
+            self.assertEqual(secret[:2],b'\x00\x20')
+            return evidence(t.sha(b'TID-EK1|'+secret[2:]+did.encode()+mount.encode()+area(ak,True)))
+        stale=factory_proof()
+        self.assertFalse(send('status')['ek_verified'])
+        with patch('guard_devices.time.time',return_value=time.time()+61):
+            with self.assertRaises(ExchangeError):send('ek_finish',**stale)
+        valid=factory_proof()
+        for bad in (stale,evidence(bytes(32)),dict(valid,signature=t.encode(bytes(256)))):
+            with self.assertRaises(ExchangeError):send('ek_finish',**bad)
+        self.assertTrue(send('ek_finish',**valid)['ek_verified'])
+        with self.assertRaises(ExchangeError):send('ek_finish',**valid)
+        self.assertTrue(send('status')['ek_verified'])
+        self.assertFalse(send('status')['tpm_verified'])
+        with patch('guard_devices.time.time',return_value=expiry):
+            self.assertFalse(send('status')['ek_verified'])
         for action in ('open','lease'):
             with self.assertRaises(ExchangeError):send(action)
         self.assertFalse(self.db.panel(dict(action='show'))['request'])
