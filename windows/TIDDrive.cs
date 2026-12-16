@@ -22,7 +22,7 @@ using System.Runtime.InteropServices;
 
 
 [assembly: AssemblyTitle("Tid Drive")]
-[assembly: AssemblyVersion("0.7.6.0")]
+[assembly: AssemblyVersion("0.7.7.0")]
 sealed class TIDDrive : Form {
     public sealed class Profile {
         public string id, endpoint, region, mode;
@@ -148,6 +148,9 @@ sealed class TIDDrive : Form {
         return CngKey.Create(CngAlgorithm.Rsa,name,c);
     }
     static async Task<string> Attest(Profile p,string mount,bool enroll){
+        // A pre-upgrade local profile may still say auto or hello. Only confirm
+        // is accepted for TPM and a probe must not rewrite the saved profile.
+        p=new Profile{id=p.id,endpoint=p.endpoint,region=p.region,mode="confirm"};
         var response=await Request(p,"challenge",mount).ConfigureAwait(false);
         var nonce=Convert.FromBase64String(response.challenge);
         if(nonce.Length!=32||(!enroll&&!response.tpm_required))throw new CryptographicException();
@@ -537,9 +540,9 @@ sealed class TIDDrive : Form {
         if(setup){
             bool installed=File.Exists(Target);
             title.Text=installed?"Обновление Tid Drive":"Tid Drive";
-            state.Text="Версия 0.7.6";
+            state.Text="Версия 0.7.7";
             details.Visible=true;connect.Width=340;
-            details.Click+=delegate{Process.Start("https://github.com/timenti/TID-Guard/releases/tag/v0.7.6");};
+            details.Click+=delegate{Process.Start("https://github.com/timenti/TID-Guard/releases/tag/v0.7.7");};
             connect.Text=installed?"Обновить":"Установить";
             connect.Top=380;
             ClientSize=new Size(462,458);
