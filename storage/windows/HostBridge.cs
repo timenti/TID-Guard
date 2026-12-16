@@ -117,6 +117,13 @@ namespace PortableKVM {
         public static bool IsDirectory(Info i) { return (i.Attributes & 0x10) != 0; }
         public static string Token(Info i) { return i.Volume.ToString("x8") + ":" + i.IndexHigh.ToString("x8") + i.IndexLow.ToString("x8") + ":" + Ticks(i.Creation); }
         public static string Fingerprint(Info i) { return Token(i) + (IsDirectory(i) ? ":d" : ":f:" + Size(i) + ":" + Ticks(i.Write)); }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool GetVolumeNameForVolumeMountPoint(string root, StringBuilder name, int capacity);
+        public static string VolumeName(string root) {
+            StringBuilder name = new StringBuilder(128);
+            if (!GetVolumeNameForVolumeMountPoint(root, name, name.Capacity)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            return name.ToString().ToUpperInvariant();
+        }
         public static string Serial(string root) { uint serial, maximum, flags; if (!GetVolumeInformation(root, null, 0, out serial, out maximum, out flags, null, 0)) throw new Win32Exception(Marshal.GetLastWin32Error()); return serial.ToString("X8"); }
         public static double Time(Info i) { return (DateTime.FromFileTimeUtc(Ticks(i.Write)) - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds; }
     }
@@ -198,13 +205,50 @@ namespace PortableKVM {
                 catch { u.error_code = "operation_pending"; u.error_message = "Saved publication is awaiting the original disk. Its data was retained."; try { Save(u); } catch { } }
             }
         }
+        readonly string legacyBinding;
+        // A legacy profile can be shared by multiple PCs. Keep one local random
+        // binding per approved root. Never derive a grant from the letter alone.
+        static string Binding(string path, Func<string> create, string pattern) {
+            if (!File.Exists(path)) {
+                string value = create(), temp = path + ".tmp-" + J.Id();
+                try {
+                    J.Atomic(temp, value);
+                    try { File.Move(temp, path); }
+                    catch (IOException) { if (!File.Exists(path)) throw; }
+                } finally { if (File.Exists(temp)) File.Delete(temp); }
+            }
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new BridgeError("unsafe_state", "Invalid binding file.");
+            string saved = J.Read<string>(path);
+            if (!Regex.IsMatch(saved ?? "", pattern)) throw new BridgeError("unsafe_state", "Invalid disk binding.");
+            return saved;
+        }
+        string pinnedVolume;
+        void VerifyVolume() {
+            if (legacyBinding == null) return;
+            string actual = J.Hash(Native.VolumeName(Root));
+            lock (indexGate) {
+                if (pinnedVolume == null)
+                    pinnedVolume = Binding(legacyBinding, () => actual, @"\A[a-f0-9]{64}\z");
+                if (!J.Equal(pinnedVolume, actual))
+                    throw new BridgeError("volume_changed", "This volume no longer matches the original Windows disk.");
+            }
+        }
         public Disk(Dictionary<string, object> config, Dictionary<string, object> root, string boot) {
             Id = J.Str(root, "id"); Label = J.Str(root, "label"); DisplayLabel = J.Str(root, "display_label", Label);
             Root = J.Str(root, "path"); Serial = J.Str(root, "volumeSerial").Replace("-", "").ToUpperInvariant();
             if (!Regex.IsMatch(Id, "^[a-z0-9_-]{1,32}$") || !Regex.IsMatch(Root, "^[A-Za-z]:\\\\$") || !Regex.IsMatch(Serial, "^[0-9A-F]{8}$")) throw new BridgeError("unsafe_config", "Invalid approved Windows root.");
             Writable = J.Bool(root, "writable"); Workspace = ".portable-kvm-" + J.Hash(J.Str(config, "host_id")).Substring(0, 20);
-            Generation = J.Hash(J.Str(config, "host_id") + "|" + Id + "|" + Serial + "|" + boot).Substring(0, 32);
+            // Keep the original local directory so upload recovery and indexes survive the upgrade.
             StateDir = Path.Combine(J.Str(config, "state_directory"), Id); J.PrivateDirectory(StateDir);
+            if (!Regex.IsMatch(Id, @"\Av2[a-f0-9]{24}\z")) {
+                string scope = J.Hash(J.Str(config, "host_id") + "|" + Id + "|" + Serial);
+                string seed = Binding(Path.Combine(StateDir, "binding-" + scope + ".json"), J.Id, @"\A[a-f0-9]{32}\z");
+                Id = "v2" + J.Hash(scope + "|" + seed).Substring(0, 24);
+                legacyBinding = Path.Combine(StateDir, "volume-" + Id + ".json");
+            }
+            // In-flight requests must still fail closed after every restart.
+            Generation = J.Hash(J.Str(config, "host_id") + "|" + Id + "|" + Serial + "|" + boot).Substring(0, 32);
             excludes = J.Arr(J.Get(config, "exclude_paths")).Select(x => Path.GetFullPath(Convert.ToString(x)).TrimEnd('\\')).ToList();
             string index = Path.Combine(StateDir, "entries.json");
             if (File.Exists(index)) { foreach (Entry e in J.Read<List<Entry>>(index)) entries[e.id] = e; }
@@ -215,6 +259,7 @@ namespace PortableKVM {
             DriveInfo info = new DriveInfo(Root);
             if (!info.IsReady || (info.DriveType != DriveType.Fixed && info.DriveType != DriveType.Removable)) throw new BridgeError("volume_unavailable", "Windows disk is not available.");
             if (!String.Equals(Native.Serial(Root), Serial, StringComparison.OrdinalIgnoreCase)) throw new BridgeError("volume_changed", "A different Windows disk uses this drive letter. Reconfigure the connection.");
+            VerifyVolume();
             if (write && !Writable) throw new BridgeError("volume_read_only", "This disk is shared read-only.");
         }
         public string Clean(string path, bool root = false, bool internalPath = false) {
@@ -994,7 +1039,22 @@ namespace PortableKVM {
                 byte[] first = payload.Take(65536).ToArray(), second = payload.Skip(65536).ToArray();
                 disk.Append(J.Obj("uid", uid, "actor", actor, "offset", 0), first); disk.Append(J.Obj("uid", uid, "actor", actor, "offset", 0), first);
                 bool rejected = false; try { disk.Append(J.Obj("uid", uid, "actor", actor, "offset", 0), new byte[first.Length]); } catch (BridgeError ex) { rejected = ex.Code == "chunk_mismatch"; } Assert(rejected, "changed chunk retry was accepted"); passed.Add("append retry identity");
-                Disk restarted = new Disk(config, root, J.Id()); Assert(restarted.Generation != disk.Generation, "boot generation did not change"); disk = restarted;
+                Disk restarted = new Disk(config, root, J.Id()); Assert(restarted.Generation != disk.Generation, "boot generation did not change");
+                Assert(restarted.Id == disk.Id && Regex.IsMatch(disk.Id, "^v2[a-f0-9]{24}$"), "legacy disk binding changed");
+                restarted.Check();
+                var otherConfig = new Dictionary<string, object>(config);
+                otherConfig["state_directory"] = Path.Combine(directory, "second-host");
+                var other = new Disk(otherConfig, root, J.Id());
+                Assert(other.Id != disk.Id, "legacy grant shared across PCs");
+                J.Atomic(Path.Combine(other.StateDir, "volume-" + other.Id + ".json"), new string('0', 64));
+                bool mismatch = false;
+                try { other.Check(); } catch (BridgeError ex) { mismatch = ex.Code == "volume_changed"; }
+                Assert(mismatch, "replacement volume accepted");
+                var modern = new Dictionary<string, object>(root);
+                modern["id"] = "v2" + J.Id().Substring(0,24);
+                Assert(new Disk(config, modern, J.Id()).Id == J.Str(modern,"id"), "modern binding changed");
+                passed.Add("stable grants across restarts, isolated PCs and replacement media");
+                disk = restarted;
                 disk.Append(J.Obj("uid", uid, "actor", actor, "offset", first.Length), second); disk.Rpc("commit", J.Obj("uid", uid, "actor", actor)); Dictionary<string, object> done = Wait(disk, uid, actor);
                 Assert(J.Str(done, "state") == "committed", "native commit: " + J.Str(done, "error_message")); Assert(Hash(File.ReadAllBytes(disk.Absolute(path))) == Hash(payload), "native file checksum"); passed.Add("durable native upload and exact handle publish");
                 rejected = false; try { disk.Rpc("begin_path", J.Obj("actor", actor, "request_id", "conflict", "path", path, "size", payload.Length, "sha256", Hash(payload))); } catch (BridgeError ex) { rejected = ex.Code == "name_exists"; } Assert(rejected, "existing destination was not protected"); passed.Add("no-clobber destination");

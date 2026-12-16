@@ -216,6 +216,28 @@ class DeviceTest(unittest.TestCase):
         a.update(id=vid[:-1]+'v2'+'c'*24)
         self.assertEqual(volume_key(a),volume_key(dict(a,generation='e'*32)))
 
+    def test_restart_preserves_only_approved_pc_volumes(self):
+        from exchange_s3 import S3Error
+        ns=object.__new__(KVMNamespace)
+        host='host_'+'a'*32+'_'
+        def disk(letter,number,boot):
+            return dict(id=host+'v2'+number*24,generation=boot*32,available=True,
+                        computer='HOME',disk_label=letter+':')
+        before=[disk('C','1','b'),disk('D','2','c')]
+        after=[disk('C','1','d'),disk('D','2','e')]
+        keys=[volume_key(d) for d in before]
+        ns.registry=types.SimpleNamespace(describe=lambda:dict(volumes=after))
+        ns.device=dict(volumes=[host+'c@'+'b'*32,host+'d@'+'c'*32],rights=['download'])
+        self.assertEqual(ns.descriptors(),[])
+        ns.device=dict(volumes=keys,rights=['download'],volume_rights={keys[1]:[]})
+        self.assertEqual([x['prefix'] for x in ns.descriptors()],['Portable KVM/HOME/C','Portable KVM/HOME/D'])
+        def select(d):return types.SimpleNamespace(volume_id=d['id'],generation=d['generation'])
+        ns.need('download',select(after[0]))
+        with self.assertRaises(S3Error):ns.need('download',select(after[1]))
+        after[0]=disk('C','3','d')
+        self.assertEqual([x['disk_label'] for x in ns.descriptors()],['D:'])
+        with self.assertRaises(S3Error):ns.need('download',select(after[0]))
+
     def test_approval_duration(self):
         ticket=self.create()
         self.assertEqual(ticket['until']-ticket['server_time'],60)
