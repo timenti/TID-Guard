@@ -40,6 +40,37 @@ def check(root,device=True):
         hardware.FONT_PATH='C:/Windows/Fonts/segoeui.ttf'
         panel.Screen.face=lambda self,size,bold=False:ImageFont.truetype('C:/Windows/Fonts/'+('segoeuib' if bold else 'segoeui')+'.ttf',size)
     ui=panel.Screen()
+    from touch_ui import slide_frame
+    def device_slide(ui,positive,x,left):
+        return slide_frame(ui,'Подключение','Ноутбук',x,positive,left,'Разрешить' if positive else 'Отказать')
+    for positive in (True,False):
+        a,b=[device_slide(ui,positive,0,t) for t in (58,4)]
+        assert a.crop((0,0,320,55)).getbbox() and a.getbbox()[3]<=149
+        assert a.crop((0,61,320,148)).tobytes()!=b.crop((0,61,320,148)).tobytes()
+        assert a.crop((22,80,298,128)).tobytes()==b.crop((22,80,298,128)).tobytes()
+    assert device_slide(ui,True,0,45).tobytes()!=device_slide(ui,False,0,45).tobytes()
+    # The countdown must never cover the identity/code or the return hint.
+    def timed(t,x=0):
+        return slide_frame(ui,'Разрешить доступ?','Ноутбук',x,True,t)
+    for x in (0,20,114,226):
+        samples=[timed(t,x) for t in (60,30,7,0)]
+        for box in ((0,0,320,60),(0,149,320,172)):
+            assert len({im.crop(box).tobytes() for im in samples})==1
+        counts=[sum(p>130 for p in im.crop((10,61,310,66)).convert('L').getdata()) for im in samples]
+        assert counts[0]>counts[1]>counts[2]>counts[3]==0
+    for purpose in ('owner_enroll','password_reset','owner_recover','guest_recover'):
+        req=NS(purpose=purpose,email='test@example.org',match_code='123456')
+        for action in ('approve','reject'):
+            a,b=[ui.guard(req,[],0,action,t,0) for t in (60,7)]
+            assert a.crop((0,0,320,60)).tobytes()==b.crop((0,0,320,60)).tobytes()
+            assert a.crop((0,61,320,147)).tobytes()!=b.crop((0,61,320,147)).tobytes()
+    owner_request=NS(purpose='owner_enroll',email='test@example.org',subject='owner',match_code='123456')
+    pages=ui.identity_pages(owner_request)
+    assert len(pages)>1 and pages[0][0]=='Сверьте код'
+    first=ui.guard(owner_request,pages,0,'identity',51,0)
+    guest_req={'ip':'192.0.2.1','code':'123456','seconds':51}
+    invite=guest.paint(ui,'request',None,0,dict(request=guest_req),0,0,[],0)
+    assert first.crop((0,50,320,113)).tobytes()==invite.crop((0,50,320,113)).tobytes()
     from approval import Request
     for purpose in ('password_reset','owner_recover','guest_recover'):
         request=Request.parse(dict(id='x'*32,version='1'*32,email='demo@example.org',
@@ -195,13 +226,30 @@ def check(root,device=True):
         assert all(x+w+6==y for (x,w),(y,_) in zip(bars,bars[1:]))
     assert layout(0,1)[1]==(91,138) and layout(1,1)[0]==(19,138)
     for values in ((1,1),(0,0),(1,0),(0,1)):assert clock(100,*values).size==(320,172)
+    # Only the initial comparison screen depends on the six-digit code.
+    def preview(code):
+        nonlocal inputs
+        frames=[]
+        def sample(packet):
+            assert packet['action']=='show'
+            return dict(ok=True,device=dict(row,approval_until=time.time()+43),code=code,count=1,index=0,request=True)
+        def capture(img):
+            if not frames or frames[-1].tobytes()!=img.tobytes():frames.append(img.copy())
+        inputs=iter([[(240,140)],[(240,140)],[(150,100)],[(28,21)],[(28,21)]])
+        with patch('time.time',return_value=150.0):
+            device_panel.manage(NS(client=NS(_rpc=sample)),NS(show=capture),NS(rearm=lambda:None),c,ui,request_only=True)
+        assert len(frames)==5 and frames[0].tobytes()==frames[4].tobytes()
+        assert len({im.crop((0,0,320,47)).tobytes() for im in frames})==1
+        return [im.tobytes() for im in frames[:3]]
+    first,second=preview('123456'),preview('987654')
+    assert first[0]!=second[0] and first[1:]==second[1:]
     def proposal(packet):
         if packet['action']=='show':
             return dict(ok=True,device=dict(row,approval_until=time.time()+60),code='123456',
                         change=dict(mode='confirm',rights=['download','delete']),count=1,index=0,request=True)
         return local(packet)
     inputs=iter([[(240,140)],[(240,140)],[(150,100)],[(240,140)],
-                 [(42,100),(154,100),(260,100),(290,100)],[(270,21)]])
+                 [(42,100),(154,100),(260,100),(290,100)],[(28,21)]])
     device_panel.manage(NS(client=NS(_rpc=proposal)),NS(show=render),NS(rearm=lambda:None),c,ui)
     assert replies==[dict(op='devices',action='approve',id='synthetic',version=7)]
     replies.clear()

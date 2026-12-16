@@ -2,13 +2,28 @@
 import time
 from PIL import Image, ImageDraw
 from approval import ApprovalError
-from desk import key, text, GRAY
-from panel import Gesture,timed_outline
-from touch_ui import slide_frame, swipe
+from desk import text, GRAY
+from panel import Gesture,deadline_line
+from touch_ui import BACK, PRIMARY, SECONDARY, button, code_panel, heading, slide_frame, swipe
 
 LABELS={'rights':'Сохранить','approve':'Разрешить','block':'Блокировать','revoke':'Забыть','reject':'Отказать'}
 RIGHTS={'download':'Скачать','upload':'Записать','delete':'Удалить','mkdir':'Папки'}
 MODES={'confirm':'Свайп на KVM','auto':'iPhone · S3'}
+
+
+def permission_summary(draw,rights):
+    # Fixed slots make a missing permission visible even with just one grant.
+    for i,(tag,label) in enumerate((('download','Скачивание'),('upload','Загрузка'),
+                                    ('mkdir','Новые папки'),('delete','Удаление'))):
+        x,y=18+153*(i%2),68+31*(i//2)
+        allowed=tag in rights
+        if allowed:
+            draw.ellipse((x-9,y-9,x+9,y+9),fill='#f2f2f4')
+            draw.line([(x-5,y),(x-1,y+4),(x+5,y-4)],fill='black',width=2,joint='curve')
+        else:
+            draw.ellipse((x-9,y-9,x+9,y+9),outline='#545459',width=2)
+            draw.line((x-4,y,x+4,y),fill='#a2a2a8',width=2)
+        text(draw,x+16,y,label,127,16,'white' if allowed else '#99999f')
 
 
 def directory(desk,display,touch,nav,screen,section='devices'):
@@ -235,30 +250,23 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False,reque
                 change=result.get('change')
                 if pending:
                     proposed=change or row
-                    text(d,8,21,row['name'],205,20,bold=True)
+                    purpose='Изменение прав' if change or result.get('editing') else 'Подключение'
+                    icon='laptop' if row['kind']=='windows' else 'phone'
+                    heading(screen,d,purpose,row['name'],icon)
                     if page:
-                        text(d,9,54,'Вход · '+MODES[proposed['mode']],202,17,bold=True)
-                        for i,(tag,label) in enumerate(RIGHTS.items()):
-                            x,y=9+102*(i%3),79+24*(i//3)
-                            enabled=tag in proposed['rights']
-                            text(d,x,y,('+ ' if enabled else '− ')+label,99,15,'#99f1ce' if enabled else '#aaaeb7',enabled)
-                        buttons=[('review_back',(220,1,316,41),'Назад'),
-                                 ('volumes',(4,120,155,168),'Диски'),
-                                 ('approve',(161,120,316,168),'Применить' if change or result.get('editing') else 'Разрешить')]
+                        if page==1:permission_summary(d,proposed['rights'])
+                        buttons=[('review_back',BACK,''),
+                                 ('volumes',SECONDARY,'Диски'),
+                                 ('approve',PRIMARY,'Применить' if change or result.get('editing') else 'Разрешить')]
                         if page>1:
-                            d.rectangle((0,43,319,118),fill='black')
                             volume=row['volumes'][page-2]
-                            text(d,8,62,'Диск %d / %d'%(page-1,len(row['volumes'])),300,16,GRAY)
+                            text(d,8,70,'Диск %d / %d'%(page-1,len(row['volumes'])),300,16,GRAY)
                             text(d,8,94,result.get('labels',{}).get(volume,{'builtin':'Встроенная память','sd':'SD-карта'}.get(volume,'Диск ПК вне сети')),300,18,bold=True)
-                            buttons[-1]=('review',(161,120,316,168),'Права')
+                            buttons[-1]=('review',PRIMARY,'Права')
                     else:
-                        digits=result.get('code') or ''
-                        if len(digits)==6:digits=digits[:3]+' '+digits[3:]
-                        d.text((93,78),digits or 'Запрос',anchor='mm',font=screen.face(31,True),fill='white')
-                        d.text((250,65),'Настройки' if change or result.get('editing') else 'Подключение',
-                               anchor='mm',font=screen.face(15),fill=GRAY)
-                        buttons.extend([('reject' if result['request'] or result.get('editing') else 'revoke',(4,120,155,168),'Отказать'),
-                                        ('review',(161,120,316,168),'Проверить')])
+                        buttons=[('back',BACK,'')]
+                        buttons.extend([('reject' if result['request'] or result.get('editing') else 'revoke',SECONDARY,'Отказать'),
+                                        ('review',PRIMARY,'Проверить')])
                 else:
                     primary='block' if row['state']=='active' else 'approve'
                     buttons.extend([('next',(3,1,100,42),f"{index+1} / {result['count']}  ›"),
@@ -288,12 +296,15 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False,reque
                 if storage and decision:
                     return slide_frame(screen,'Изменить S3' if decision in modes else 'Отключить','Режим · '+modes[decision] if decision in modes else 'Общий ключ',gesture.x,False)
                 if decision:
-                    label=result.get('code') or row['name']
-                    if len(label)==6 and label.isdigit():label=label[:3]+' '+label[3:]
-                    if end:label+='   ·   '+str(max(0,int(end-time.time()+.999)))+' с'
-                    return slide_frame(screen,LABELS[decision],label,gesture.x,decision in ('approve','rights'))
+                    if end:
+                        left=max(0,min(60,int(end-time.time()+.999)))
+                        action='Применить' if decision=='approve' and (change or result.get('editing')) else LABELS[decision]
+                        if decision=='revoke':action='Отказать'
+                        return slide_frame(screen,purpose,row['name'],gesture.x,decision=='approve',left,action,icon)
+                    return slide_frame(screen,LABELS[decision],row['name'],gesture.x,decision in ('approve','rights'))
                 for i,(a,r,label) in enumerate(buttons):
-                    if label:key(d,r,label,nav.visible and nav.index==i)
+                    if label:
+                        button(screen,d,r,label,primary=r==PRIMARY,danger=label=='Отказать',focus=nav.visible and nav.index==i)
                     elif nav.visible and nav.index==i:d.rounded_rectangle(r,radius=9,outline='#96e8c1')
                 if editing:
                     for tag,(x,y,u,v),_ in buttons:
@@ -305,17 +316,14 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False,reque
                 return im
             def paint():
                 base=draw_controls()
-                if not end or (editing and not decision):return base
+                if not end or editing or decision:return base
                 card=base.copy()
                 pen=ImageDraw.Draw(card)
                 left=max(0,min(60,int(end-time.time()+.999)))
-                if decision:
-                    return timed_outline(card,(4,32,315,59),left)
                 if page:
-                    text(pen,239,54,f'{left} с',70,15,GRAY)
+                    deadline_line(pen,left)
                 else:
-                    pen.text((250,91),f'{left//60:02}:{left%60:02}',anchor='mm',font=screen.face(21,True),fill='white')
-                    timed_outline(card,(5,47,181,111),left)
+                    code_panel(screen,card,result.get('code'),left)
                 return card
             display.show(paint())
             action=None

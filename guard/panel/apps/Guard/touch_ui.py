@@ -1,30 +1,50 @@
 """Shared touchscreen confirmation and read-only event timeline for the 320x172 LCD."""
 from array import array
+from functools import lru_cache
 from contextlib import closing
 from pathlib import Path
 import sqlite3,time
 from PIL import Image,ImageDraw
 
-def slide_frame(ui,title,subtitle,x,positive=False):
-    im=Image.new('RGB',(320,172),'black')
-    d=ImageDraw.Draw(im)
-    fg='#c5c5c8'
+@lru_cache(maxsize=3)
+def _rail(left):
+    # Supersample only the rail. Reuse it for all movement within a second.
+    from panel import timed_outline
+    track=Image.new('RGB',(960,270),'black')
+    rect=(16,13,946,259)
+    ImageDraw.Draw(track).rounded_rectangle(rect,123,fill='#19191c',outline='#39393e',width=3)
+    if left is not None:timed_outline(track,rect,left,radius=123,width=6)
+    return track.resize((320,90),Image.Resampling.LANCZOS)
+
+
+@lru_cache(maxsize=2)
+def _thumb(positive):
+    thumb=Image.new('RGBA',(210,210))
+    d=ImageDraw.Draw(thumb)
+    d.ellipse((2,2,207,207),fill='#f6f6f7' if positive else '#ff938a')
+    d.line([(69,105),(135,105)],fill='black',width=10)
+    d.line([(105,72),(138,105),(105,138)],fill='black',width=10,joint='curve')
+    return thumb.resize((70,70),Image.Resampling.LANCZOS)
+
+
+def slide_frame(ui,title,subtitle,x,positive=False,remaining=None,action=None,icon=None):
+    im,d=header(ui,title,subtitle=subtitle,icon=icon)
     def center(y,s,size,heavy=False,color='white',at=160,w=304):
         while size>12 and ui.face(size,heavy).getlength(s)>w:size-=1
         face=ui.face(size,heavy)
         while s and face.getlength(s)>w:s=s[:-2]+'…'
         d.text((at,y),s,anchor='mm',font=face,fill=color)
-    center(19,title,21,True)
-    center(45,subtitle,16,False,fg)
-    d.rounded_rectangle((5,63,314,146),41,fill='#1d1d20',outline='#39393e')
-    color='#96e8c1' if positive else '#ff938a'
-    if x<12:center(104,'Проведите вправо',18,True,'white',194,205)
-    cx=min(273,47+int(x))
-    if cx>47:d.rounded_rectangle((10,68,cx+36,141),36,fill='#343739' if positive else '#3d2c2d')
-    d.ellipse((cx-36,68,cx+36,140),fill=color)
-    d.line([(cx-11,104),(cx+10,104)],fill='black',width=4)
-    d.line([(cx,93),(cx+11,104),(cx,115)],fill='black',width=4,joint='curve')
-    center(159,'Коснитесь экрана, чтобы вернуться',13,False,fg)
+    left=None if remaining is None else max(0,min(60,int(remaining)))
+    im.paste(_rail(left),(0,59))
+    travel=min(226,max(0,int(x)))
+    cx=47+travel
+    if travel<28:
+        shade=round(25+(245-25)*(28-travel)/28)
+        center(103,action or 'Подтвердить',21,True,(shade,shade,shade),193,204)
+    if travel:
+        d.rounded_rectangle((12,69,cx+34,139),35,fill='#303035' if positive else '#412626')
+    thumb=_thumb(positive)
+    im.paste(thumb,(cx-35,69),thumb)
     return im
 
 def swipe(gesture,event,now):
@@ -76,6 +96,9 @@ def glyph(d,icon,x,y,c='white'):
     elif icon in ('pc','session'):
         box(-11,-9,11,5);path((0,5),(0,9));path((-5,9),(5,9))
         if icon=='session':path((-7,-2),(-4,-2),(-2,-5),(1,1),(3,-2),(7,-2))
+    elif icon=='laptop':
+        box(-13,-10,13,7,3)
+        path((-16,10),(-13,10),(13,10),(16,10))
     elif icon=='phone':
         box(-7,-11,7,11,3);path((-2,7),(2,7))
     elif icon=='disk':
@@ -98,12 +121,61 @@ def glyph(d,icon,x,y,c='white'):
         d.ellipse((x-5,y-10,x+5,y),outline=c,width=2)
         d.arc((x-10,y+2,x+10,y+19),180,360,fill=c,width=2)
 
-def header(ui,title,tool=None):
-    im=Image.new('RGB',(320,172),'black')
-    d=ImageDraw.Draw(im)
+SECONDARY=(5,119,156,167)
+PRIMARY=(163,119,314,167)
+FULL=(5,119,314,167)
+
+
+def button(ui,d,rect,label,primary=False,danger=False,focus=False):
+    x,y,u,v=rect
+    fill='#f4f4f6' if primary else '#1b1c1f'
+    fg='black' if primary else '#ff948e' if danger else 'white'
+    stroke=('#939398' if primary else 'white') if focus else None
+    d.rounded_rectangle(rect,13,fill=fill,outline=stroke,width=2)
+    size=16
+    while size>12 and ui.face(size,True).getlength(label)>u-x-10:size-=1
+    d.text(((x+u)//2,(y+v)//2-1),short(ui,label,u-x-10,size,True),
+           anchor='mm',font=ui.face(size,True),fill=fg)
+
+
+def heading(ui,d,title,subtitle=None,icon=None):
     d.rounded_rectangle(BACK,13,fill='#1b1c1f')
     glyph(d,'back',28,22)
-    d.text((160,21),short(ui,title,204,18,True),anchor='mm',font=ui.face(18,True),fill='white')
+    width=204 if icon else 246
+    if subtitle:
+        primary,secondary=(subtitle,title) if icon else (title,subtitle)
+        for label,y,size,bold,col in [(primary,13,18,True,'white'),(secondary,35,14,False,'#b1b1b8')]:
+            while size>13 and ui.face(size,bold).getlength(label)>width:size-=1
+            d.text((65,y),short(ui,label,width,size,bold),anchor='lm',font=ui.face(size,bold),fill=col)
+        if icon:glyph(d,icon,292,23,'#d7d7da')
+    else:
+        d.text((160,21),short(ui,title,204,18,True),anchor='mm',font=ui.face(18,True),fill='white')
+
+
+@lru_cache(maxsize=3)
+def _code_track(left):
+    from panel import timed_outline
+    track=Image.new('RGB',(960,198),'black')
+    rect=(16,13,943,187)
+    ImageDraw.Draw(track).rounded_rectangle(rect,48,fill='#111114')
+    timed_outline(track,rect,left,radius=48,width=6)
+    return track.resize((320,66),Image.Resampling.LANCZOS)
+
+
+def code_panel(ui,image,code,remaining):
+    image.paste(_code_track(max(0,min(60,int(remaining)))),(0,48))
+    d=ImageDraw.Draw(image)
+    code=str(code or '')
+    if len(code)==6 and code.isdigit():
+        for x,digit in zip((86,112,138,182,208,234),code):
+            d.text((x,80),digit,anchor='mm',font=ui.face(33,True),fill='white')
+    else:d.text((160,80),'Запрос',anchor='mm',font=ui.face(21,True),fill='white')
+
+
+def header(ui,title,tool=None,*,subtitle=None,icon=None):
+    im=Image.new('RGB',(320,172),'black')
+    d=ImageDraw.Draw(im)
+    heading(ui,d,title,subtitle,icon)
     if tool:
         d.rounded_rectangle(TOOLS,13,fill='#1b1c1f')
         glyph(d,tool,291,22,'#ff938a' if tool=='exit' else 'white')

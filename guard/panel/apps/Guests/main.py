@@ -5,7 +5,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'Guard'))
 from main import lock_app,check_only
 from hardware import Framebuffer,TouchDevice
 from approval import ApprovalClient,ApprovalError,ARM_DELAY
-from panel import timed_outline,Screen,Gesture,EXIT,LEFT,RIGHT,BAR,KNOB,RED,GREEN,MUTED,WHITE,wrap
+from panel import code_panel,Screen,Gesture,EXIT,LEFT,RIGHT,BAR,KNOB,RED,GREEN,MUTED,WHITE,wrap
 
 
 class Panel:
@@ -81,18 +81,12 @@ def paint(ui,mode,row,progress,info,idx,count,lines,part,minutes=15,section=0,ma
         confirm=mode!='request'
         member=request.get('member')
         signup=request.get('email') and not member
-        title={'request':'Аккаунт' if signup else 'Вход','allow':'Аккаунт?' if signup else 'Вход?','deny':'Отказ?'}[mode]
-        img=ui.base(title+'   '+str(request['seconds']//60)+':'+str(request['seconds']%60).zfill(2),confirm,(GREEN if mode=='allow' else RED) if confirm else None)
-        ip=request['ip']
-        rows=wrap('IP  '+ip,ui.face(15),296)
-        for j,line in enumerate(rows):
-            ui.label((160,58+j*16 if len(rows)>1 else 63),line,15 if len(rows)>1 else 17,MUTED,center=True)
-        caption='Гость' if member else 'Регистрация' if signup else duration(minutes) if confirm else 'Разовый'
-        ui.label((160,97 if len(rows)>1 else 92),request['code'][:3]+' '+request['code'][3:]+'   ·   '+caption,20,WHITE,True,center=True)
+        title='Вход гостя' if member else 'Регистрация' if signup else 'Разовый доступ'
+        img=ui.base(title,subtitle=request['ip'])
         if confirm:
-            ui.slider(progress,mode=='allow')
+            ui.slider(progress,mode=='allow',request['ip'],request['seconds'])
         else:
-            timed_outline(img,(13,81 if len(rows)>1 else 77,306,110),request['seconds'])
+            code_panel(ui,img,request['code'],request['seconds'])
             ui.button(LEFT,'Отказать',RED)
             ui.button(RIGHT,'Аккаунт' if member else 'Почта' if signup else 'Выбрать срок',WHITE)
     return img
@@ -249,7 +243,7 @@ def run(peer,ui,touch,display):
                     if mode in ('allow','deny'):
                         if mode=='allow':
                             title='Разрешить вход' if req.get('member') else 'Только регистрация' if req.get('email') else 'Доступ · '+duration(minutes)
-                        detail='Код  '+req['code'][:3]+' '+req['code'][3:]+'    ·    '+str(req['seconds'])+' с'
+                        detail=req.get('email') or 'Разовый гость'
                         if mode=='allow' and not req.get('email'):
                             choice=('Все права' if len(editor.draft)==len(LABELS) else
                                     'Стандарт' if editor.draft==set(STANDARD) else
@@ -262,8 +256,11 @@ def run(peer,ui,touch,display):
                         title='Сохранить · без свайпа' if editor.auto else 'Сохранить · со свайпом'
                         detail=('Просмотр' if not editor.draft else ('С удалением' if 'storage_delete' in editor.draft else f'Прав · {len(editor.draft)}'))+'   /   '+row['name']
                     else:detail=row['name']
-                    image=slide_frame(ui,title,detail,gesture.x,positive)
-                    if mode in ('allow','deny'):timed_outline(image,(3,32,316,59),req['seconds'])
+                    remaining=req['seconds'] if mode in ('allow','deny') else None
+                    action_label={'allow':'Разрешить','deny':'Отказать'}.get(mode)
+                    if action_label and (req.get('email') or mode=='deny'):
+                        title='Вход гостя' if req.get('member') else 'Регистрация' if req.get('email') else 'Разовый доступ'
+                    image=slide_frame(ui,title,detail,gesture.x,positive,remaining,action_label)
                     buttons.append(('slide',KNOB))
                 else:
                     image=paint(ui,mode,row,0,info,idx,len(rows),lines,part,minutes,section,mail)
