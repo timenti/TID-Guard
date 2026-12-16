@@ -909,7 +909,7 @@ async function renderDevices(fields,config) {
     const line=document.createElementNS(SVG_NS,'rect');
     line.setAttribute('pathLength','100');line.setAttribute('rx','17');
     outline.append(line.cloneNode(),line);
-    const digits=el('span',(result.code||'').replace(/^(...)/,'$1 '));
+    const digits=el('span',laptop?'••• •••':(result.code||'').replace(/^(...)/,'$1 '));
     badge.append(digits,outline);
     const left=el('div',undefined,'approval-visual'),right=el('div',undefined,'approval-copy');
     box.replaceChildren(left,right);box.classList.add('approval-stage');
@@ -929,7 +929,7 @@ async function renderDevices(fields,config) {
       badge.classList.toggle('soon',remaining<=10);
       label.textContent=phase==='pair'?'На перенос кода':'На подтверждение';
       heading.textContent=phase==='pair'?'Перенесите код':'Ждём подтверждения';
-      help.textContent=phase==='pair'?'Скопируйте код и вставьте его в Tid Drive.':'Сверьте цифры и подтвердите запрос на KVM.';
+      help.textContent=phase==='pair'?'Скопируйте код и вставьте его в Tid Drive.':laptop?'Сверьте цифры в Tid Drive и на KVM. Если они совпали, подтвердите запрос на KVM.':'Сверьте цифры и подтвердите запрос на KVM.';
     }
     function finish(ok,text,explanation,retry=false){
       clearInterval(clock);scrub();
@@ -966,6 +966,7 @@ async function renderDevices(fields,config) {
           finish(false,expired?'Время истекло':'Запрос завершён',expired?'':'Доступ не предоставлен.',expired);return;
         }
         if(row.state==='pending'||row.state==='pair'){
+          if(laptop&&row.check_code)digits.textContent=row.check_code.replace(/^(...)/,'$1 ');
           const next=(row.approval_until||row.until)-list.server_time;
           if(row.state!==phase){phase=row.state;result.until=row.approval_until||row.until;scrub();end=Date.now()+1000*Math.max(0,next);draw();}
           else if(Number.isFinite(next))end=Math.min(end,Date.now()+1000*Math.max(0,next));
@@ -986,7 +987,7 @@ async function renderDevices(fields,config) {
       setup.append(icon(windows?'laptop':'mobile','product'),el('strong',windows?'1. Установите Tid Drive':'Подключите iPhone'));
       if(windows){
         const download=el('a','Скачать для Windows','drive-download');
-        download.href='https://github.com/timenti/TID-Guard/releases/download/v0.7.3/TIDDrive.exe';
+        download.href='https://github.com/timenti/TID-Guard/releases/download/v0.7.8/TIDDrive.exe';
         download.target='_blank';download.rel='noopener noreferrer';
         download.prepend(icon('download'));
         setup.append(note('Откройте TIDDrive.exe на ноутбуке и нажмите «Установить».'),download);
@@ -1003,7 +1004,7 @@ async function renderDevices(fields,config) {
     const extra=el('details',undefined,'guide');
     extra.open=!!old;extra.append(el('summary',old?'Изменить права':'Диски и права'));
     if(kind==='windows'){
-      box.append(note('Каждое подключение диска подтверждается на экране KVM.'));
+      box.append(note('Для подключения нужны TPM 2.0 и подтверждение на экране KVM.'));
     }
     const grid=el('div',undefined,'access-grid');extra.append(grid);
     function checks(title,choices,defaults){
@@ -1048,7 +1049,7 @@ async function renderDevices(fields,config) {
     const card=el('article'),description=el('div',undefined,'device-description'),controls=el('div',undefined,'device-actions');
     const status=el('span',row.connected?(row.kind==='phone'?'Недавно активно':'В сети'):names[row.state],'device-status');
     if(row.connected)status.classList.add('online');
-    const mode=row.kind==='phone'?'S3':'Свайп на KVM';
+    const mode=row.kind==='phone'?'S3':row.tpm_pinned?'TPM · Свайп на KVM':row.state==='active'?'Подключите заново для проверки TPM':'Свайп на KVM';
     const title=el('div',undefined,'device-title');title.append(el('strong',row.name),status);
     description.append(title,note([mode,row.ip,row.last_seen?new Date(row.last_seen*1000).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):''].filter(Boolean).join(' · ')));
     const scope=el('details',undefined,'device-scope');

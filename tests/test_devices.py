@@ -293,8 +293,12 @@ class DeviceTest(unittest.TestCase):
             return t.decode(send('challenge')['challenge'],32)
         def pin(value):
             with self.db.db() as db:t.enroll(db,value,int(time.time()))
-        send('pair',ticket=ticket['ticket'],key=t.encode(modulus(key)))
-        self.decide()
+        # A previous installation already granted a mount before the upgrade.
+        with self.db.db() as db:
+            db.execute("UPDATE devices SET state='active',ticket=NULL,pub=?,mount=?,until=? WHERE id=?",
+                       (t.encode(modulus(key)),mount,int(time.time())+300,did))
+        with self.assertRaises(ExchangeError):send('lease')
+        with self.assertRaises(ExchangeError):send('open')
         fp=t.fingerprint(dict(id=did,pub=t.encode(modulus(key))),area(ak,True))
         self.assertFalse(send('attest',**evidence(challenge()))['tpm_verified'])
         with self.assertRaises(ValueError):pin(fp)  # paired mount still open
@@ -345,7 +349,22 @@ class DeviceTest(unittest.TestCase):
     def test_laptop(self):
         from cryptography.hazmat.primitives import hashes
         from cryptography.hazmat.primitives.asymmetric import padding,rsa
+        import guard_tpm as t
         key=rsa.generate_private_key(public_exponent=65537,key_size=2048)
+        ak=rsa.generate_private_key(public_exponent=65537,key_size=2048)
+        def modulus(key):
+            return key.public_key().public_numbers().n.to_bytes(256,'big')
+        def area(key,ak=False):
+            header='0001000b00050472000000100014000b' if ak else '0001000b00040472000000100010'
+            return bytes.fromhex(header+'0800000000000100')+modulus(key)
+        def sign(key,data):
+            return key.sign(data,padding.PKCS1v15(),hashes.SHA256())
+        def evidence(nonce,authority=ak,subject=None):
+            subject=subject or area(key)
+            name=t.tpm2b(t.name(subject))
+            signed=bytes.fromhex('ff5443478017')+t.tpm2b(t.name(area(authority,True)))+t.tpm2b(nonce)+bytes(25)+name+name
+            return dict(ak=t.encode(area(authority,True)),subject=t.encode(subject),
+                        signed=t.encode(signed),signature=t.encode(sign(authority,signed)))
         ticket=self.create('windows','confirm')
         did=ticket['id']
         mount=secrets.token_hex(16)
@@ -360,26 +379,58 @@ class DeviceTest(unittest.TestCase):
         send=lambda req:self.db.windows(req,'127.0.0.1')
         pair=request('pair')
         pair.update(ticket=ticket['ticket'],key=base64.b64encode(key.public_key().public_numbers().n.to_bytes(256,'big')).decode())
+        def prove():
+            nonce=t.decode(send(request('challenge'))['challenge'],32)
+            self.assertTrue(send(request('attest',**evidence(nonce)))['tpm_verified'])
+        with self.assertRaises(ExchangeError):send(pair)
+        with self.assertRaises(ExchangeError):send(dict(pair,**evidence(bytes(32))))
+        self.assertEqual(self.db.panel(dict(action='show'))['count'],0)
+        pair.update(evidence(t.sha(('TID-PAIR2|'+did+'|'+mount+'|'+ticket['ticket']).encode('ascii'))))
         result=send(pair)
-        self.assertEqual(result['code'],ticket['code'])
+        fp=t.fingerprint(dict(id=did,pub=pair['key']),area(ak,True))
+        raw=t.sha(('TID-CHECK2|'+fp+'|'+result['salt']).encode('ascii'))
+        code='%06d'%(int.from_bytes(raw[:4],'big')%1000000)
+        self.assertEqual(self.db.panel(dict(action='show'))['code'],code)
+        self.assertEqual(self.db.owner(dict(action='list'),{})['devices'][0]['check_code'],code)
+        self.assertFalse(send(request('status'))['tpm_verified'])
+        with self.assertRaises(ExchangeError):send(pair)
         self.assertEqual(result['approval_until']-result['server_time'],60)
         self.assertTrue(send(request('open'))['wait'])
         self.decide()
+        self.assertTrue(send(request('status'))['tpm_verified'])
         self.assertFalse(send(request('open'))['wait'])
         lease=request('lease')
         grant=send(lease)
         self.assertEqual(self.db.lookup(grant['access'])['id'],did)
         with self.assertRaises(ExchangeError): send(lease)
+        with self.db.db(False) as db:
+            until=self.db.get(db,did)['until']
+        with patch('guard_devices.time.time',return_value=grant['expires']-30):
+            renewed=send(request('lease'))
+            self.assertEqual(renewed['expires'],grant['expires']+270)
         with patch('guard_devices.time.time',return_value=grant['expires']+1):
             with self.assertRaises(ExchangeError): self.db.lookup(grant['access'])
+            self.assertEqual(self.db.lookup(renewed['access'])['id'],did)
+        with patch('guard_devices.time.time',return_value=until-1):
+            final=send(request('lease'))
+            live=self.db.lookup(final['access'])
+            self.assertTrue(self.db.continuing(live))
+        with patch('guard_devices.time.time',return_value=until):
+            self.assertFalse(self.db.continuing(live))
+            with self.assertRaises(ExchangeError):self.db.lookup(final['access'])
+            with self.assertRaises(ExchangeError):send(request('lease'))
         send(request('close'))
         with self.assertRaises(ExchangeError): self.db.lookup(grant['access'])
         mount=secrets.token_hex(16)
+        with self.assertRaises(ExchangeError):send(request('open'))
+        prove()
         self.assertTrue(send(request('open'))['wait'])
         self.decide()
+        self.assertTrue(send(request('status'))['tpm_verified'])
         self.assertFalse(send(request('open'))['wait'])
         send(request('close'))
         mount=secrets.token_hex(16)
+        prove()
         pending=send(request('open'))
         self.assertEqual(pending['approval_until']-pending['server_time'],60)
         with patch('guard_devices.time.time',return_value=pending['approval_until']):
@@ -392,6 +443,8 @@ class DeviceTest(unittest.TestCase):
             rights=['upload','download'] if 'upload' not in before['rights'] else ['download']
             with self.assertRaises(ExchangeError):send(request('settings','auto',rights=rights,revision=before['revision']))
             packet=request('settings',mode,rights=rights,revision=before['revision'])
+            with self.assertRaises(ExchangeError):send(packet)
+            prove()
             pending=send(packet)
             self.assertEqual(pending['approval_until']-pending['server_time'],60)
             show=self.db.panel({'action':'show'})

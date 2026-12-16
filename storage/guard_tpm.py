@@ -89,7 +89,43 @@ def policy(db, row, mount, now):
 
 def allowed(db, row, mount, now):
     state = policy(db, row, mount, now)
-    return not state['tpm_required'] or state['tpm_verified']
+    return state['tpm_required'] and state['tpm_verified']
+
+
+def verify_evidence(row, data, nonce):
+    ak = decode(data.get('ak'), 312)
+    certify(ak, decode(data.get('subject'), 312), decode(data.get('signed'), 173),
+            decode(data.get('signature'), 256), nonce, decode(row['pub'], 256))
+    return fingerprint(row, ak)
+
+
+def stage_pair(db, data, expires):
+    """The one-use random ticket challenges both keys before showing any approval."""
+    did, mount = data['id'], data['mount']
+    nonce = sha(('TID-PAIR2|' + did + '|' + mount + '|' + data['ticket']).encode('ascii'))
+    pub = data['key']
+    pin = verify_evidence(dict(id=did, pub=pub), data, nonce)
+    # Return the salt only after the AK and signing key are committed. The
+    # trusted Windows client computes its own display code from the local AK.
+    salt = secrets.token_hex(16)
+    raw = sha(('TID-CHECK2|' + pin + '|' + salt).encode('ascii'))
+    code = '%06d' % (int.from_bytes(raw[:4], 'big') % 1000000)
+    db.execute('INSERT INTO tpm_sessions VALUES(?,?,?,?,?)', (did, mount, pin, pub, expires))
+    return salt, code
+
+
+def confirm_pair(db, row, now, until):
+    # This function is called exclusively by the physical approval path.
+    did = row['id']
+    entry = db.execute("""SELECT pin FROM tpm_sessions WHERE device=? AND mount=?
+                          AND pub=? AND expires>?""", (did, row['mount'], row['pub'], now)).fetchone()
+    if not entry or row['state'] != 'pending':
+        return False
+    db.execute('INSERT INTO tpm_pins VALUES(?,?)', (did, entry[0]))
+    db.execute('UPDATE tpm_sessions SET expires=? WHERE device=? AND mount=?',
+               (until, did, row['mount']))
+    db.execute("INSERT INTO history(stamp,device,action,ip) VALUES(?,?,'tpm_pin','')", (now, did))
+    return True
 
 
 def exchange(db, row, data, now):
@@ -104,12 +140,9 @@ def exchange(db, row, data, now):
                           WHERE device=? AND mount=? AND pub=? AND expires>?""",
                        (did, mount, row['pub'], now)).fetchone()
     check(entry is not None)
-    ak = decode(data.get('ak'), 312)
-    pin = fingerprint(row, ak)
+    pin = verify_evidence(row, data, entry[0])
     if state['tpm_required']:
         check(db.execute('SELECT 1 FROM tpm_pins WHERE device=? AND pin=?', (did, pin)).fetchone())
-    certify(ak, decode(data.get('subject'), 312), decode(data.get('signed'), 173),
-            decode(data.get('signature'), 256), entry[0], decode(row['pub'], 256))
     db.execute('DELETE FROM tpm_challenges WHERE device=?', (did,))
     if not state['tpm_required']:
         # A self-supplied AK can only stage a candidate. Never authorize from this.

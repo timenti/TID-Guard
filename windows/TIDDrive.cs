@@ -22,7 +22,7 @@ using System.Runtime.InteropServices;
 
 
 [assembly: AssemblyTitle("Tid Drive")]
-[assembly: AssemblyVersion("0.7.7.0")]
+[assembly: AssemblyVersion("0.7.8.0")]
 sealed class TIDDrive : Form {
     public sealed class Profile {
         public string id, endpoint, region, mode;
@@ -38,7 +38,7 @@ sealed class TIDDrive : Form {
         public int revision;
         public string outcome;
         public bool wait,expired,pending,tpm_required,tpm_verified,tpm_candidate;
-        public string challenge;
+        public string challenge,salt;
         public long approval_until,server_time;
     }
     #pragma warning restore 0649
@@ -147,17 +147,11 @@ sealed class TIDDrive : Form {
         c.Parameters.Add(new CngProperty("PCP_RSA_SCHEME_HASH_ALG",BitConverter.GetBytes(11),CngPropertyOptions.None));
         return CngKey.Create(CngAlgorithm.Rsa,name,c);
     }
-    static async Task<string> Attest(Profile p,string mount,bool enroll){
-        // A pre-upgrade local profile may still say auto or hello. Only confirm
-        // is accepted for TPM and a probe must not rewrite the saved profile.
-        p=new Profile{id=p.id,endpoint=p.endpoint,region=p.region,mode="confirm"};
-        var response=await Request(p,"challenge",mount).ConfigureAwait(false);
-        var nonce=Convert.FromBase64String(response.challenge);
-        if(nonce.Length!=32||(!enroll&&!response.tpm_required))throw new CryptographicException();
+    static async Task<Tuple<Dictionary<string,string>,string>> Claim(Profile p,byte[] nonce,bool create){
         string pin=null;
         var evidence=await Task.Run(delegate{
             using(var key=CngKey.Open("TID-"+p.id,Platform))
-            using(var ak=Authority(p.id,enroll&&!response.tpm_required))
+            using(var ak=Authority(p.id,create))
             using(var a=ak.Handle)using(var s=key.Handle)
             using(var rsa=new RSACng(key))using(var sha=SHA256.Create()){
                 var area=Area(Prop(a,"PCP_TPM12_IDBINDING"),0);
@@ -170,6 +164,37 @@ sealed class TIDDrive : Form {
                 };
             }
         }).ConfigureAwait(false);
+        return Tuple.Create(evidence,pin);
+    }
+    static byte[] HashText(string input){
+        using(var sha=SHA256.Create())return sha.ComputeHash(Encoding.ASCII.GetBytes(input));
+    }
+    static async Task<Reply> PairProof(Profile p,string mount,string ticket){
+        byte[] nonce=HashText("TID-PAIR2|"+p.id+"|"+mount+"|"+ticket);
+        var claim=await Claim(p,nonce,true).ConfigureAwait(false);
+        var reply=await Request(p,"pair",mount,ticket,evidence:claim.Item1).ConfigureAwait(false);
+        if(!Regex.IsMatch(reply.salt??"","^[0-9a-f]{32}$"))
+            throw new InvalidOperationException("Обновите службу S3 на KVM.");
+        var h=HashText("TID-CHECK2|"+claim.Item2+"|"+reply.salt);
+        uint value=((uint)h[0]<<24)|((uint)h[1]<<16)|((uint)h[2]<<8)|h[3];
+        reply.code=(value%1000000).ToString("D6",System.Globalization.CultureInfo.InvariantCulture);
+        return reply;
+    }
+    static void DropAuthority(string id){
+        try{
+            if(CngKey.Exists("TID-AK2-"+id,Platform))using(var ak=Authority(id,false))ak.Delete();
+        }catch(CryptographicException){}
+    }
+    static async Task<string> Attest(Profile p,string mount,bool enroll){
+        // A pre-upgrade local profile may still say auto or hello. Only confirm
+        // is accepted for TPM and a probe must not rewrite the saved profile.
+        p=new Profile{id=p.id,endpoint=p.endpoint,region=p.region,mode="confirm"};
+        var response=await Request(p,"challenge",mount).ConfigureAwait(false);
+        var nonce=Convert.FromBase64String(response.challenge);
+        if(nonce.Length!=32||(!enroll&&!response.tpm_required))throw new CryptographicException();
+        var claim=await Claim(p,nonce,enroll&&!response.tpm_required).ConfigureAwait(false);
+        var evidence=claim.Item1;
+        string pin=claim.Item2;
         var verdict=await Request(p,"attest",mount,evidence:evidence).ConfigureAwait(false);
         if(verdict.tpm_required&&verdict.tpm_verified)return "TPM verified";
         if(enroll&&verdict.tpm_candidate&&!verdict.tpm_required)return pin;
@@ -339,7 +364,8 @@ sealed class TIDDrive : Form {
             var watch=Stopwatch.StartNew();
             string attempt=RandomId();
             var answer=await Request(p,"status",attempt);
-            if(answer.tpm_required)await Attest(p,attempt,false);
+            if(!answer.tpm_required)throw new CryptographicException();
+            await Attest(p,attempt,false);
             if(String.IsNullOrEmpty(answer.mode))throw new InvalidOperationException();
             bool ready=File.Exists(Path.Combine(Root,"rclone.exe"))&&HasDriver();
             string disk=mapped==null?"Свободен "+Letter():"Диск "+mapped;
@@ -450,6 +476,7 @@ sealed class TIDDrive : Form {
                 if(checks[1].Checked&&checks[3].Checked)rights=rights.Concat(new[]{"overwrite"}).ToArray();
                 if(mode==current.mode&&rights.OrderBy(x=>x).SequenceEqual(current.rights.OrderBy(x=>x)))return;
                 submit.Enabled=exit.Enabled=false;
+                await Attest(profile,attempt,false);
                 var reply=await Request(profile,"settings",attempt,null,mode,rights,current.revision);
                 waiting=true;
                 if(!Regex.IsMatch(reply.code??"","^[0-9]{6}$"))throw new InvalidDataException();
@@ -540,9 +567,9 @@ sealed class TIDDrive : Form {
         if(setup){
             bool installed=File.Exists(Target);
             title.Text=installed?"Обновление Tid Drive":"Tid Drive";
-            state.Text="Версия 0.7.7";
+            state.Text="Версия 0.7.8";
             details.Visible=true;connect.Width=340;
-            details.Click+=delegate{Process.Start("https://github.com/timenti/TID-Guard/releases/tag/v0.7.7");};
+            details.Click+=delegate{Process.Start("https://github.com/timenti/TID-Guard/releases/tag/v0.7.8");};
             connect.Text=installed?"Обновить":"Установить";
             connect.Top=380;
             ClientSize=new Size(462,458);
@@ -574,7 +601,7 @@ sealed class TIDDrive : Form {
             try {
                 var p=LoadProfile();
                 if (CngKey.Exists("TID-"+p.id,Platform)) using (var key=CngKey.Open("TID-"+p.id,Platform)) key.Delete();
-                if(CngKey.Exists("TID-AK2-"+p.id,Platform))using(var ak=Authority(p.id,false))ak.Delete();
+                DropAuthority(p.id);
                 File.Delete(FileName);
                 ResetUI();return;
             } catch {}
@@ -728,7 +755,7 @@ sealed class TIDDrive : Form {
         if (data==null || !Uri.TryCreate(data.endpoint,UriKind.Absolute,out uri) || uri.Scheme!="https" ||
             uri.UserInfo!="" || uri.PathAndQuery!="/" || uri.Fragment!="" ||
             !Regex.IsMatch(data.id??"","\\A[a-f0-9]{32}\\z") || !Regex.IsMatch(data.ticket??"","\\A[A-Za-z0-9_-]{43}\\z") ||
-            !Regex.IsMatch(data.region??"","\\A[a-z0-9-]{1,48}\\z") || !new[]{"hello","confirm","auto"}.Contains(data.mode))
+            !Regex.IsMatch(data.region??"","\\A[a-z0-9-]{1,48}\\z") || data.mode!="confirm")
             throw new InvalidOperationException("Проверьте строку подключения.");
         if (!await Ask("Это адрес вашей KVM?",uri.Authority,"Подключить"))
             throw new OperationCanceledException();
@@ -737,18 +764,20 @@ sealed class TIDDrive : Form {
         args.Parameters.Add(new CngProperty("Length",BitConverter.GetBytes(2048),CngPropertyOptions.None));
         using (var key=CngKey.Create(CngAlgorithm.Rsa,"TID-"+p.id,args)) {
             try {
-                var reply=await Request(p,"pair",mount,data.ticket);
+                state.Text="Проверяем TPM…";
+                var reply=await PairProof(p,mount,data.ticket);
                 if (!Regex.IsMatch(reply.code??"","^[0-9]{6}$")) throw new InvalidOperationException("Нет кода подтверждения.");
                 title.Text="Подтвердите доступ";art.Match(reply.code.Substring(0,3)+" "+reply.code.Substring(3));
                 state.Text="Сверьте цифры на экране KVM в «Устройствах».\nПодтвердите подключение свайпом.";
                 art.Countdown(reply.approval_until-reply.server_time);
                 invite.Visible=false;
-            } catch { key.Delete(); throw; }
+            } catch { DropAuthority(p.id);key.Delete(); throw; }
         }
         return p;
     }
     static async void DiscardAttempt(Profile p,string mount) {
         try{await Request(p,"close",mount);}catch{}
+        DropAuthority(p.id);
         try{using(var key=CngKey.Open("TID-"+p.id,Platform))key.Delete();}catch(CryptographicException){}
     }
     static async void CloseMount(Profile p,string mount) {
@@ -772,7 +801,8 @@ sealed class TIDDrive : Form {
             kvmHost=new Uri(p.endpoint).IdnHost;
             token.ThrowIfCancellationRequested();
             var info=await Request(p,"status",mount);
-            if(info.tpm_required){
+            if(!fresh&&!info.tpm_required)throw new InvalidOperationException("Подключите ноутбук заново для проверки TPM.");
+            if(!fresh&&info.tpm_required){
                 state.Text="Проверяем TPM…";
                 await Attest(p,mount,false);
                 token.ThrowIfCancellationRequested();

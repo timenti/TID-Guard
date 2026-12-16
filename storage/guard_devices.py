@@ -73,6 +73,13 @@ class Devices:
                 device TEXT PRIMARY KEY, mount TEXT, pub TEXT, nonce BLOB, expires INTEGER);
               CREATE TABLE IF NOT EXISTS tpm_sessions(
                 device TEXT, mount TEXT, pin TEXT, pub TEXT, expires INTEGER, PRIMARY KEY(device,mount));
+              CREATE TRIGGER IF NOT EXISTS forget_tpm_mount
+              AFTER UPDATE OF mount ON devices
+              WHEN OLD.mount IS NOT NULL AND NEW.mount IS NOT OLD.mount
+              BEGIN
+                DELETE FROM tpm_sessions WHERE device=OLD.id AND mount=OLD.mount;
+                DELETE FROM tpm_challenges WHERE device=OLD.id AND mount=OLD.mount;
+              END;
               CREATE TABLE IF NOT EXISTS proofs(nonce TEXT PRIMARY KEY, expires INTEGER);
               CREATE TABLE IF NOT EXISTS proposals(
                 device TEXT PRIMARY KEY, attempt TEXT, revision INTEGER, mode TEXT,
@@ -208,12 +215,12 @@ class Devices:
                 require(set(ceiling)<=set(RIGHTS) and action in ('list','create','claim','block','revoke'))
                 if action=='list':
                     rows=db.execute("SELECT d.* FROM devices d JOIN guest_devices g ON d.id=g.device WHERE g.scope=? AND g.valid>? AND d.state!='revoked' ORDER BY d.rowid DESC",(guest,now))
-                    return dict(server_time=now,devices=[dict(public(r),connected=self.connected(r,now)) for r in rows],
+                    return dict(server_time=now,devices=[self.list_entry(db,r,now) for r in rows],
                                 volumes=volumes,ceiling=list(ceiling),events=[])
                 if action!='create':
                     require(db.execute("SELECT 1 FROM guest_devices WHERE device=? AND scope=? AND valid>?",(did,guest,now)).fetchone())
             if action == 'list':
-                return dict(server_time=now,devices=[dict(public(r),connected=self.connected(r,now)) for r in db.execute('SELECT * FROM devices ORDER BY rowid DESC')],
+                return dict(server_time=now,devices=[self.list_entry(db,r,now) for r in db.execute('SELECT * FROM devices ORDER BY rowid DESC')],
                             volumes=volumes, legacy=bool(db.execute('SELECT value FROM settings').fetchone()[0]),
                             events=[dict(r) for r in db.execute('SELECT * FROM history ORDER BY seq DESC LIMIT 25')])
             if action == 'create':
@@ -273,8 +280,21 @@ class Devices:
             db.execute("UPDATE devices SET state='blocked',mount=NULL,pending=NULL,version=version+1 WHERE id=?",(did,))
         else:
             db.execute("UPDATE devices SET state='revoked',ticket=NULL,pub=NULL,mount=NULL,pending=NULL,version=version+1 WHERE id=?",(did,))
+        if row['kind']=='windows':
+            for table in ('tpm_candidates','tpm_challenges','tpm_sessions'):
+                db.execute(f'DELETE FROM {table} WHERE device=?',(did,))
+            if action=='revoke':
+                db.execute('DELETE FROM tpm_pins WHERE device=?',(did,))
         if action=='revoke' or row['kind']=='windows':
             db.execute('DELETE FROM credentials WHERE device=?',(did,))
+
+    def list_entry(self,db,row,now):
+        item=dict(public(row),connected=self.connected(row,now))
+        if row['kind']=='windows':
+            item['tpm_pinned']=tpm.policy(db,row,row['mount'],now)['tpm_required']
+            if row['state']=='pending' and row['mount']:
+                item['check_code']=row['code']
+        return item
 
     @staticmethod
     def connected(row,now):
@@ -392,6 +412,8 @@ class Devices:
                     require(row['state'] in ('pending','blocked'))
                     state='ready' if row['kind']=='phone' and row['ticket'] else 'active'
                     until=now+43200 if row['kind']=='windows' and row['mount'] else now+TRANSFER_SECONDS if state=='ready' else row['until']
+                    if row['kind']=='windows' and row['mount']:
+                        require(tpm.confirm_pair(db,row,now,until))
                     db.execute('UPDATE devices SET state=?,until=?,version=version+1 WHERE id=?',(state,until,row['id']))
             elif action=='reject' and row['pending']:
                 db.execute('INSERT OR REPLACE INTO ended_requests VALUES(?,?,?)',(row['id'],row['pending'],now+300))
@@ -442,6 +464,7 @@ class Devices:
                 if action=='preferences':
                     return dict(mode=row['mode'],rights=public(row)['rights'],revision=row['version'])
                 if action=='settings':
+                    require(tpm.allowed(db,row,mount,now))
                     require(not row['pending'] and row['mount']!=mount)
                     require(self.guest_valid(db,did,rights))
                     volumes=public(row)['volumes']
@@ -465,9 +488,15 @@ class Devices:
                     return dict(outcome='reject')
                 return dict(wait=True,approval_until=change['expires'],server_time=now)
             if action=='pair':
-                db.execute("UPDATE devices SET pub=?,ip=?,state='pending',ticket=NULL,mount=?,until=?,version=version+1 WHERE id=?",(key,ip,mount,now+APPROVAL_SECONDS,did))
+                from cryptography.exceptions import InvalidSignature
+                require(isinstance(data.get('ticket'),str) and mode=='confirm')
+                try:
+                    salt,code=tpm.stage_pair(db,data,now+APPROVAL_SECONDS)
+                except (ValueError,InvalidSignature):
+                    require(False)
+                db.execute("UPDATE devices SET pub=?,ip=?,code=?,state='pending',ticket=NULL,mount=?,until=?,version=version+1 WHERE id=?",(key,ip,code,mount,now+APPROVAL_SECONDS,did))
                 self.event(db,did,'pair',ip)
-                return dict(code=row['code'],mode=row['mode'],approval_until=now+APPROVAL_SECONDS,server_time=now)
+                return dict(salt=salt,mode=row['mode'],approval_until=now+APPROVAL_SECONDS,server_time=now)
             if action=='status':
                 if row['state']=='active' and row['mount']==mount and row['last_seen']<=now-12:
                     db.execute('UPDATE devices SET last_seen=? WHERE id=?',(now,did))
