@@ -12,6 +12,7 @@ import time
 from contextlib import contextmanager
 
 from exchange_core import fail
+import guard_tpm as tpm
 
 RIGHTS = ('download', 'upload', 'mkdir', 'overwrite', 'delete')
 MODES = ('auto', 'hello', 'confirm')
@@ -65,6 +66,13 @@ class Devices:
                 mount TEXT, pending TEXT, deadline INTEGER DEFAULT 0);
               CREATE TABLE IF NOT EXISTS credentials(
                 access TEXT PRIMARY KEY, device TEXT, secret TEXT, expires INTEGER);
+              CREATE TABLE IF NOT EXISTS tpm_pins(device TEXT PRIMARY KEY, pin TEXT NOT NULL);
+              CREATE TABLE IF NOT EXISTS tpm_candidates(
+                device TEXT PRIMARY KEY, pin TEXT, pub TEXT, expires INTEGER);
+              CREATE TABLE IF NOT EXISTS tpm_challenges(
+                device TEXT PRIMARY KEY, mount TEXT, pub TEXT, nonce BLOB, expires INTEGER);
+              CREATE TABLE IF NOT EXISTS tpm_sessions(
+                device TEXT, mount TEXT, pin TEXT, pub TEXT, expires INTEGER, PRIMARY KEY(device,mount));
               CREATE TABLE IF NOT EXISTS proofs(nonce TEXT PRIMARY KEY, expires INTEGER);
               CREATE TABLE IF NOT EXISTS proposals(
                 device TEXT PRIMARY KEY, attempt TEXT, revision INTEGER, mode TEXT,
@@ -135,6 +143,8 @@ class Devices:
 
     @staticmethod
     def clean(db, now):
+        for table in ('tpm_candidates','tpm_challenges','tpm_sessions'):
+            db.execute(f'DELETE FROM {table} WHERE expires<=?', (now,))
         db.execute("DELETE FROM proposals WHERE expires<=?",(now-300,))
         db.execute("DELETE FROM owner_edits WHERE expires<=?",(now,))
         # Never turn an expired open retry into a second request.
@@ -374,6 +384,9 @@ class Devices:
                 if row['pending']:
                     db.execute('DELETE FROM credentials WHERE device=?',(row['id'],))
                     require(row['state']=='active' and row['deadline']>now)
+                    require(tpm.allowed(db,row,row['pending'],now))
+                    db.execute('UPDATE tpm_sessions SET expires=? WHERE device=? AND mount=?',
+                               (now+43200,row['id'],row['pending']))
                     db.execute('UPDATE devices SET mount=pending,pending=NULL,deadline=0,until=?,version=version+1 WHERE id=?',(now+43200,row['id']))
                 else:
                     require(row['state'] in ('pending','blocked'))
@@ -392,7 +405,7 @@ class Devices:
         now=int(time.time())
         did, action, mount, nonce, stamp = (data.get(k) for k in ('id','action','mount','nonce','stamp'))
         require(all(isinstance(x,str) and re.fullmatch('[a-f0-9]{32}',x) for x in (did,mount,nonce)))
-        require(action in ('pair','status','open','lease','close','settings','preferences','decision','withdraw') and type(stamp) is int and abs(stamp-now)<=60)
+        require(action in ('challenge','attest','pair','status','open','lease','close','settings','preferences','decision','withdraw') and type(stamp) is int and abs(stamp-now)<=60)
         with self.db() as db:
             self.clean(db,now)
             row=self.get(db,did)
@@ -417,6 +430,13 @@ class Devices:
             verify(key,data['proof'],message)
             require(not db.execute('SELECT 1 FROM proofs WHERE nonce=?',(nonce,)).fetchone())
             db.execute('INSERT INTO proofs VALUES(?,?)',(nonce,now+125))
+            if action in ('challenge','attest'):
+                require(row['state']=='active' and mode==row['mode']=='confirm')
+                try:
+                    from cryptography.exceptions import InvalidSignature
+                    return tpm.exchange(db,row,data,now)
+                except (ValueError,InvalidSignature):
+                    require(False)
             if action in ('preferences','settings','decision','withdraw'):
                 require(row['state']=='active')
                 if action=='preferences':
@@ -452,9 +472,12 @@ class Devices:
                 if row['state']=='active' and row['mount']==mount and row['last_seen']<=now-12:
                     db.execute('UPDATE devices SET last_seen=? WHERE id=?',(now,did))
                 return dict(wait=row['state']!='active' or row['mount']!=mount,mode=row['mode'],
-                            pending=bool(row['pending'] or row['state']=='pending'),rights=public(row)['rights'])
+                            pending=bool(row['pending'] or row['state']=='pending'),rights=public(row)['rights'],
+                            **tpm.policy(db,row,mount,now))
             require(mode==row['mode']=='confirm')
             if action=='close':
+                db.execute('DELETE FROM tpm_sessions WHERE device=? AND mount=?',(did,mount))
+                db.execute('DELETE FROM tpm_challenges WHERE device=? AND mount=?',(did,mount))
                 require(not self.proposal(db,row,now) or row['pending']!=mount)
                 if row['state']=='pending' and row['mount']==mount:
                     db.execute("DELETE FROM devices WHERE id=?", (did,))
@@ -468,6 +491,7 @@ class Devices:
                 return {}
             if row['state']=='pending':
                 return dict(wait=True,mode=row['mode'],approval_until=row['until'],server_time=now)
+            require(tpm.allowed(db,row,mount,now))
             if action=='lease':
                 require(row['mount']==mount and (mode!='confirm' or row['until']>now))
             if action=='open' and self.proposal(db,row,now):
@@ -502,6 +526,7 @@ class Devices:
                        WHERE c.access=? AND c.expires>? AND d.state='active'""",(access,int(time.time()))).fetchone()
             require(row is not None)
             if row['kind']=='windows':
+                require(tpm.allowed(db,row,row['mount'],time.time()))
                 require(row['mount'] and (row['mode']!='confirm' or row['until']>time.time()))
             info=public(row)
             if info.get('volume_rights'):
@@ -514,6 +539,7 @@ class Devices:
             row=self.get(db,device['id'])
             return (self.guest_valid(db,row['id']) and row['state']=='active' and row['version']==device['version']
                     and row['mount']==device['mount'] and
+                    (row['kind']!='windows' or tpm.allowed(db,row,row['mount'],time.time())) and
                     (row['mode']!='confirm' or row['until']>time.time()))
 
 

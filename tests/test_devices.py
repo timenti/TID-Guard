@@ -261,6 +261,87 @@ class DeviceTest(unittest.TestCase):
         with self.assertRaises(ExchangeError): self.db.owner({'action':'disable_legacy'},{})
 
     @unittest.skipUnless(__import__('importlib.util').util.find_spec('cryptography'),'install cryptography to run RSA tests')
+    def test_pinned_tpm(self):
+        import guard_tpm as t
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding,rsa
+        def generate():
+            return rsa.generate_private_key(public_exponent=65537,key_size=2048)
+        def modulus(key):
+            return key.public_key().public_numbers().n.to_bytes(256,'big')
+        def area(key,ak=False):
+            header='0001000b00050472000000100014000b' if ak else '0001000b00040472000000100010'
+            return bytes.fromhex(header+'0800000000000100')+modulus(key)
+        def sign(key,data):
+            return key.sign(data,padding.PKCS1v15(),hashes.SHA256())
+        key,ak=generate(),generate()
+        ticket=self.create('windows','confirm')
+        did=ticket['id']
+        mount=secrets.token_hex(16)
+        def send(action,**extra):
+            nonce,stamp=secrets.token_hex(16),int(time.time())
+            msg=f'TID1|{action}|{did}|{mount}|{nonce}|{stamp}|confirm'.encode()
+            return self.db.windows(dict(action=action,id=did,mode='confirm',mount=mount,nonce=nonce,
+                stamp=stamp,proof=t.encode(sign(key,msg)),**extra),'127.0.0.1')
+        def evidence(nonce,authority=ak,subject=None):
+            subject=subject or area(key)
+            name=t.tpm2b(t.name(subject))
+            signed=bytes.fromhex('ff5443478017')+t.tpm2b(t.name(area(authority,True)))+t.tpm2b(nonce)+bytes(25)+name+name
+            return dict(ak=t.encode(area(authority,True)),subject=t.encode(subject),
+                        signed=t.encode(signed),signature=t.encode(sign(authority,signed)))
+        def challenge():
+            return t.decode(send('challenge')['challenge'],32)
+        def pin(value):
+            with self.db.db() as db:t.enroll(db,value,int(time.time()))
+        send('pair',ticket=ticket['ticket'],key=t.encode(modulus(key)))
+        self.decide()
+        fp=t.fingerprint(dict(id=did,pub=t.encode(modulus(key))),area(ak,True))
+        self.assertFalse(send('attest',**evidence(challenge()))['tpm_verified'])
+        with self.assertRaises(ValueError):pin(fp)  # paired mount still open
+        send('close')
+        with self.assertRaises(ValueError):pin('0'*64)
+        with patch('guard_devices.time.time',return_value=time.time()+601):
+            with self.assertRaises(ValueError):pin(fp)
+        pin(fp)
+        mount=secrets.token_hex(16)
+        self.assertTrue(send('status')['tpm_required'])
+        for action in ('open','lease'):
+            with self.assertRaises(ExchangeError):send(action)
+        self.assertFalse(self.db.panel(dict(action='show'))['request'])
+        nonce=challenge()
+        good=evidence(nonce)
+        invalid=bytearray(area(key))
+        invalid[7]&=0xfd
+        for bad in (evidence(bytes(32)),evidence(nonce,generate()),evidence(nonce,subject=area(generate())),
+                    evidence(nonce,subject=bytes(invalid)),dict(good,signature=t.encode(bytes(256))),
+                    dict(good,ak='AA=='),dict(good,signed='!'),dict(good,subject=None)):
+            with self.assertRaises(ExchangeError):send('attest',**bad)
+        with patch('guard_devices.time.time',return_value=time.time()+61):
+            with self.assertRaises(ExchangeError):send('attest',**good)
+        first=mount
+        mount=secrets.token_hex(16)
+        with self.assertRaises(ExchangeError):send('attest',**good)
+        mount=first
+        self.assertTrue(send('attest',**good)['tpm_verified'])
+        with self.assertRaises(ExchangeError):send('attest',**good)
+        self.assertTrue(send('open')['wait'])
+        with self.assertRaises(ExchangeError):send('lease')
+        self.decide()
+        self.assertFalse(send('open')['wait'])
+        grant=send('lease')
+        mount=secrets.token_hex(16)
+        with self.assertRaises(ExchangeError):send('open')
+        self.assertTrue(send('attest',**evidence(challenge()))['tpm_verified'])
+        with self.assertRaises(ExchangeError):send('lease')
+        with patch('guard_devices.time.time',return_value=time.time()+130):
+            self.assertFalse(send('status')['tpm_verified'])
+            self.assertEqual(self.db.lookup(grant['access'])['id'],did)
+        mount=first
+        send('close')
+        with self.assertRaises(ExchangeError):send('open')
+        with self.assertRaises(ExchangeError):self.db.lookup(grant['access'])
+
+    @unittest.skipUnless(__import__('importlib.util').util.find_spec('cryptography'),'install cryptography to run RSA tests')
     def test_laptop(self):
         from cryptography.hazmat.primitives import hashes
         from cryptography.hazmat.primitives.asymmetric import padding,rsa

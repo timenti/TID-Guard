@@ -17,10 +17,12 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
+using System.Runtime.InteropServices;
 
 
 [assembly: AssemblyTitle("Tid Drive")]
-[assembly: AssemblyVersion("0.7.3.0")]
+[assembly: AssemblyVersion("0.7.6.0")]
 sealed class TIDDrive : Form {
     public sealed class Profile {
         public string id, endpoint, region, mode;
@@ -35,7 +37,8 @@ sealed class TIDDrive : Form {
         public string[] rights;
         public int revision;
         public string outcome;
-        public bool wait,expired,pending;
+        public bool wait,expired,pending,tpm_required,tpm_verified,tpm_candidate;
+        public string challenge;
         public long approval_until,server_time;
     }
     #pragma warning restore 0649
@@ -58,13 +61,14 @@ sealed class TIDDrive : Form {
         byte[] raw=ProtectedData.Unprotect(File.ReadAllBytes(FileName),null,DataProtectionScope.CurrentUser);
         return Json.Deserialize<Profile>(Encoding.UTF8.GetString(raw));
     }
-    static async Task<Reply> Request(Profile p,string action,string mount,string ticket=null,string proposed=null,string[] rights=null,int revision=0) {
+    static async Task<Reply> Request(Profile p,string action,string mount,string ticket=null,string proposed=null,string[] rights=null,int revision=0,Dictionary<string,string> evidence=null) {
         long stamp=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         string nonce=RandomId();
         string message=String.Join("|","TID1",action,p.id,mount,nonce,stamp.ToString(),p.mode);
         var body=new Dictionary<string,object> {
             {"id",p.id},{"stamp",stamp},{"action",action},{"mode",p.mode},{"nonce",nonce},{"mount",mount}
         };
+        if(evidence!=null)foreach(var pair in evidence)body.Add(pair.Key,pair.Value);
         if(action=="settings"){
             body["mode"]=proposed;body["rights"]=rights;body["revision"]=revision;
             message=String.Join("|","TID1",action,p.id,mount,nonce,stamp.ToString(),proposed,revision.ToString(),
@@ -83,6 +87,90 @@ sealed class TIDDrive : Form {
             if (!result.IsSuccessStatusCode) throw new InvalidOperationException("Guard отклонил запрос. Проверьте права и время на устройстве.");
             return Json.Deserialize<Reply>(await result.Content.ReadAsStringAsync().ConfigureAwait(false));
         }
+    }
+    [DllImport("ncrypt.dll",CharSet=CharSet.Unicode)]
+    static extern int NCryptGetProperty(SafeNCryptHandle key,string name,byte[] buf,int max,out int len,int flags);
+    [DllImport("ncrypt.dll")]
+    static extern int NCryptCreateClaim(SafeNCryptKeyHandle subject,SafeNCryptKeyHandle authority,int type,ref Desc d,byte[] buf,int max,out int len,int flags);
+    [StructLayout(LayoutKind.Sequential)]struct Desc {public int version,count; public IntPtr buffers;}
+    [StructLayout(LayoutKind.Sequential)]struct Buffer {public int size,kind; public IntPtr data;}
+    static void Check(int code){if(code!=0)throw new CryptographicException(code);}
+    static byte[] Prop(SafeNCryptHandle h,string name){
+        var b=new byte[8192];int n;Check(NCryptGetProperty(h,name,b,b.Length,out n,0));
+        return b.Take(n).ToArray();
+    }
+    static byte[] Cert(SafeNCryptKeyHandle s,SafeNCryptKeyHandle a,byte[] nonce,int type) {
+        var mem=Marshal.AllocHGlobal(Marshal.SizeOf(typeof(Buffer)));
+        var pin=GCHandle.Alloc(nonce,GCHandleType.Pinned);
+        try {
+            var b=new Buffer{size=nonce.Length,kind=49,data=pin.AddrOfPinnedObject()};
+            Marshal.StructureToPtr(b,mem,false);var d=new Desc{count=1,buffers=mem};
+            int n;var bytes=new byte[16384];Check(NCryptCreateClaim(s,a,type,ref d,bytes,bytes.Length,out n,0));return bytes.Take(n).ToArray();
+        }finally{pin.Free();Marshal.FreeHGlobal(mem);}
+    }
+
+    static byte[] Sub(byte[] b,int at,int n){
+        if(at<0||n<=0||n>b.Length-at)throw new CryptographicException();
+        return b.Skip(at).Take(n).ToArray();
+    }
+    static int U16(byte[] b,int i){return (b[i]<<8)|b[i+1];}
+    static byte[] Area(byte[] b,int i){return Sub(b,i+2,U16(b,i));}
+    static byte[] Ek(SafeNCryptProviderHandle p){
+        byte[] b=Prop(p,"PCP_EKPUB");
+        if(b.Length!=283||BitConverter.ToInt32(b,0)!=0x31415352||BitConverter.ToInt32(b,4)!=2048||BitConverter.ToInt32(b,8)!=3||BitConverter.ToInt32(b,12)!=256||b[24]!=1||b[25]!=0||b[26]!=1)throw new CryptographicException();
+        return Sub(b,27,256);
+    }
+    static byte[][] Evidence(SafeNCryptKeyHandle s,SafeNCryptKeyHandle a,byte[] challenge){
+        var b=Cert(s,a,challenge,2);
+        try{
+            int k=BitConverter.ToInt32(b,12);
+            if(k!=28||BitConverter.ToInt32(b,0)!=0x5453414b||BitConverter.ToInt32(b,k)!=0x5344414b||
+               BitConverter.ToInt32(b,k+4)!=2||BitConverter.ToInt32(b,k+8)!=24||
+               BitConverter.ToInt32(b,k+12)!=173||BitConverter.ToInt32(b,k+16)!=256)throw new CryptographicException();
+            int pos=k+24,blob=pos+173+256;
+            if(BitConverter.ToInt32(b,blob)!=0x4d504350)throw new CryptographicException();
+            int h=BitConverter.ToInt32(b,blob+4);
+            if(h<48||h>96)throw new CryptographicException();
+            var pub=Area(b,blob+h);
+            if(pub.Length>320||pub.Length+2!=BitConverter.ToInt32(b,blob+16))throw new CryptographicException();
+            return new[]{pub,Sub(b,pos,173),Sub(b,pos+173,256)};
+        }finally{Array.Clear(b,0,b.Length);}
+    }
+
+    // Restricted RSA/SHA-256 AK. Never substitute a software provider on failure.
+    static CngKey Authority(string id,bool create){
+        string name="TID-AK2-"+id;
+        if(!create||CngKey.Exists(name,Platform))return CngKey.Open(name,Platform);
+        var c=new CngKeyCreationParameters{Provider=Platform,ExportPolicy=CngExportPolicies.None};
+        c.Parameters.Add(new CngProperty("Length",BitConverter.GetBytes(2048),CngPropertyOptions.None));
+        c.Parameters.Add(new CngProperty("PCP_KEY_USAGE_POLICY",BitConverter.GetBytes(8),CngPropertyOptions.None));
+        c.Parameters.Add(new CngProperty("PCP_RSA_SCHEME_HASH_ALG",BitConverter.GetBytes(11),CngPropertyOptions.None));
+        return CngKey.Create(CngAlgorithm.Rsa,name,c);
+    }
+    static async Task<string> Attest(Profile p,string mount,bool enroll){
+        var response=await Request(p,"challenge",mount).ConfigureAwait(false);
+        var nonce=Convert.FromBase64String(response.challenge);
+        if(nonce.Length!=32||(!enroll&&!response.tpm_required))throw new CryptographicException();
+        string pin=null;
+        var evidence=await Task.Run(delegate{
+            using(var key=CngKey.Open("TID-"+p.id,Platform))
+            using(var ak=Authority(p.id,enroll&&!response.tpm_required))
+            using(var a=ak.Handle)using(var s=key.Handle)
+            using(var rsa=new RSACng(key))using(var sha=SHA256.Create()){
+                var area=Area(Prop(a,"PCP_TPM12_IDBINDING"),0);
+                var proof=Evidence(s,a,nonce);
+                var data=Encoding.ASCII.GetBytes("TID-PIN1|"+p.id).Concat(rsa.ExportParameters(false).Modulus).Concat(area).ToArray();
+                pin=BitConverter.ToString(sha.ComputeHash(data)).Replace("-","").ToLowerInvariant();
+                return new Dictionary<string,string>{
+                    {"ak",Convert.ToBase64String(area)},{"subject",Convert.ToBase64String(proof[0])},
+                    {"signed",Convert.ToBase64String(proof[1])},{"signature",Convert.ToBase64String(proof[2])}
+                };
+            }
+        }).ConfigureAwait(false);
+        var verdict=await Request(p,"attest",mount,evidence:evidence).ConfigureAwait(false);
+        if(verdict.tpm_required&&verdict.tpm_verified)return "TPM verified";
+        if(enroll&&verdict.tpm_candidate&&!verdict.tpm_required)return pin;
+        throw new CryptographicException();
     }
     // Called by the AWS SDK in rclone. Never pass an access key on a command line.
     static int Lease() {
@@ -246,14 +334,16 @@ sealed class TIDDrive : Form {
             var p=LoadProfile();
             kvmHost=new Uri(p.endpoint).IdnHost;
             var watch=Stopwatch.StartNew();
-            var answer=await Request(p,"status",RandomId());
+            string attempt=RandomId();
+            var answer=await Request(p,"status",attempt);
+            if(answer.tpm_required)await Attest(p,attempt,false);
             if(String.IsNullOrEmpty(answer.mode))throw new InvalidOperationException();
             bool ready=File.Exists(Path.Combine(Root,"rclone.exe"))&&HasDriver();
             string disk=mapped==null?"Свободен "+Letter():"Диск "+mapped;
             string rights=answer.rights==null?"":answer.rights.Length==0?"Просмотр":answer.rights.Contains("upload")?"Запись":answer.rights.Contains("download")?"Чтение":"Свои права";
             probe=ready?"ok":"failed";
             line=answer.pending?"Запрос ждёт подтверждения на KVM":!ready?"Guard на связи. Проверьте WinFsp и Tid Drive.":answer.mode=="confirm"?
-                "Guard "+watch.ElapsedMilliseconds+" мс · "+(rights==""?"":rights+" · ")+disk:"Нужно обновить режим входа на KVM";
+                (answer.tpm_required?"TPM ✓ · ":"Guard ")+watch.ElapsedMilliseconds+" мс · "+(rights==""?"":rights+" · ")+disk:"Нужно обновить режим входа на KVM";
         }catch(CryptographicException){probe="failed";line="Проверьте ключ устройства в Windows.";}
         catch(InvalidOperationException e){probe="failed";line=e.Message=="Нет свободной буквы для диска."?e.Message:"Guard отклонил запрос. Проверьте привязку.";}
         catch(FileNotFoundException){probe="failed";line="Нет привязки. Вставьте код из Storage.";}
@@ -447,9 +537,9 @@ sealed class TIDDrive : Form {
         if(setup){
             bool installed=File.Exists(Target);
             title.Text=installed?"Обновление Tid Drive":"Tid Drive";
-            state.Text="Версия 0.7.3";
+            state.Text="Версия 0.7.6";
             details.Visible=true;connect.Width=340;
-            details.Click+=delegate{Process.Start("https://github.com/timenti/TID-Guard/releases/tag/v0.7.3");};
+            details.Click+=delegate{Process.Start("https://github.com/timenti/TID-Guard/releases/tag/v0.7.6");};
             connect.Text=installed?"Обновить":"Установить";
             connect.Top=380;
             ClientSize=new Size(462,458);
@@ -481,6 +571,7 @@ sealed class TIDDrive : Form {
             try {
                 var p=LoadProfile();
                 if (CngKey.Exists("TID-"+p.id,Platform)) using (var key=CngKey.Open("TID-"+p.id,Platform)) key.Delete();
+                if(CngKey.Exists("TID-AK2-"+p.id,Platform))using(var ak=Authority(p.id,false))ak.Delete();
                 File.Delete(FileName);
                 ResetUI();return;
             } catch {}
@@ -678,6 +769,11 @@ sealed class TIDDrive : Form {
             kvmHost=new Uri(p.endpoint).IdnHost;
             token.ThrowIfCancellationRequested();
             var info=await Request(p,"status",mount);
+            if(info.tpm_required){
+                state.Text="Проверяем TPM…";
+                await Attest(p,mount,false);
+                token.ThrowIfCancellationRequested();
+            }
             if (info.mode!=p.mode) {p.mode=info.mode;if(!fresh)Save(p);}
             if(p.mode!="confirm")throw new InvalidOperationException("Обновите Guard и подтвердите вход на KVM.");
             var deadline=DateTime.UtcNow.AddSeconds(60);
@@ -747,6 +843,15 @@ sealed class TIDDrive : Form {
     [STAThread]
     public static int Main(string[] args) {
         ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
+        if(args.Length==1&&(args[0]=="--tpm-enroll"||args[0]=="--check-tpm")){
+            try {
+                Console.WriteLine(Attest(LoadProfile(),RandomId(),args[0]=="--tpm-enroll").GetAwaiter().GetResult());
+                return 0;
+            }catch(Exception e){
+                Console.Error.WriteLine("TPM check failed ("+e.GetType().Name+").");
+                return 1;
+            }
+        }
         if (args.Length==1 && args[0]=="--lease") {
             try {return Lease();} catch {return 1;}
         }
