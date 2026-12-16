@@ -35,6 +35,7 @@ class ReleaseTests(unittest.TestCase):
                 for name in data:
                     if name.startswith('guard/web/'):
                         self.assertEqual(read(name), data[name])
+                device_bridge = read('storage/windows/HostBridge.cs')
                 self.assertIn(b'storage.example.org', read('storage/exchange_windows.py'))
                 self.assertIn(b'192.168.56.2', read('storage/exchange_windows.py'))
                 self.assertEqual(read('guard/monitor-network.conf'),
@@ -44,7 +45,7 @@ class ReleaseTests(unittest.TestCase):
                     self.assertTrue(read(name))
             with zipfile.ZipFile(target / 'NanoKVM-Windows-Setup.zip') as win:
                 self.assertIn("Setup.cmd", win.namelist())
-                self.assertIn("Storage/HostBridge.cs", win.namelist())
+                self.assertEqual(win.read("Storage/HostBridge.cs"), device_bridge)
                 self.assertNotIn("Check.cmd", win.namelist())
                 for name in win.namelist():
                     if name in ('Housing.png','Drive.ico','drive-model.js'):
