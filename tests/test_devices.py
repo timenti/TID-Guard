@@ -350,6 +350,22 @@ class DeviceTest(unittest.TestCase):
         with self.assertRaises(ExchangeError):send('ek_finish',**valid)
         self.assertTrue(send('status')['ek_verified'])
         self.assertFalse(send('status')['tpm_verified'])
+        # A fresh user process must see the stored result without inheriting
+        # a mount or an attestation session from a previous diagnostic.
+        mount=secrets.token_hex(16)
+        status=send('status')
+        self.assertTrue(status['ek_verified'] and status['wait'])
+        self.assertFalse(status['tpm_verified'])
+        for action in ('open','lease'):
+            with self.assertRaises(ExchangeError):send(action)
+        # Windows can reject a subsequent activation after ek_begin.
+        factory_proof()
+        with patch('guard_devices.time.time',return_value=time.time()+61):
+            self.assertTrue(send('status')['ek_verified'])
+        self.assertTrue(send('attest',**evidence(challenge()))['tpm_verified'])
+        self.assertTrue(send('status')['wait'])
+        with self.assertRaises(ExchangeError):send('lease')
+        mount=secrets.token_hex(16)
         with patch('guard_devices.time.time',return_value=expiry):
             self.assertFalse(send('status')['ek_verified'])
         for action in ('open','lease'):
