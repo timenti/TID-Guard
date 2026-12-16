@@ -86,7 +86,7 @@ def _sessions(nav,client,display,touch,ui,*,guard=False):
             if identity(s)!=identity(target):break
             title='Разовый гость' if s['visit'] else s['user']
             rows=[]
-            if not s['visit']:
+            if not s['visit'] and (s['role']=='owner' or s.get('account_id')):
                 rows.append(('account','Открыть аккаунт','person','Владелец' if s['role']=='owner' else 'Гость'))
             rows.append(('end','Отключить','exit',s['ip']+'  ·  '+str(s['minutes'])+' мин'))
             act=choose_row(nav,display,touch,ui,title,rows,refresh=3)

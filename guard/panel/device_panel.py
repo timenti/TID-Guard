@@ -72,7 +72,8 @@ def directory(desk,display,touch,nav,screen,section='devices'):
                     for r in subset:
                         if bool(r['connected'])==saved:continue
                         status='Заблокировано' if r['state']=='blocked' else 'В сети' if r['connected'] else 'Вне сети'
-                        if sum(t['name']==r['name'] for t in subset)>1:status+=' · '+(r['ip'] or r['id'][-4:])
+                        if sum(t['name']==r['name'] for t in subset)>1:
+                            status+=' · '+(r['ip'] if r['ip'] and sum(t['ip']==r['ip'] for t in subset)==1 else r['id'][-4:])
                         items.append((r['id'],r['name'],'pc' if group=='windows' else 'phone',status))
                     if not saved and any(not r['connected'] for r in subset):
                         items.append(('saved','Сохранённые','clock','Устройства вне сети'))
@@ -125,9 +126,12 @@ def edit_volume(nav,display,touch,screen,rpc,row,volume,label):
                 act=gesture.event(*event,time.monotonic(),buttons)
                 if act:break
         for turn in turns:
+            if act:break
             gesture.press=None
             if turn=='click' and focus is not None:
                 act=buttons[focus][0];break
+            if turn=='click':
+                focus=2;dirty=True;continue
             focus=2 if focus is None else (focus+turn)%len(buttons)
             dirty=True
         if act=='back':return
@@ -175,7 +179,7 @@ def client_menu(rpc,selected,display,touch,nav,screen):
             rpc(act,id=row['id'],version=row['version'])
             if act=='revoke':return
 
-def manage(desk,display,touch,nav,screen,selected=None,settings_only=False):
+def manage(desk,display,touch,nav,screen,selected=None,settings_only=False,request_only=False):
     index=page=focus=0
     decision=None
     editing=False
@@ -197,12 +201,14 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False):
                 result=rpc('show',index=index)
                 index=result.get('index',0)
             row=result.get('device')
+            if request_only and not (row and (result.get('request') or row['state']=='pending')):
+                return
             im=Image.new('RGB',(320,172),'black')
             d=ImageDraw.Draw(im)
             buttons=[('back',(222,1,317,42),'Назад')]
             if storage:
                 current=settings['policy']['mode']
-                text(d,8,21,'Доступ S3',207,20,bold=True)
+                text(d,8,21,'Диски устройств',207,20,bold=True)
                 for i,(tag,label) in enumerate(modes.items()):
                     x=4+105*i
                     buttons.append((tag,(x,47,x+100,104),label))
@@ -215,7 +221,7 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False):
                 text(d,105,22,row['name'],93,16,bold=True)
                 for i,(tag,label) in enumerate(RIGHTS.items()):
                     x,y=4+158*(i%2),45+42*(i//2)
-                    buttons.append((tag,(x,y,x+151,y+38),('✓ ' if tag in rights else '')+label))
+                    buttons.append((tag,(x,y,x+151,y+38),label))
                 if row['kind']=='windows':
                     text(d,10,148,'Свайп при каждом подключении',300,15,GRAY)
             elif not row:
@@ -246,8 +252,11 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False):
                             text(d,8,94,result.get('labels',{}).get(volume,{'builtin':'Встроенная память','sd':'SD-карта'}.get(volume,'Диск ПК вне сети')),300,18,bold=True)
                             buttons[-1]=('review',(161,120,316,168),'Права')
                     else:
-                        text(d,18,79,result.get('code') or 'Вход',160,31,bold=True)
-                        text(d,190,66,'Настройки' if change or result.get('editing') else 'Подключение',123,16,GRAY)
+                        digits=result.get('code') or ''
+                        if len(digits)==6:digits=digits[:3]+' '+digits[3:]
+                        d.text((93,78),digits or 'Запрос',anchor='mm',font=screen.face(31,True),fill='white')
+                        d.text((250,65),'Настройки' if change or result.get('editing') else 'Подключение',
+                               anchor='mm',font=screen.face(15),fill=GRAY)
                         buttons.extend([('reject' if result['request'] or result.get('editing') else 'revoke',(4,120,155,168),'Отказать'),
                                         ('review',(161,120,316,168),'Проверить')])
                 else:
@@ -280,11 +289,16 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False):
                     return slide_frame(screen,'Изменить S3' if decision in modes else 'Отключить','Режим · '+modes[decision] if decision in modes else 'Общий ключ',gesture.x,False)
                 if decision:
                     label=result.get('code') or row['name']
+                    if len(label)==6 and label.isdigit():label=label[:3]+' '+label[3:]
                     if end:label+='   ·   '+str(max(0,int(end-time.time()+.999)))+' с'
                     return slide_frame(screen,LABELS[decision],label,gesture.x,decision in ('approve','rights'))
                 for i,(a,r,label) in enumerate(buttons):
                     if label:key(d,r,label,nav.visible and nav.index==i)
                     elif nav.visible and nav.index==i:d.rounded_rectangle(r,radius=9,outline='#96e8c1')
+                if editing:
+                    for tag,(x,y,u,v),_ in buttons:
+                        if tag in rights:
+                            d.ellipse((x+10,y+15,x+18,y+23),fill='white')
                 if storage:
                     x=4+105*list(modes).index(current)
                     d.rounded_rectangle((x+27,98,x+73,101),radius=1,fill='white')
@@ -300,7 +314,7 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False):
                 if page:
                     text(pen,239,54,f'{left} с',70,15,GRAY)
                 else:
-                    text(pen,191,91,f'{left//60}:{left%60:02}',100,21,bold=True)
+                    pen.text((250,91),f'{left//60:02}:{left%60:02}',anchor='mm',font=screen.face(21,True),fill='white')
                     timed_outline(card,(5,47,181,111),left)
                 return card
             display.show(paint())
@@ -312,6 +326,7 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False):
                 if end and time.time()>=end:
                     display.show(screen.notice('Время истекло',()))
                     time.sleep(2)
+                    if request_only:return
                     decision=None
                     page=0;editing=False
                     action='refresh'
@@ -353,7 +368,7 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False):
                 if action=='slide':
                     extra=dict(mode=mode,rights=sorted(rights)) if decision=='rights' else {}
                     rpc(decision,id=row['id'],version=row['version'],**extra)
-                    if selected and decision=='revoke':return
+                    if request_only or (selected and decision=='revoke'):return
                     editing=False
                     page=0
                 decision=None

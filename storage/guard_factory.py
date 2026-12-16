@@ -128,12 +128,19 @@ def make_credential(ek, ak):
 
 
 def exchange(db, row, data, now):
-    # Only a paired and already pinned laptop may request this second check.
-    # This route never creates a mount, credential, physical request or pin.
+    # Before the physical swipe the candidate is bound to the consumed ticket.
+    # A renewal must instead match the permanent pin.
     did, mount = row['id'], data['mount']
     ak = t.decode(data.get('ak'), 312)
     pin = t.fingerprint(row, ak)
-    t.check(db.execute('SELECT 1 FROM tpm_pins WHERE device=? AND pin=?',(did,pin)).fetchone())
+    if row['state']=='pair':
+        t.check(row['mount']==mount and row['ticket'] is None and row['until']>now)
+        t.check(db.execute("""SELECT 1 FROM tpm_sessions WHERE device=? AND mount=?
+                              AND pin=? AND pub=? AND expires>?""",
+                           (did,mount,pin,row['pub'],now)).fetchone())
+    else:
+        t.check(row['state']=='active')
+        t.check(db.execute('SELECT 1 FROM tpm_pins WHERE device=? AND pin=?',(did,pin)).fetchone())
     if data['action']=='ek_begin':
         ek, alias, valid_until = certificate(data, now)
         challenge, secret = make_credential(ek, ak)

@@ -295,9 +295,7 @@ class Devices:
 
     @staticmethod
     def factory_verified(db,row,now):
-        return bool(db.execute("""SELECT 1 FROM ek_verified JOIN tpm_pins USING(device,pin)
-                                  WHERE device=? AND verified<=? AND valid_until>?""",
-                               (row['id'],now,now)).fetchone())
+        return tpm.factory_verified(db,row['id'],now)
 
     def list_entry(self,db,row,now):
         item=dict(public(row),connected=self.connected(row,now))
@@ -359,7 +357,7 @@ class Devices:
                 if edit and row['state']=='pending':
                     preview.update(mode=edit['mode'],**json.loads(edit['policy']))
                 return dict(count=len(rows),index=index,server_time=now,device=preview,connected=self.connected(row,now),editing=bool(edit),
-                            code=change['code'] if change else row['code'] if row['state']=='pending' else None,
+                            code=change['code'] if change else row['code'] if row['state']=='pending' or row['pending'] else None,
                             change=dict(mode=change['mode'],rights=json.loads(change['policy'])['rights']) if change else None,
                             request=bool(row['pending']))
             row=self.get(db,data.get('id'))
@@ -369,6 +367,7 @@ class Devices:
             if change:
                 require(row['state']=='active' and action in ('approve','reject'))
                 if action=='approve':
+                    require(tpm.allowed(db,row,row['pending'],now))
                     db.execute('DELETE FROM credentials WHERE device=?',(row['id'],))
                     db.execute('UPDATE devices SET mode=?,policy=?,mount=NULL,until=0 WHERE id=?',
                                (change['mode'],change['policy'],row['id']))
@@ -446,10 +445,12 @@ class Devices:
             require(self.guest_valid(db,did))
             require(row['kind']=='windows')
             if action=='pair':
-                require(row['state']=='pair' and hmac.compare_digest(digest(str(data.get('ticket'))),row['ticket']))
+                require(row['state']=='pair' and row['ticket'] and hmac.compare_digest(digest(str(data.get('ticket'))),row['ticket']))
                 key=data.get('key')
             else:
-                require(row['state'] in ('pending','active'))
+                require(row['state'] in ('pending','active') or
+                        (row['state']=='pair' and row['mount']==mount and
+                         action in ('ek_begin','ek_finish','close')))
                 key=row['pub']
             require(isinstance(key,str) and isinstance(data.get('proof'),str))
             mode=data.get('mode')
@@ -462,7 +463,7 @@ class Devices:
                 require(data.get('revision')==row['version'])
                 message+='|'+str(row['version'])+'|'+','.join(sorted(set(rights)))
             if action in ('ek_begin','ek_finish'):
-                require(row['state']=='active' and mode==row['mode']=='confirm')
+                require(row['state'] in ('active','pair') and mode==row['mode']=='confirm')
                 if action=='ek_begin':
                     certs=data.get('certs')
                     require(isinstance(certs,list) and len(certs)==3)
@@ -477,7 +478,13 @@ class Devices:
             if action in ('ek_begin','ek_finish'):
                 import guard_factory
                 try:
-                    return guard_factory.exchange(db,row,data,now)
+                    result=guard_factory.exchange(db,row,data,now)
+                    if row['state']=='pair' and action=='ek_finish':
+                        end=now+APPROVAL_SECONDS
+                        db.execute("UPDATE tpm_sessions SET expires=? WHERE device=? AND mount=?",(end,did,mount))
+                        db.execute("UPDATE devices SET state='pending',until=?,version=version+1 WHERE id=?",(end,did))
+                        result.update(approval_until=end,server_time=now)
+                    return result
                 except guard_factory.INVALID:
                     require(False)
             if action in ('challenge','attest'):
@@ -522,9 +529,9 @@ class Devices:
                     salt,code=tpm.stage_pair(db,data,now+APPROVAL_SECONDS)
                 except (ValueError,InvalidSignature):
                     require(False)
-                db.execute("UPDATE devices SET pub=?,ip=?,code=?,state='pending',ticket=NULL,mount=?,until=?,version=version+1 WHERE id=?",(key,ip,code,mount,now+APPROVAL_SECONDS,did))
+                db.execute("UPDATE devices SET pub=?,ip=?,code=?,state='pair',ticket=NULL,mount=?,until=?,version=version+1 WHERE id=?",(key,ip,code,mount,now+APPROVAL_SECONDS,did))
                 self.event(db,did,'pair',ip)
-                return dict(salt=salt,mode=row['mode'],approval_until=now+APPROVAL_SECONDS,server_time=now)
+                return dict(salt=salt,mode=row['mode'],ek_required=True,server_time=now)
             if action=='status':
                 if row['state']=='active' and row['mount']==mount and row['last_seen']<=now-12:
                     db.execute('UPDATE devices SET last_seen=? WHERE id=?',(now,did))
@@ -537,7 +544,7 @@ class Devices:
                 db.execute('DELETE FROM tpm_sessions WHERE device=? AND mount=?',(did,mount))
                 db.execute('DELETE FROM tpm_challenges WHERE device=? AND mount=?',(did,mount))
                 require(not self.proposal(db,row,now) or row['pending']!=mount)
-                if row['state']=='pending' and row['mount']==mount:
+                if row['state'] in ('pair','pending') and row['mount']==mount:
                     db.execute("DELETE FROM devices WHERE id=?", (did,))
                     return {}
                 if row['pending']==mount:
@@ -557,13 +564,18 @@ class Devices:
             if row['mount']!=mount or row['until']<=now:
                 if db.execute('SELECT 1 FROM ended_requests WHERE device=? AND attempt=?',(did,mount)).fetchone():
                     return dict(wait=True,expired=True,mode=mode)
+                # Only this attested mount may poll the digits shown on the KVM.
+                require(not row['pending'] or row['pending']==mount)
                 deadline=row['deadline']
+                code=row['code']
                 if not row['pending']:
                     require(row['deadline']<=now)
                     deadline=now+APPROVAL_SECONDS
-                    db.execute('UPDATE devices SET pending=?,deadline=?,ip=?,version=version+1 WHERE id=?',(mount,deadline,ip,did))
+                    code='%06d'%secrets.randbelow(1000000)
+                    db.execute('UPDATE devices SET pending=?,deadline=?,code=?,ip=?,version=version+1 WHERE id=?',
+                               (mount,deadline,code,ip,did))
                     self.event(db,did,'request',ip)
-                return dict(wait=True,mode=row['mode'],approval_until=deadline,server_time=now)
+                return dict(wait=True,mode=row['mode'],code=code,approval_until=deadline,server_time=now)
             if action=='open':
                 db.execute('UPDATE devices SET last_seen=? WHERE id=?',(now,did))
                 if row['mount']!=mount:

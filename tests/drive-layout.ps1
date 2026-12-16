@@ -25,8 +25,19 @@ foreach ($fresh in $true,$false) {
         $form.ShowInTaskbar=$false
         $form.Opacity=0
         $form.Show()
-        foreach ($scale in 1.0,1.25,1.2) {
-            $form.Scale([Drawing.SizeF]::new($scale,$scale))
+        if ($form.ClientSize.Width -lt 462) {throw 'DPI shrink on first show'}
+        foreach ($dpi in 96,120,144,192,96) {
+            $type.GetMethod('ResizeForDpi',$flags).Invoke($form,[object[]]@($dpi))
+            $type.GetMethod('DashboardLayout',$flags).Invoke($form,[object[]]@($true))
+            $keys=$type.GetField('shortcuts',$flags).GetValue($form)
+            foreach ($key in $keys) {
+                if (!$form.ClientRectangle.Contains($key.Bounds)) {throw 'Shortcut outside window'}
+                if ($key.Height -lt 46*$dpi/96) {throw 'DPI shrink after monitor change'}
+            }
+            $type.GetMethod('DashboardLayout',$flags).Invoke($form,[object[]]@($false))
+            $connect=$type.GetField('connect',$flags).GetValue($form)
+            if (!$form.ClientRectangle.Contains($connect.Bounds)) {throw 'Cancel button outside window'}
+
             $type.GetMethod('ShowExpiry',$flags).Invoke($form,[object[]]@($fresh))
             $form.PerformLayout()
             [Windows.Forms.Application]::DoEvents()

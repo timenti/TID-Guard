@@ -205,6 +205,13 @@ def check(root,device=True):
     device_panel.manage(NS(client=NS(_rpc=proposal)),NS(show=render),NS(rearm=lambda:None),c,ui)
     assert replies==[dict(op='devices',action='approve',id='synthetic',version=7)]
     replies.clear()
+    # A decision from a notification must return directly, including stale alerts.
+    def stale(*_):raise AssertionError('stale device dashboard')
+    device_panel.manage(NS(client=NS(_rpc=local)),NS(show=stale),None,None,ui,request_only=True)
+    inputs=iter([[(40,143)],[(42,100),(154,100),(260,100),(290,100)]])
+    device_panel.manage(NS(client=NS(_rpc=proposal)),NS(show=render),NS(rearm=lambda:None),c,ui,request_only=True)
+    assert [r['action'] for r in replies]==['reject']
+    replies.clear()
     def physical(packet):
         if packet['action']=='storage_info':
             return dict(ok=True,policy=dict(mode='full',revision=9),legacy=True,migrated=True)
@@ -213,6 +220,38 @@ def check(root,device=True):
                  [(42,100),(154,100),(260,100),(290,100)],[(270,21)],[(270,21)]])
     device_panel.manage(NS(client=NS(_rpc=physical)),NS(show=render),NS(rearm=lambda:None),c,ui)
     assert replies==[dict(op='devices',action='storage_mode',mode='read',revision=9)]
+    # Exercise every per-drive switch and both ways out, for internal, SD and host disks.
+    for volume in ('builtin','sd','host-test'):
+        for finish in ('back','save'):
+            replies.clear()
+            inputs=iter([[(50,72)],[(210,72)],[(50,140)],[(210,140)],[(265 if finish=='save' else 24,23)]])
+            def record(action,**data):replies.append((action,data))
+            device_panel.edit_volume(c,NS(show=render),NS(rearm=lambda:None),ui,record,row,volume,'Диск')
+            assert len(replies)==int(finish=='save')
+            if replies:
+                assert replies[0][0]=='volume_rights' and replies[0][1]['volume']==volume
+                assert replies[0][1]['rights']==['delete','mkdir','overwrite','upload']
+    for command in ('disconnect','block','approve','revoke'):
+        for yes in (True,False):
+            calls=[]
+            def rpc(cmd,**data):
+                if cmd=='show':
+                    return dict(device=dict(row,state='blocked' if command=='approve' else 'active'),connected=True)
+                calls.append(cmd)
+            with patch.object(touch_ui,'choose_row',side_effect=[command,'back']),patch.object(touch_ui,'confirm',return_value=yes):
+                device_panel.client_menu(rpc,row['id'],display,None,c,ui)
+            assert calls==([command] if yes else [])
+    for visit in (False,True):
+        for command in ('all','end'):
+            for yes in (True,False):
+                calls=[]
+                def sessions(packet):
+                    if packet['op']=='sessions':return dict(ok=True,session=dict(owner,visit=visit))
+                    calls.append(packet);return dict(ok=True)
+                route=['all','back'] if command=='all' else ['session1','end','back','back']
+                with patch.object(touch_ui,'choose_row',side_effect=route),patch.object(touch_ui,'confirm',return_value=yes):
+                    loop._sessions(c,NS(_rpc=sessions),display,None,ui)
+                assert calls==([] if not yes else [dict(op='disconnect_all',snapshot='v1')] if command=='all' else [dict(op='disconnect',id='session1')])
     c=Controls()
     d.log=True
     d.update(None,None,dict(at=99,ip='192.0.2.1'),100)
@@ -279,6 +318,34 @@ def check(root,device=True):
         with patch.object(Controls,'open',lambda self:None),patch.object(Controls,'action',click),patch.object(guest.Editor,'step',step),patch.object(time,'sleep',lambda t:None):
             guest.run(peer,ui,NS(rearm=lambda:None),display)
         return peer.actions
+    # Exercise account_menu, which the launcher opens with --accounts.
+    for command in ('block','restore','erase','verify','rights','bans'):
+        for confirmed in (False,True):
+            actions=[]
+            def member(op,**kw):
+                if op=='pause':return dict(ok=True)
+                if op=='bans':return dict(rows=['192.0.2.1'])
+                if op=='directory':
+                    return dict(rows=[dict(name='Guest',version=2,id=5,auto=False,enabled=command!='restore',tools=list(editor.STANDARD))])
+                actions.append(op)
+                return dict(ok=True)
+            steps=iter((['bans','192.0.2.1','back','back'] if command=='bans' else
+                        [5,command]+(['no'] if command=='verify' else [])+['back','back']))
+            def choose_member(nav,display,touch,ui,title,rows,**kw):
+                item=next(steps)
+                values={r[0] for r in rows}|{'back'}
+                if kw.get('tool'):values.add(kw['tool'][0])
+                assert item in values
+                for pos in range(max(1,len(rows)-1)):
+                    page,_=touch_ui.menu_frame(ui,title,rows,pos,kw.get('tool'))
+                    render(page)
+                return item
+            def change_rights(ed,*args):
+                ed.choose('storage');ed.choose('storage_download')
+                return ed.choose('tools')
+            with patch.object(touch_ui,'choose_row',choose_member),patch.object(touch_ui,'confirm',return_value=confirmed),patch.object(guest.Editor,'step',change_rights):
+                guest.account_menu(NS(call=member),ui,NS(rearm=lambda:None),display,c)
+            assert actions==([{'bans':'unban','verify':'tools','rights':'tools'}.get(command,command)] if confirmed else [])
     assert walk(['list','settings','erase','back','back','back','exit'])==[]
     assert walk(['list','settings','erase','slide','back','exit'])==['erase']
     assert walk(['list','settings','monitors','auto','tools','back','all','tools','slide','back','back','exit'])==['tools']
@@ -290,6 +357,13 @@ def check(root,device=True):
     assert walk(start+['none','storage','allow','back','back','m+','visit_rights','allow','slide'],True)==[
         ('allow',dict(id='test',minutes=16,tools=['storage']))]
     assert walk(start+['all','back','back','deny','slide'],True)==[('deny',dict(id='test'))]
+    for key in editor.LABELS:
+        sample=editor.Editor.visit()
+        sample.choose('all')
+        before=key in sample.draft
+        sample.choose(key)
+        assert before!=(key in sample.draft)
+        sample.paint(ui,1)
     visit=editor.Editor.visit()
     assert not {'block','auto','erase','restore','tools'} & {k for k,*_ in visit.items}
     visit.turn(-1)

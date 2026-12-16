@@ -13,6 +13,7 @@ import unittest
 
 CLIENT = r"""
     public static int Main(string[] args){
+        if(args.Length==2&&args[0]=="--activate-pluton")return Helper(args[1]);
         var profile=new Profile{id=args[0],endpoint=args[1],mode="confirm"};
         var name="TID-"+profile.id;
         var cfg=new CngKeyCreationParameters{Provider=Platform,ExportPolicy=CngExportPolicies.None,
@@ -25,7 +26,6 @@ CLIENT = r"""
             Console.WriteLine(reply.code);
             if(Console.ReadLine()!="next")return 3;
             Request(profile,"close",mount).GetAwaiter().GetResult();
-            Factory(profile,RandomId()).GetAwaiter().GetResult();
             var status=Request(profile,"status",RandomId()).GetAwaiter().GetResult();
             return status.ek_verified&&!status.tpm_verified?0:4;
         }catch(Exception e){
@@ -105,7 +105,7 @@ class HardwareTest(unittest.TestCase):
                             with fixture.db.db() as db:
                                 self.assertFalse(db.execute('SELECT 1 FROM ek_verified').fetchone())
                             self.fail('TPM activation failed after '+str(actions)+' '+report.strip())
-                        self.assertEqual(actions,['pair','close','ek_begin','ek_finish','status'])
+                        self.assertEqual(actions,['pair','ek_begin','ek_finish','close','status'])
                     finally:
                         if probe.poll() is None:
                             probe.communicate(timeout=20)

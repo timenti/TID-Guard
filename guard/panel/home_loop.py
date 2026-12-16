@@ -64,7 +64,7 @@ def run(focus,desk,nav,display,touch,sleeping):
             from device_panel import manage
             desk.card=None
             sleeping=False
-            manage(desk,display,touch,nav,screen)
+            manage(desk,display,touch,nav,screen,request_only=True)
             last=None
             focus=-1
             refresh=0

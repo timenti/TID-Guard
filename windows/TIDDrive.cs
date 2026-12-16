@@ -4,6 +4,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.IO.Pipes;
+using System.Security.Principal;
+using System.Security.AccessControl;
 using System.Drawing.Drawing2D;
 using System.Reflection;
 using System.Linq;
@@ -22,7 +25,7 @@ using System.Runtime.InteropServices;
 
 
 [assembly: AssemblyTitle("Tid Drive")]
-[assembly: AssemblyVersion("0.7.9.0")]
+[assembly: AssemblyVersion("0.8.0.0")]
 sealed class TIDDrive : Form {
     public sealed class Profile {
         public string id, endpoint, region, mode;
@@ -39,7 +42,7 @@ sealed class TIDDrive : Form {
         public string outcome;
         public bool wait,expired,pending,tpm_required,tpm_verified,tpm_candidate;
         public string challenge,salt,credential;
-        public bool ek_verified,ek_alias,ek_chain;
+        public bool ek_required,ek_verified,ek_alias,ek_chain;
         public long approval_until,server_time;
     }
     #pragma warning restore 0649
@@ -185,6 +188,11 @@ sealed class TIDDrive : Form {
         var reply=await Request(p,"pair",mount,ticket,evidence:claim.Item1).ConfigureAwait(false);
         if(!Regex.IsMatch(reply.salt??"","^[0-9a-f]{32}$"))
             throw new InvalidOperationException("Обновите службу S3 на KVM.");
+        if(!reply.ek_required)throw new InvalidOperationException("Обновите KVM для проверки TPM.");
+        var proof=await Factory(p,mount).ConfigureAwait(false);
+        reply.approval_until=proof.approval_until;
+        reply.server_time=proof.server_time;
+        if(reply.approval_until<=reply.server_time)throw new CryptographicException();
         var h=HashText("TID-CHECK2|"+claim.Item2+"|"+reply.salt);
         uint value=((uint)h[0]<<24)|((uint)h[1]<<16)|((uint)h[2]<<8)|h[3];
         reply.code=(value%1000000).ToString("D6",System.Globalization.CultureInfo.InvariantCulture);
@@ -215,7 +223,7 @@ sealed class TIDDrive : Form {
     [DllImport("crypt32.dll")]
     static extern bool CertCloseStore(IntPtr store,int flags);
 
-    // Explicit diagnostic only. Never publish persistent EK identifiers in logs or in a mount.
+    // EK certificates are used only for activation. Never log persistent EK identifiers.
     static string[] EkCertificates(SafeNCryptProviderHandle provider,string name,int count){
         int n;
         var ptr=new byte[IntPtr.Size];
@@ -233,7 +241,92 @@ sealed class TIDDrive : Form {
         }finally{CertCloseStore(handle,0);}
     }
 
-    static async Task Factory(Profile p,string mount,Action checkedChain=null){
+    // Only ActivateCredential runs elevated. No profile, network, arbitrary keys,
+    // paths or command execution in the helper. Return only the bound digest.
+    static byte[] LocalActivation(string id,string mount,byte[] blob){
+        if(!Regex.IsMatch(id+mount,@"\A[a-f0-9]{64}\z")||id.Length!=32||blob.Length!=328)
+            throw new CryptographicException();
+        using(var ak=Authority(id,false))
+        using(var a=ak.Handle){
+            var area=Area(Prop(a,"PCP_TPM12_IDBINDING"),0);
+            const string property="PCP_TPM12_IDACTIVATION";
+            var secret=new byte[512];
+            try{
+                int n;
+                Check(NCryptSetProperty(a,property,blob,blob.Length,0));
+                Check(NCryptGetProperty(a,property,secret,secret.Length,out n,0));
+                if(n!=32)throw new CryptographicException();
+                var input=Encoding.ASCII.GetBytes("TID-EK1|").Concat(secret.Take(n))
+                    .Concat(Encoding.ASCII.GetBytes(id+mount)).Concat(area).ToArray();
+                try{using(var hash=SHA256.Create())return hash.ComputeHash(input);}
+                finally{Array.Clear(input,0,input.Length);}
+            }finally{Array.Clear(secret,0,secret.Length);}
+        }
+    }
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe,out int pid);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe,out int pid);
+    static bool Admin(){
+        using(var user=WindowsIdentity.GetCurrent())
+            return new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator);
+    }
+    static int Helper(string token){
+        try{
+            if(!Regex.IsMatch(token,@"\A[a-f0-9]{32}\z")||!Admin())return 2;
+            using(var pipe=new NamedPipeClientStream(".","TidDrive-EK-"+token,PipeDirection.InOut,
+                    PipeOptions.Asynchronous,TokenImpersonationLevel.Anonymous)){
+                pipe.Connect(5000);
+                int pid;
+                if(!GetNamedPipeServerProcessId(pipe.SafePipeHandle,out pid))return 3;
+                using(var caller=Process.GetProcessById(pid))
+                    if(!String.Equals(caller.MainModule.FileName,Assembly.GetExecutingAssembly().Location,
+                                      StringComparison.OrdinalIgnoreCase))return 4;
+                var packet=ReadPacket(pipe,392);
+                if(!packet.Wait(5000))return 5;
+                byte[] request=packet.Result;
+                var digest=LocalActivation(Encoding.ASCII.GetString(request,0,32),
+                    Encoding.ASCII.GetString(request,32,32),request.Skip(64).ToArray());
+                pipe.Write(digest,0,digest.Length);
+                return 0;
+            }
+        }catch{return 1;}
+    }
+    static async Task<byte[]> ReadPacket(Stream pipe,int count){
+        var input=new byte[count];
+        for(int pos=0;pos<count;){
+            int n=await pipe.ReadAsync(input,pos,count-pos).ConfigureAwait(false);
+            if(n==0)throw new EndOfStreamException();
+            pos+=n;
+        }
+        return input;
+    }
+    static async Task<byte[]> Activate(string id,string mount,byte[] blob){
+        if(Admin())return LocalActivation(id,mount,blob);
+        string token=RandomId();
+        var security=new PipeSecurity();
+        security.SetAccessRuleProtection(true,false);
+        using(var user=WindowsIdentity.GetCurrent())
+            security.AddAccessRule(new PipeAccessRule(user.User,PipeAccessRights.FullControl,AccessControlType.Allow));
+        using(var pipe=new NamedPipeServerStream("TidDrive-EK-"+token,PipeDirection.InOut,1,
+                  PipeTransmissionMode.Byte,PipeOptions.Asynchronous,512,512,security)){
+            var start=new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,"--activate-pluton "+token){
+                UseShellExecute=true,Verb="runas",WorkingDirectory=Environment.SystemDirectory,WindowStyle=ProcessWindowStyle.Hidden};
+            using(var child=Process.Start(start)){
+                var ready=pipe.WaitForConnectionAsync();
+                if(await Task.WhenAny(ready,Task.Delay(10000)).ConfigureAwait(false)!=ready)throw new TimeoutException();
+                await ready.ConfigureAwait(false);
+                int pid;
+                if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out pid)||pid!=child.Id)throw new CryptographicException();
+                byte[] packet=Encoding.ASCII.GetBytes(id+mount).Concat(blob).ToArray();
+                pipe.Write(packet,0,packet.Length);
+                var digest=ReadPacket(pipe,32);
+                if(await Task.WhenAny(digest,Task.Delay(30000)).ConfigureAwait(false)!=digest)throw new TimeoutException();
+                return await digest.ConfigureAwait(false);
+            }
+        }
+    }
+    static async Task<Reply> Factory(Profile p,string mount,Action checkedChain=null){
         p=new Profile{id=p.id,endpoint=p.endpoint,region=p.region,mode="confirm"};
         byte[] nonce;
         using(var ak=Authority(p.id,false))
@@ -246,26 +339,16 @@ sealed class TIDDrive : Form {
             var reply=await Request(p,"ek_begin",mount,evidence:fields,certs:certs).ConfigureAwait(false);
             if(!reply.ek_chain)throw new CryptographicException();
             if(checkedChain!=null)checkedChain();
-            Console.WriteLine(reply.ek_alias?"Pluton certificate signatures verified (SVN04/SVN06 alias).":
+            if(checkedChain!=null)Console.WriteLine(reply.ek_alias?"Pluton certificate signatures verified (SVN04/SVN06 alias).":
                                               "Pluton certificate signatures verified.");
             var blob=Convert.FromBase64String(reply.credential);
             if(blob.Length!=328)throw new CryptographicException();
-            const string property="PCP_TPM12_IDACTIVATION";
-            var secret=new byte[512];
-            try{
-                int n;
-                Check(NCryptSetProperty(a,property,blob,blob.Length,0));
-                Check(NCryptGetProperty(a,property,secret,secret.Length,out n,0));
-                if(n!=32)throw new CryptographicException();
-                var input=Encoding.ASCII.GetBytes("TID-EK1|").Concat(secret.Take(n))
-                    .Concat(Encoding.ASCII.GetBytes(p.id+mount)).Concat(area).ToArray();
-                try{using(var hash=SHA256.Create())nonce=hash.ComputeHash(input);}
-                finally{Array.Clear(input,0,input.Length);}
-            }finally{Array.Clear(secret,0,secret.Length);}
+            nonce=await Activate(p.id,mount,blob).ConfigureAwait(false);
         }
         var claim=await Claim(p,nonce,false).ConfigureAwait(false);
         var verified=await Request(p,"ek_finish",mount,evidence:claim.Item1).ConfigureAwait(false);
         if(!verified.ek_verified)throw new CryptographicException();
+        return verified;
     }
 
     // Called by the AWS SDK in rclone. Never pass an access key on a command line.
@@ -347,6 +430,36 @@ sealed class TIDDrive : Form {
         try{if(DwmSetWindowAttribute(Handle,33,ref round,4)==0)return;}catch{}
         SizeChanged+=delegate{RoundWindow();};RoundWindow();
     }
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr window);
+    float layoutScale=1;
+    void ResizeForDpi(int dpi){
+        float next=Math.Max(1f,dpi/96f);
+        if(Math.Abs(next-layoutScale)<.001f)return;
+        float ratio=next/layoutScale;
+        layoutScale=next;
+        SuspendLayout();
+        try{
+            int h=(int)Math.Round(ClientSize.Height*ratio);
+            foreach(Control item in Controls)item.Scale(new SizeF(ratio,ratio));
+            ClientSize=new Size((int)Math.Round(462*next),h);
+        }finally{ResumeLayout(true);}
+        Invalidate(true);
+    }
+    protected override void OnLoad(EventArgs e){
+        base.OnLoad(e);
+        ResizeForDpi((int)GetDpiForWindow(Handle));
+        CenterToScreen();
+    }
+    protected override void WndProc(ref Message m){
+        if(m.Msg==0x02E0 && IsHandleCreated){
+            var bounds=(RectangleNative)Marshal.PtrToStructure(m.LParam,typeof(RectangleNative));
+            ResizeForDpi((int)m.WParam&65535);
+            Location=new Point(bounds.x,bounds.y);
+            return;
+        }
+        base.WndProc(ref m);
+    }
+    [StructLayout(LayoutKind.Sequential)]struct RectangleNative{public int x,y,right,bottom;}
     void RoundWindow(){
         int w=ClientSize.Width,h=ClientSize.Height,d=Math.Max(16,w/21);
         if(w<d||h<d)return;
@@ -382,14 +495,19 @@ sealed class TIDDrive : Form {
             remove.SetBounds((int)(30*z),(int)(424*z),(int)(194*z),(int)(48*z));
             settings.Visible=false;
             connect.SetBounds((int)((mapped==null?236:30)*z),(int)(424*z),(int)((mapped==null?196:402)*z),(int)(48*z));
-        }else connect.Width=(int)(402*z);
+        }else{
+            connect.Left=(int)(30*z);connect.Width=(int)(402*z);
+            remove.Visible=false;
+        }
         SyncArt();
     }
     void SyncArt(){
         if(IsDisposed||shortcuts[0]==null)return;
         bool auto=Option(2), ask=Option(3);
-        shortcuts[2].Text="С Windows   "+(auto?"Вкл":"Выкл");
-        shortcuts[3].Text="Запрос при старте   "+(ask?"Вкл":"Выкл");
+        shortcuts[2].EnabledOption=auto;
+        shortcuts[3].EnabledOption=ask;
+        shortcuts[2].AccessibleDescription=auto?"Включено":"Выключено";
+        shortcuts[3].AccessibleDescription=ask?"Включено":"Выключено";
         for(int i=0;i<4;i++){shortcuts[i].Selected=i==selected;shortcuts[i].Invalidate();}
         art.Sync(Dashboard,selected,auto,ask,probe);
         if(tray!=null){
@@ -436,11 +554,9 @@ sealed class TIDDrive : Form {
             await Attest(p,attempt,false);
             if(String.IsNullOrEmpty(answer.mode))throw new InvalidOperationException();
             bool ready=File.Exists(Path.Combine(Root,"rclone.exe"))&&HasDriver();
-            string disk=mapped==null?"Свободен "+Letter():"Диск "+mapped;
-            string rights=answer.rights==null?"":answer.rights.Length==0?"Просмотр":answer.rights.Contains("upload")?"Запись":answer.rights.Contains("download")?"Чтение":"Свои права";
-            probe=ready?"ok":"failed";
+            probe=ready&&answer.ek_verified?"ok":"failed";
             line=answer.pending?"Запрос ждёт подтверждения на KVM":!ready?"Guard на связи. Проверьте WinFsp и Tid Drive.":answer.mode=="confirm"?
-                (answer.ek_verified?"Pluton ✓ · ":"Ключ TPM ✓ · ")+watch.ElapsedMilliseconds+" мс · "+(rights==""?"":rights+" · ")+disk:"Нужно обновить режим входа на KVM";
+                (answer.ek_verified?"TPM подтверждён   ·   "+watch.ElapsedMilliseconds+" мс":"При подключении потребуется проверка TPM"):"Нужно обновить режим входа на KVM";
         }catch(CryptographicException){probe="failed";line="Проверьте ключ устройства в Windows.";}
         catch(InvalidOperationException e){probe="failed";line=e.Message=="Нет свободной буквы для диска."?e.Message:"Guard отклонил запрос. Проверьте привязку.";}
         catch(FileNotFoundException){probe="failed";line="Нет привязки. Вставьте код из Storage.";}
@@ -450,10 +566,10 @@ sealed class TIDDrive : Form {
         SyncArt();
     }
     void BindDashboard(){
-        var labels=new[]{"Проверить связь","Права доступа","С Windows","Запрос при старте"};
+        var labels=new[]{"Проверить связь","Права доступа","Автозапуск","Запрос при старте"};
         for(int i=0;i<4;i++){
             int n=i;
-            var b=shortcuts[i]=new ActionKey(30+(i%2)*206,308+(i/2)*54,196,false){Text=labels[i],Visible=false,AccessibleName=labels[i]};
+            var b=shortcuts[i]=new ActionKey(30+(i%2)*206,308+(i/2)*54,196,false){Text=labels[i],Glyph=i,Visible=false,AccessibleName=labels[i]};
             b.Font=new Font("Segoe UI Semibold",9.5f);
             b.Click+=async delegate{await RunAction(n);};
             b.Enter+=delegate{Choose(n);};
@@ -481,11 +597,11 @@ sealed class TIDDrive : Form {
             await Factory(p,RandomId(),()=>chain=true);
             probe="ok";
             state.Text="Происхождение ключа TPM подтверждено";
-        }catch(Exception e){
+        }catch(Exception){
             probe="failed";
             state.Text=chain?"Сертификаты верны. Ответ TPM не подтверждён.":
                 "Не удалось проверить сертификаты Pluton.";
-            if(e is CryptographicException)state.Text+="\n0x"+e.HResult.ToString("X8");
+
         }finally{checking=false;SyncArt();}
     }
     void SetupTray(){
@@ -565,6 +681,7 @@ sealed class TIDDrive : Form {
                 if(checks[1].Checked&&checks[3].Checked)rights=rights.Concat(new[]{"overwrite"}).ToArray();
                 if(mode==current.mode&&rights.OrderBy(x=>x).SequenceEqual(current.rights.OrderBy(x=>x)))return;
                 submit.Enabled=exit.Enabled=false;
+                if(!(await Request(profile,"status",attempt)).ek_verified)await Factory(profile,attempt);
                 await Attest(profile,attempt,false);
                 var reply=await Request(profile,"settings",attempt,null,mode,rights,current.revision);
                 waiting=true;
@@ -614,6 +731,12 @@ sealed class TIDDrive : Form {
     }
     protected override void OnPaint(PaintEventArgs e) {
         base.OnPaint(e);
+        float scale=ClientSize.Width/462f;
+        using(var brand=new Font("Segoe UI Semibold",13*scale,FontStyle.Regular,GraphicsUnit.Pixel))
+        using(var brush=new SolidBrush(Color.FromArgb(218,218,222))){
+            e.Graphics.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            e.Graphics.DrawString("Tid Drive",brand,brush,29*scale,18*scale);
+        }
         using(var line=new Pen(Color.FromArgb(54,58,66)))e.Graphics.DrawRectangle(line,0,0,ClientSize.Width-1,ClientSize.Height-1);
     }
     void Step(int percent,string stage){
@@ -626,15 +749,16 @@ sealed class TIDDrive : Form {
         Font=new Font("Segoe UI",10.5f);
         BackColor=Color.Black;
         ForeColor=Color.White;
-        AutoScaleDimensions=new SizeF(96,96);
-        AutoScaleMode=AutoScaleMode.Dpi;
+        // Geometry is authored in 96-dpi pixels. WinForms autoscaling also ran
+        // during construction, shrinking the controls before the HWND existed.
+        AutoScaleMode=AutoScaleMode.None;
         ClientSize=new Size(462,502);
         StartPosition=FormStartPosition.CenterScreen;
         FormBorderStyle=FormBorderStyle.None;
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         DoubleBuffered=true;
         MouseDown+=Drag;art.MouseDown+=Drag;title.MouseDown+=Drag;
-        closeButton.Click+=delegate {if(installApproved&&File.Exists(FileName)&&!modal&&!expiredScreen)Hide();else if(!modal)Close();};
+        closeButton.Click+=delegate {if(installApproved&&File.Exists(FileName)&&!modal){if(expiredScreen)ResetUI();Hide();}else if(!modal)Close();};
         terms.LinkClicked+=delegate {Process.Start("https://github.com/winfsp/winfsp/blob/v2.2/License.txt");};
         MaximizeBox=false;
         Controls.AddRange(new Control[]{closeButton,art,title,state,connect,terms,details,settings});
@@ -656,9 +780,9 @@ sealed class TIDDrive : Form {
         if(setup){
             bool installed=File.Exists(Target);
             title.Text=installed?"Обновление Tid Drive":"Tid Drive";
-            state.Text="Версия 0.7.9";
+            state.Text="Версия 0.8.0";
             details.Visible=true;connect.Width=340;
-            details.Click+=delegate{Process.Start("https://github.com/timenti/TID-Guard/releases/tag/v0.7.9");};
+            details.Click+=delegate{Process.Start("https://github.com/timenti/TID-Guard/releases/tag/v0.8.0");};
             connect.Text=installed?"Обновить":"Установить";
             connect.Top=380;
             ClientSize=new Size(462,458);
@@ -853,14 +977,16 @@ sealed class TIDDrive : Form {
         args.Parameters.Add(new CngProperty("Length",BitConverter.GetBytes(2048),CngPropertyOptions.None));
         using (var key=CngKey.Create(CngAlgorithm.Rsa,"TID-"+p.id,args)) {
             try {
-                state.Text="Проверяем TPM…";
+                state.Text="Проверяем TPM. Подтвердите запрос Windows.";
                 var reply=await PairProof(p,mount,data.ticket);
                 if (!Regex.IsMatch(reply.code??"","^[0-9]{6}$")) throw new InvalidOperationException("Нет кода подтверждения.");
                 title.Text="Подтвердите доступ";art.Match(reply.code.Substring(0,3)+" "+reply.code.Substring(3));
                 state.Text="Сверьте цифры на экране KVM в «Устройствах».\nПодтвердите подключение свайпом.";
                 art.Countdown(reply.approval_until-reply.server_time);
                 invite.Visible=false;
-            } catch { DropAuthority(p.id);key.Delete(); throw; }
+            } catch {
+                DiscardAttempt(p,mount);throw;
+            }
         }
         return p;
     }
@@ -880,6 +1006,7 @@ sealed class TIDDrive : Form {
         art.Idle();active=new CancellationTokenSource();
         DashboardLayout(false);
         var token=active.Token;
+        connect.Top=(int)Math.Round(ClientSize.Height*380.0/502);
         remove.Enabled=false;
         connect.Text="Отменить";
         string mount=RandomId(),message="Диск отключён.";
@@ -893,22 +1020,38 @@ sealed class TIDDrive : Form {
             if(!fresh&&!info.tpm_required)throw new InvalidOperationException("Подключите ноутбук заново для проверки TPM.");
             if(!fresh&&info.tpm_required){
                 state.Text="Проверяем TPM…";
+                if(!info.ek_verified){
+                    state.Text="Подтвердите проверку TPM в Windows.";
+                    await Factory(p,mount);
+                    token.ThrowIfCancellationRequested();
+                }
                 await Attest(p,mount,false);
                 token.ThrowIfCancellationRequested();
             }
             if (info.mode!=p.mode) {p.mode=info.mode;if(!fresh)Save(p);}
             if(p.mode!="confirm")throw new InvalidOperationException("Обновите Guard и подтвердите вход на KVM.");
             var deadline=DateTime.UtcNow.AddSeconds(60);
+            string expectedCode=null;
             while (true) {
                 token.ThrowIfCancellationRequested();
                 var result=await Request(p,"open",mount);
+                token.ThrowIfCancellationRequested();
                 if(result.expired)throw new TimeoutException();
                 if (!result.wait) break;
                 if(result.approval_until>0){
                     long left=Math.Max(0,Math.Min(60,result.approval_until-result.server_time));
                     deadline=DateTime.UtcNow.AddSeconds(left);art.Countdown(left);
                 }
-                if (!fresh) state.Text="Подтвердите доступ на KVM в разделе «Устройства».";
+                if(!fresh){
+                    if(!Regex.IsMatch(result.code??"", @"\A[0-9]{6}\z"))
+                        throw new InvalidOperationException("Обновите KVM для сверки кода.");
+                    if(expectedCode!=null && result.code!=expectedCode)
+                        throw new InvalidOperationException("Код изменился. Повторите запрос.");
+                    expectedCode=result.code;
+                    art.Match(result.code.Substring(0,3)+" "+result.code.Substring(3));
+                    title.Text="Сверьте код";
+                    state.Text="Цифры совпадают? Подтвердите вход на KVM.";
+                }
                 if (DateTime.UtcNow>=deadline) throw new TimeoutException();
                 await Task.Delay(1200,token);
             }
@@ -938,10 +1081,11 @@ sealed class TIDDrive : Form {
                     status=await Request(p,"status",mount);
                 }
                 token.ThrowIfCancellationRequested();
-                if (status.mode!=p.mode || status.wait) {message="Нужно подтверждение KVM.";break;}
+                if (!status.ek_verified || !status.tpm_verified || status.mode!=p.mode || status.wait) {message="Нужно подтверждение KVM.";break;}
             }
         } catch (OperationCanceledException) { message="Подключение остановлено."; }
-          catch (CryptographicException) { message="Требуется доступный TPM с поддержкой RSA 2048."; }
+          catch (System.ComponentModel.Win32Exception e) { message=e.NativeErrorCode==1223?"Проверка TPM отменена.":"Windows не смогла проверить TPM."; }
+          catch (CryptographicException) { message="Не удалось подтвердить TPM Pluton."; }
           catch (TimeoutException) { message="Время подтверждения истекло. Повторите запрос."; }
           catch (InvalidOperationException e) { message=art.Expired?"Время подтверждения истекло. Повторите запрос.":e.Message; }
           catch (Exception) { message="Не удалось подключиться. Проверьте адрес, сеть и права."; }
@@ -964,6 +1108,7 @@ sealed class TIDDrive : Form {
     }
     [STAThread]
     public static int Main(string[] args) {
+        if(args.Length==2&&args[0]=="--activate-pluton")return Helper(args[1]);
         ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
         if(args.Length==1&&args[0]=="--check-factory"){
             try{
@@ -1031,7 +1176,8 @@ sealed class DriveLabel : Label {
     }
 }
 sealed class ActionKey : Button {
-    public bool Selected;
+    public bool Selected,EnabledOption;
+    public int Glyph=-1;
     readonly bool primary;
     public ActionKey(int x,int y,int width,bool main){
         primary=main;SetBounds(x,y,width,48);
@@ -1040,17 +1186,45 @@ sealed class ActionKey : Button {
     }
     protected override void OnPaint(PaintEventArgs e) {
         var g=e.Graphics;g.Clear(Parent.BackColor);g.SmoothingMode=SmoothingMode.AntiAlias;
-        int d=Math.Min(Height-2,24);
+        int d=Math.Min(Height-2,Height/2);
         bool over=ClientRectangle.Contains(PointToClient(MousePosition));
         using(var path=new GraphicsPath()){
             path.AddArc(1,1,d,d,180,90);path.AddArc(Width-d-2,1,d,d,270,90);
             path.AddArc(Width-d-2,Height-d-2,d,d,0,90);path.AddArc(1,Height-d-2,d,d,90,90);path.CloseFigure();
-            using(var bg=new SolidBrush(!Enabled?Color.Gray:primary?(over?Color.LightSteelBlue:Color.White):(over?Color.FromArgb(56,60,67):Color.FromArgb(36,39,45))))g.FillPath(bg,path);
-            if(Selected||(Focused&&ShowFocusCues))g.DrawPath(Pens.White,path);
+            using(var bg=new SolidBrush(!Enabled?Color.Gray:primary?(over?Color.Gainsboro:Color.White):(over?Color.FromArgb(40,40,44):Color.FromArgb(24,24,27))))g.FillPath(bg,path);
+            using(var border=new Pen(Selected||(Focused&&ShowFocusCues)?Color.White:primary?Color.Transparent:Color.FromArgb(51,51,55),Math.Max(1,Height/48f)))g.DrawPath(border,path);
         }
         g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-        using(var format=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center})
-            g.DrawString(Text,Font,primary?Brushes.Black:Brushes.White,ClientRectangle,format);
+        float z=Height/48f;
+        var rect=new RectangleF(0,0,Width,Height);
+        if(Glyph>=0){
+            var saved=g.Save();
+            g.ScaleTransform(z,z);
+            if(Glyph>=2){
+                using(var track=new Pen(EnabledOption?Color.White:Color.FromArgb(80,80,86),17)){
+                    track.StartCap=track.EndCap=LineCap.Round;
+                    g.DrawLine(track,160,24,175,24);
+                }
+                g.FillEllipse(EnabledOption?Brushes.Black:Brushes.White,EnabledOption?169:154,18,12,12);
+                rect=new RectangleF(14*z,0,134*z,Height);
+            }else{
+                using(var pen=new Pen(Color.Gainsboro,1.55f)){
+                    pen.StartCap=pen.EndCap=LineCap.Round;
+                    if(Glyph==0){
+                        g.DrawArc(pen,13,16,19,19,223,94);g.DrawArc(pen,17,21,11,11,225,90);
+                        g.FillEllipse(Brushes.White,21,28,3,3);
+                    }else{
+                        g.DrawArc(pen,18,15,10,14,180,180);g.DrawRectangle(pen,15,22,16,11);
+                        g.DrawLine(pen,23,26,23,29);
+                    }
+                }
+                rect=new RectangleF(42*z,0,150*z,Height);
+            }
+            g.Restore(saved);
+        }
+        using(var format=new StringFormat{Alignment=Glyph<0?StringAlignment.Center:StringAlignment.Near,
+                LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap,Trimming=StringTrimming.EllipsisCharacter})
+            g.DrawString(Text,Font,primary?Brushes.Black:Brushes.White,rect,format);
     }
 }
 sealed class CloseKey : Button {
@@ -1139,7 +1313,7 @@ sealed class DeviceArt : Control {
         using(var small=new Font("Segoe UI Semibold",9,GraphicsUnit.Pixel))
         using(var align=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center}){
             g.DrawString(label,face,Brushes.White,161,timer?(n==0?100:92):94,align);
-            using(var seconds=new Font("Segoe UI Semibold",12,GraphicsUnit.Pixel))
+            using(var seconds=new Font("Segoe UI Semibold",15,GraphicsUnit.Pixel))
                 g.DrawString(caption,timer&&digits.Length>0?seconds:small,Brushes.LightGray,161,timer?128:119,align);
         }
         if(timer){

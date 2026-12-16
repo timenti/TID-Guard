@@ -1,4 +1,4 @@
-﻿# Interactive setup. Only the normal Windows installer can request elevation.
+﻿# Installation runs per user. WinFsp and TPM activation prompt separately.
 [CmdletBinding()]
 param([switch]$Install,[string]$BuildOnly,[string]$Prebuilt)
 $ErrorActionPreference='Stop'
@@ -15,6 +15,7 @@ $files=@('Remote-Drive.ps1','Storage\PortableKVM.Common.ps1','Storage\Install-Po
 $resources=@($files | ForEach-Object { "/resource:$(Join-Path $PSScriptRoot $_),$(Split-Path $_ -Leaf)" })
 $sdk=Join-Path ([IO.Path]::GetTempPath()) ('TidWebView-'+[guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($sdk)|Out-Null
+$parts=@()
 try {
 $zip=Join-Path $sdk 'sdk.zip'
 $uri='https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3537.50/microsoft.web.webview2.1.0.3537.50.nupkg'

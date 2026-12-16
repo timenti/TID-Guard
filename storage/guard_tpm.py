@@ -87,9 +87,15 @@ def policy(db, row, mount, now):
     return dict(tpm_required=True, tpm_verified=bool(valid))
 
 
+def factory_verified(db, device, now):
+    return bool(db.execute("""SELECT 1 FROM ek_verified JOIN tpm_pins USING(device,pin)
+                              WHERE device=? AND verified<=? AND valid_until>?""",
+                           (device, now, now)).fetchone())
+
+
 def allowed(db, row, mount, now):
     state = policy(db, row, mount, now)
-    return state['tpm_required'] and state['tpm_verified']
+    return state['tpm_required'] and state['tpm_verified'] and factory_verified(db, row['id'], now)
 
 
 def verify_evidence(row, data, nonce):
@@ -120,6 +126,9 @@ def confirm_pair(db, row, now, until):
     entry = db.execute("""SELECT pin FROM tpm_sessions WHERE device=? AND mount=?
                           AND pub=? AND expires>?""", (did, row['mount'], row['pub'], now)).fetchone()
     if not entry or row['state'] != 'pending':
+        return False
+    if not db.execute("""SELECT 1 FROM ek_verified WHERE device=? AND pin=?
+                         AND verified<=? AND valid_until>?""", (did, entry[0], now, now)).fetchone():
         return False
     db.execute('INSERT INTO tpm_pins VALUES(?,?)', (did, entry[0]))
     db.execute('UPDATE tpm_sessions SET expires=? WHERE device=? AND mount=?',

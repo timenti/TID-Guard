@@ -387,6 +387,8 @@ class DeviceTest(unittest.TestCase):
         mount=first
         self.assertTrue(send('attest',**good)['tpm_verified'])
         with self.assertRaises(ExchangeError):send('attest',**good)
+        with self.assertRaises(ExchangeError):send('open')  # expired EK despite a valid Certify
+        self.assertTrue(send('ek_finish',**factory_proof())['ek_verified'])
         self.assertTrue(send('open')['wait'])
         with self.assertRaises(ExchangeError):send('lease')
         self.decide()
@@ -431,6 +433,9 @@ class DeviceTest(unittest.TestCase):
             nonce,stamp=secrets.token_hex(16),int(time.time())
             msg=f'TID1|{action}|{did}|{mount}|{nonce}|{stamp}|{mode}'
             if action=='settings':msg+='|'+str(extra['revision'])+'|'+','.join(sorted(set(extra['rights'])))
+            if action in ('ek_begin','ek_finish'):
+                fields=[extra['ak'],*extra['certs']] if action=='ek_begin' else [extra[k] for k in ('ak','subject','signed','signature')]
+                msg+='|'+t.sha('|'.join(fields).encode('ascii')).hex()
             msg=msg.encode()
             proof=key.sign(msg,padding.PKCS1v15(),hashes.SHA256())
             return dict(action=action,id=did,mode=mode,mount=mount,nonce=nonce,stamp=stamp,
@@ -449,6 +454,21 @@ class DeviceTest(unittest.TestCase):
         fp=t.fingerprint(dict(id=did,pub=pair['key']),area(ak,True))
         raw=t.sha(('TID-CHECK2|'+fp+'|'+result['salt']).encode('ascii'))
         code='%06d'%(int.from_bytes(raw[:4],'big')%1000000)
+        self.assertTrue(result['ek_required'])
+        self.assertFalse(self.db.panel(dict(action='overview'))['request'])
+        for action in ('open','lease'):
+            with self.assertRaises(ExchangeError):send(request(action))
+        with self.assertRaises(ExchangeError):send(pair)
+        # Isolate the admission state machine. test_pinned_tpm checks real RSA/KDF.
+        import guard_factory
+        secret=secrets.token_bytes(32)
+        with patch('guard_factory.certificate',return_value=(None,False,int(time.time())+86400)), \
+             patch('guard_factory.make_credential',return_value=(bytes(328),secret)):
+            send(request('ek_begin',ak=t.encode(area(ak,True)),certs=['AA==']*3))
+        self.assertFalse(self.db.panel(dict(action='overview'))['request'])
+        nonce=t.sha(b'TID-EK1|'+secret+did.encode()+mount.encode()+area(ak,True))
+        result=send(request('ek_finish',**evidence(nonce)))
+        self.assertTrue(result['ek_verified'])
         self.assertEqual(self.db.panel(dict(action='show'))['code'],code)
         self.assertEqual(self.db.owner(dict(action='list'),{})['devices'][0]['check_code'],code)
         self.assertFalse(send(request('status'))['tpm_verified'])
@@ -491,6 +511,14 @@ class DeviceTest(unittest.TestCase):
         mount=secrets.token_hex(16)
         prove()
         pending=send(request('open'))
+        self.assertRegex(pending['code'],r'^[0-9]{6}$')
+        self.assertEqual(self.db.panel(dict(action='show'))['code'],pending['code'])
+        self.assertEqual(send(request('open'))['code'],pending['code'])
+        original=mount
+        mount=secrets.token_hex(16)
+        prove()
+        with self.assertRaises(ExchangeError):send(request('open'))
+        mount=original
         self.assertEqual(pending['approval_until']-pending['server_time'],60)
         with patch('guard_devices.time.time',return_value=pending['approval_until']):
             self.assertTrue(send(request('open'))['expired'])
