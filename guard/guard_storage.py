@@ -141,6 +141,7 @@ class GuestTransfers:
         import uuid
         self.namespace = uuid.uuid4()
         self.pending = {}
+        self.replacements = set()
         self.prefix='g.'+(scope or self.namespace.hex)+'.'
 
     def prepare(self, method, suffix, headers, body, delete, *, download=False, upload=False, transfers=False, links=False, devices=False):
@@ -169,6 +170,7 @@ class GuestTransfers:
             if download:allowed.update({'preview','download'})
             if upload:allowed.update({'upload','mkdir','copy','restore'})
             if delete:allowed.update({'trash','purge','rename','move'})
+            if upload and delete:allowed.add('replace')
             if links:allowed.add('share')
             return ('volumes', allowed, dict(transfers=transfers,links=links,connections=devices)), body
         if not download and path.endswith(('/preview','/download')):
@@ -202,15 +204,17 @@ class GuestTransfers:
             if len(self.pending) >= 128:
                 raise ValueError('too many unfinished uploads')
             data = json.loads(body)
-            if 'replace_id' in data and (not delete or volume!='builtin'):
+            if 'replace_id' in data and not delete:
                 raise ValueError('replacement requires deletion')
             rid = data.get('request_id')
             if not isinstance(rid, str) or len(rid) > 64:
                 raise ValueError('request id required')
             data['request_id'] = str(uuid.uuid5(self.namespace, repr((scope, rid))))
-            return ('begin', scope, None), json.dumps(data).encode()
+            return ('replace' if 'replace_id' in data else 'begin', scope, None), json.dumps(data).encode()
         if (scope, uid) not in self.pending:
             raise ValueError('unknown transfer')
+        if action=='commit' and (scope,uid) in self.replacements and not delete:
+            raise ValueError('replacement requires deletion')
         return (action or method, scope, uid), body
 
     def listing(self, ticket):
@@ -250,6 +254,8 @@ class GuestTransfers:
         key = (scope, actual)
         if action == 'abort' or (action == 'GET' and row['state'] in {'committed', 'aborted'}):
             self.pending.pop(key, None)
-        elif action == 'begin' or key in self.pending:
+            self.replacements.discard(key)
+        elif action in ('begin','replace') or key in self.pending:
+            if action=='replace':self.replacements.add(key)
             self.pending[key] = {k: row[k] for k in ('id', 'state', 'size', 'name', 'path', 'sha',
                 'offset', 'error_code', 'error_message') if k in row}

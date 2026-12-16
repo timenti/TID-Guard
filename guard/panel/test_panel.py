@@ -316,6 +316,22 @@ def check(root,device=True):
     ed.touch(('up',23,65,2.1),1,2.1)
     assert ed.changed and 'monitors' not in ed.draft
     frames['rights']=ed.paint(ui,1)
+    for demo in (ed,visit):
+        if demo.temporary:demo.choose('all')
+        before=(demo.offset,demo.focus,demo.draft.copy(),demo.changed)
+        demo.choose('preview')
+        labels=[s for _,page in demo.preview_pages() for s in page]
+        assert ('Мониторы' in labels)==('monitors' in demo.draft)
+        assert ('Скачивание' in labels)==('storage_download' in demo.draft)
+        assert ('Удаление' in labels)==('storage_delete' in demo.draft)
+        frames['preview'+str(demo.temporary)]=demo.paint(ui,1)
+        demo.touch(('down',256,86,3),2,3)
+        demo.touch(('up',62,86,3.2),2,3.2)
+        assert demo.preview==1
+        demo.turn(-1)
+        assert demo.preview==0
+        assert demo.turn('click') is None and demo.preview is None
+        assert before==(demo.offset,demo.focus,demo.draft,demo.changed)
     ed.turn(-1)
     assert ed.turn('click')=='erase'
     frames['manage']=ed.paint(ui,1)

@@ -50,15 +50,18 @@ function TimentiDesktopMonitors({selected, select}) {
       remember(result.data);
     } catch {
       if (request.current !== serial || pending.current) return;
-      remember({mode:null,monitors:[]});
-      setMessage('Ждём Windows. Войдите в систему и запустите Portable KVM.');
+      if (last.current !== 'offline') {
+        last.current = 'offline';
+        setInventory({mode:null,monitors:[]});
+      }
+      setMessage('Нет связи с ПК. Проверьте питание, USB и запуск Portable KVM в Windows.');
     } finally {
       if (loading.current === serial) loading.current = false;
     }
   }
 
   async function choose(mode) {
-    if (pending.current) return;
+    if (pending.current || mode === null) return;
     pending.current = true;
     ++request.current;
     setBusy(true);
@@ -89,10 +92,12 @@ function TimentiDesktopMonitors({selected, select}) {
     : inventory?.reason === 'hdmi_unidentified' ? 'Выход NanoKVM не определён. Доступен вход HDMI.' : '');
   const content = Q.jsxs('div', {
     className:'timenti-monitor-list',
+    style:{display:'grid',gap:4,minWidth:190,maxWidth:'min(300px,78vw)',maxHeight:'min(440px,65vh)',overflowY:'auto'},
     children:[
       ...options.map(({id,name,hdmi}) => Q.jsxs('button',{
         type:'button', disabled:busy || id === null, className:'timenti-monitor-choice',
         'aria-pressed':selected===id,
+        style:{display:'flex',alignItems:'center',justifyContent:'space-between',gap:10,textAlign:'left',borderRadius:8,padding:'9px 12px',minHeight:40,overflowWrap:'anywhere',background:selected===id?'rgba(130,130,130,.18)':undefined},
         onMouseDown:event=>event.preventDefault(),
         onClick:()=>void choose(id),
         onKeyDown:event=>{
@@ -105,7 +110,7 @@ function TimentiDesktopMonitors({selected, select}) {
         children:[
           Q.jsxs('span',{className:'timenti-monitor-copy',children:[
             Q.jsx('span',{className:'timenti-monitor-name',children:(id===null?'':id+'. ')+(name||'Дисплей')}),
-            hdmi&&id!==null&&Q.jsx('span',{className:'timenti-monitor-hdmi',children:'HDMI'})
+            hdmi&&id!==null&&Q.jsx('span',{className:'timenti-monitor-hdmi',style:{marginLeft:8,fontSize:11,opacity:.75},children:'HDMI'})
           ]}),
           selected===id&&Q.jsx('span',{className:'timenti-monitor-check','aria-hidden':true,children:'✓'})
         ]

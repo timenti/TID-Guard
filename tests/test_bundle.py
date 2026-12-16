@@ -1,6 +1,8 @@
 import hashlib
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -12,6 +14,15 @@ import bundle
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_desktop_monitors(self):
+        root=Path(__file__).resolve().parents[1]
+        js=(root/'guard/monitor-menu.js').read_text('utf8').strip()
+        desktop=(root/'guard/web/assets/desktop-DDd5J7BG.js').read_text('utf8')
+        self.assertEqual(desktop.count('function TimentiDesktopMonitors('),1)
+        self.assertIn(js,desktop)
+        if shutil.which('node'):
+            subprocess.run(['node','tests/monitor-menu.cjs'],cwd=root,check=True,timeout=12)
+
     def test_components(self):
         data = bundle.sources()
         settings = bundle.parameters("storage.example.org", "192.168.56.1", "192.168.56.2")

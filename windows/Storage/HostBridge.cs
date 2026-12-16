@@ -289,7 +289,7 @@ namespace PortableKVM {
         public object Descriptor() {
             bool available = false; string reason = ""; object capacity = null;
             try { Check(); capacity = Capacity(); available = true; } catch (Exception ex) { reason = ex is BridgeError ? ex.Message : "The approved Windows disk is unavailable."; }
-            return J.Obj("id", Id, "computer", Environment.MachineName, "folders", available ? KnownFolders() : null, "label", Label, "display_label", DisplayLabel, "generation", Generation, "available", available, "writable", available && Writable, "reason", reason, "capacity", capacity, "capabilities", J.Obj("preview", true, "download", true, "upload", Writable, "mkdir", Writable, "rename", Writable, "copy", Writable, "move", Writable, "trash", Writable, "restore", Writable, "purge", false, "share", false, "cross_volume", false));
+            return J.Obj("id", Id, "computer", Environment.MachineName, "folders", available ? KnownFolders() : null, "label", Label, "display_label", DisplayLabel, "generation", Generation, "available", available, "writable", available && Writable, "reason", reason, "capacity", capacity, "capabilities", J.Obj("preview", true, "download", true, "upload", Writable, "replace", Writable, "mkdir", Writable, "rename", Writable, "copy", Writable, "move", Writable, "trash", Writable, "restore", Writable, "purge", false, "share", false, "cross_volume", false));
         }
         object Explorer(Dictionary<string, object> a) {
             Check(); string path = Clean(J.Str(a, "path"), true); bool deleted = J.Bool(a, "deleted"); int offset = (int)J.Num(a, "offset"), limit = (int)J.Num(a, "limit", 200);
@@ -373,12 +373,13 @@ namespace PortableKVM {
         }
         Upload Begin(Dictionary<string, object> a, bool multipart) {
             Check(true); string actor = J.Str(a, "actor"), request = J.Str(a, "request_id", J.Id()), name = Clean(J.Str(a, multipart ? "key" : "path")); long size = J.Num(a, "size"); string sha = J.Str(a, "sha256");
+            string replaceId = multipart ? "" : J.Str(a, "replace_id");
             if (actor.Length == 0 || actor.Length > 256 || request.Length == 0 || request.Length > 128 || size < 0 || (!multipart && !Regex.IsMatch(sha, "^[a-f0-9]{64}$"))) throw new BridgeError("invalid_manifest", "Invalid transfer manifest.");
             lock (indexGate) {
                 if (!multipart) {
                     Upload prior = uploads.Values.FirstOrDefault(u => u.actor == actor && u.request_id == request && !u.multipart);
                     if (prior != null) {
-                        if (prior.name != name || prior.size != size || prior.sha != sha) throw new BridgeError("idempotency_conflict", "Transfer identifier already used for a different file.");
+                        if (prior.name != name || prior.size != size || prior.sha != sha || replaceId != (prior.previous == null ? "" : prior.previous.id)) throw new BridgeError("idempotency_conflict", "Transfer identifier already used for a different file.");
                         if (prior.state == "receiving" && prior.offset == 0) using (Guard g = new Guard(this, prior.stage, true, false, true)) if (!g.Final.HasValue) using (FileStream f = new FileStream(g.Full, FileMode.CreateNew, FileAccess.Write, FileShare.None)) f.Flush(true);
                         return prior;
                     }
@@ -387,6 +388,16 @@ namespace PortableKVM {
                 bool frozen = multipart && J.Get(a, "destination") != null; Entry previous = null;
                 Dictionary<string, object> expected = frozen ? J.Map(J.Get(a, "destination")) : J.Obj("exists", false);
                 using (Guard destination = new Guard(this, name, true, true)) {
+                    // For a browser upload the listing id already binds the name,
+                    // volume and native file fingerprint. Pin its revision as for S3.
+                    if (replaceId.Length > 0) {
+                        if (!destination.Final.HasValue || Native.IsDirectory(destination.Final.Value))
+                            throw new BridgeError("precondition_failed", "Destination changed. Refresh the folder.");
+                        Entry visible = Register(name, destination.Final.Value);
+                        if (visible.id != replaceId) throw new BridgeError("precondition_failed", "File changed. Refresh the folder.");
+                        expected = J.Obj("exists", true, "id", visible.id, "revision", visible.revision);
+                        frozen = true;
+                    }
                     if (J.Bool(expected, "exists")) {
                         if (!destination.Final.HasValue || Native.IsDirectory(destination.Final.Value)) throw new BridgeError("precondition_failed", "The destination file changed before this upload began.");
                         if (destination.Final.Value.Links != 1) throw new BridgeError("precondition_failed", "Replacing a file with additional hard links is not supported. Save under a new name.");
@@ -398,7 +409,7 @@ namespace PortableKVM {
                 }
                 if (!multipart && size > Convert.ToInt64(J.Map(Capacity())["available_for_new_upload_bytes"])) throw new BridgeError("insufficient_space", "Not enough free space on the Windows disk.");
                 string uid = J.Id(), workspace = MakeWorkspace(Parent(name), uid, "upload");
-                Upload upload = new Upload { id = uid, actor = actor, request_id = request, name = name, sha = multipart ? null : sha, size = size, state = "receiving", error_code = "", error_message = "", multipart = multipart, stage = Join(workspace, "payload"), content_type = J.Str(a, "ct", "application/octet-stream"), destination_frozen = frozen, previous = previous, previous_path = previous == null ? null : Join(workspace, "previous"), disk_serial = Serial, created_generation = Generation };
+                Upload upload = new Upload { id = uid, actor = actor, request_id = request, name = name, sha = multipart ? null : sha, size = size, state = "receiving", error_code = "", error_message = "", multipart = multipart, stage = Join(workspace, "payload"), content_type = J.Str(a, "ct", "application/octet-stream"), destination_frozen = frozen, replace = replaceId.Length > 0, previous = previous, previous_path = previous == null ? null : Join(workspace, "previous"), disk_serial = Serial, created_generation = Generation };
                 if (J.Get(a, "metadata") != null) foreach (KeyValuePair<string, object> pair in J.Map(J.Get(a, "metadata"))) upload.metadata[pair.Key] = Convert.ToString(pair.Value);
                 Save(upload); uploads[uid] = upload;
                 using (Guard guard = new Guard(this, upload.stage, true, false, true)) using (FileStream file = new FileStream(guard.Full, FileMode.CreateNew, FileAccess.Write, FileShare.None)) file.Flush(true);
@@ -806,6 +817,21 @@ namespace PortableKVM {
         static Upload Saved(Disk disk, Dictionary<string, object> manifest) { return J.Read<Upload>(Path.Combine(disk.StateDir, "upload-" + J.Str(manifest, "uid") + ".json")); }
         static void ReplacementTests(ref Disk disk, Dictionary<string, object> config, Dictionary<string, object> root, string prefix, List<string> passed) {
             byte[] old = Encoding.UTF8.GetBytes("original bytes retained"), fresh = Encoding.UTF8.GetBytes("replacement bytes verified"), foreign = Encoding.UTF8.GetBytes("unrelated writer wins");
+            string webPath = prefix + "/web-replace.txt";
+            File.WriteAllBytes(disk.Absolute(webPath), old);
+            string webId = J.Str(Expected(disk, webPath), "id");
+            Dictionary<string, object> web = J.Obj("actor","web","request_id","web-1","path",webPath,"size",fresh.Length,"sha256",Hash(fresh),"replace_id",webId);
+            string webUid = J.Str(J.Map(disk.Rpc("begin_path", web)),"id");
+            disk.Append(J.Obj("uid",webUid,"actor","web","offset",0),fresh);
+            disk.Rpc("commit",J.Obj("uid",webUid,"actor","web"));
+            Assert(J.Str(Wait(disk,webUid,"web"),"state")=="committed" && File.ReadAllBytes(disk.Absolute(webPath)).SequenceEqual(fresh), "conditional web replacement");
+            web["request_id"]="web-2";
+            bool stale=false;
+            try { disk.Rpc("begin_path",web); } catch (BridgeError ex) { stale=ex.Code=="precondition_failed"; }
+            Assert(stale,"stale web destination");
+            disk.Rpc("tree_action", J.Obj("action","restore","request_id","web-restore","destination",prefix,"name","web-old.txt","entries",new[]{J.Obj("id",webId)}));
+            Assert(File.ReadAllBytes(disk.Absolute(prefix+"/web-old.txt")).SequenceEqual(old),"previous web version");
+            passed.Add("web replacement, stale listing and prior-version restore");
             string path = prefix + "/replace.txt"; File.WriteAllBytes(disk.Absolute(path), old);
             Dictionary<string, object> expected = Expected(disk, path), manifest = StageReplacement(disk, path, fresh, expected);
             disk.Rpc("mp_complete", manifest); Dictionary<string, object> done = WaitIdle(disk, manifest);

@@ -28,6 +28,7 @@ class Editor:
         self.offset=0
         self.focus=-1
         self.stroke=None
+        self.preview=None
         self.last=None
         self.items=[('back','Назад',4,80,-1)]
         def line(i,*cells):
@@ -39,7 +40,8 @@ class Editor:
             if not temporary and not permissions:line(0,('auto','Вход без свайпа'))
             line(first,('standard','Стандарт'),('all','Все'),('none','Просмотр'))
             ordered=list(LABELS.items())
-            for i in range(0,11,2):line(first+1+i//2,*ordered[i:min(11,i+2)])
+            for i in range(0,10,2):line(first+1+i//2,*ordered[i:i+2])
+            line(first+6,ordered[10],('preview','Меню гостя'))
             self.divider=first+7
             line(first+8,('storage','Storage · Просмотр'))
             for i in range(12,18,2):line(first+9+(i-12)//2,*ordered[i:i+2])
@@ -54,7 +56,8 @@ class Editor:
     def changed(self):
         return self.auto!=self.row['auto'] or self.draft!=set(self.row['tools'])
     def choose(self,k):
-        if k=='auto':self.auto=not self.auto
+        if k=='preview':self.preview=0
+        elif k=='auto':self.auto=not self.auto
         elif k in LABELS:
             if k.startswith('storage_') and 'storage' not in self.draft:return
             if k=='storage_links' and 'storage_download' not in self.draft:return
@@ -63,12 +66,40 @@ class Editor:
             if 'storage' not in self.draft:self.draft.difference_update(t for t in LABELS if t.startswith('storage_'))
         elif k in ('standard','all','none'):self.draft=set(STANDARD if k=='standard' else set(LABELS)-({'storage_delete'}-self.draft) if k=='all' else ())
         elif k!='tools' or self.changed:return k
+    def preview_pages(self):
+        order=('video','monitors','volume','microphone','keyboard','mouse','storage','image','wol','power','fullscreen','collapse')
+        bar=[LABELS[k] for k in order if k in self.draft]+['Завершить доступ']
+        pages=[('Панель гостя',bar[i:i+6]) for i in range(0,len(bar),6)]
+        if 'storage' in self.draft:
+            files=['Просмотр']+[s for k,s in LABELS.items() if k.startswith('storage_') and k in self.draft]
+            pages.extend(('Storage',files[i:i+6]) for i in range(0,len(files),6))
+        return pages
+    def preview_move(self,direction):
+        self.preview=max(0,min(self.preview+direction,len(self.preview_pages())-1))
     def paint(self,ui,number):
         im=Image.new('RGB',(320,172),'black')
         d=ImageDraw.Draw(im)
         def label(x,y,s,w=140,col='white',bold=False,size=16):
             while size>11 and ui.face(size,bold).getlength(s)>w:size-=1
             d.text((x,y),s,font=ui.face(size,bold),fill=col,anchor='mm')
+        if self.preview is not None:
+            pages=self.preview_pages()
+            title,items=pages[self.preview]
+            d.rounded_rectangle((4,3,80,41),13,fill='#1c1c1f')
+            label(42,22,'Назад',72)
+            label(171,22,title,164,'white',True,17)
+            if len(pages)>1:
+                for n in range(len(pages)):
+                    x=282+(2*n-len(pages)+1)*6
+                    d.ellipse((x-3,19,x+3,25),fill='white' if n==self.preview else '#59595e')
+            for n,item in enumerate(items):
+                x=160 if n==len(items)-1 and len(items)%2 else 81+158*(n%2)
+                y=68+40*(n//2)
+                if n%2==0:
+                    d.line((11,y-20,308,y-20),fill='#28282d')
+                    if n+1<len(items):d.line((159,y-9,159,y+9),fill='#38383c')
+                label(x,y,item,148,'#ff9992' if item in ('Удаление','Завершить доступ') else '#efeff2',False,15)
+            return im
         if hasattr(self,'divider'):
             y=67+42*self.divider-self.offset
             label(160,y,'Storage',300,'#b3b3b9',True,16)
@@ -103,6 +134,17 @@ class Editor:
         if at<armed or not -.05<=now-at<=.8:
             self.stroke=None
             return
+        if self.preview is not None:
+            if kind=='down':self.stroke=(x,y)
+            elif kind=='up' and self.stroke:
+                sx,sy=self.stroke
+                self.stroke=None
+                dx,dy=sx-x,sy-y
+                delta=dx if abs(dx)>abs(dy) else dy
+                if max(sx,x)<=82 and max(sy,y)<=44 and abs(delta)<12:self.preview=None
+                elif abs(delta)>=25:self.preview_move(1 if delta>0 else -1)
+            elif kind!='move':self.stroke=None
+            return
         if kind=='down':
             self.focus=-1
             self.stroke=[x,y,self.offset,False]
@@ -124,6 +166,10 @@ class Editor:
                     return self.choose(k)
     def turn(self,ev):
         self.stroke=None
+        if self.preview is not None:
+            if ev=='click':self.preview=None
+            else:self.preview_move(ev)
+            return
         if ev=='click':
             if self.focus>=0:return self.choose(self.items[self.focus][0])
             self.focus=0
@@ -131,7 +177,7 @@ class Editor:
         i=self.items[self.focus][-1]
         if i>=0:self.offset=max(0,min(self.limit,max(42*(i-2),min(i*42,self.offset))))
     def step(self,nav,ui,number,display,touch,armed,wait):
-        state=(self.offset,self.focus,self.auto,frozenset(self.draft),self.seconds)
+        state=(self.offset,self.focus,self.auto,frozenset(self.draft),self.seconds,self.preview)
         if state!=self.last:
             display.show(self.paint(ui,number))
             self.last=state

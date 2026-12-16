@@ -131,6 +131,8 @@ class SDStore:
                   name_key TEXT NOT NULL,size INTEGER NOT NULL,sha TEXT NOT NULL,offset INTEGER NOT NULL DEFAULT 0,
                   state TEXT NOT NULL,verified_dev INTEGER,verified_ino INTEGER,verified_mtime INTEGER,
                   error_code TEXT,error_message TEXT,UNIQUE(actor,request_id));
+                CREATE TABLE IF NOT EXISTS web_replacements(
+                  uid TEXT PRIMARY KEY, entry_id TEXT NOT NULL, revision TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS operations(
                   id TEXT PRIMARY KEY,request TEXT NOT NULL,kind TEXT NOT NULL,entry_id TEXT NOT NULL,
                   source TEXT NOT NULL,target TEXT,state TEXT NOT NULL,result TEXT);
@@ -509,7 +511,7 @@ class SDStore:
         finally:
             os.close(directory)
 
-    def _name_free(self, db, lease, path, *, except_id=None):
+    def _name_free(self, db, lease, path, *, except_id=None, replacing=False):
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='s3_card_uploads'").fetchone():
             for row in db.execute("SELECT id,object_key FROM s3_card_uploads WHERE state IN ('receiving','completing')"):
                 if row['id'] != except_id and row['object_key'].casefold() == path.casefold():
@@ -517,6 +519,8 @@ class SDStore:
         for row in db.execute("SELECT id,name FROM uploads WHERE state IN ('receiving','verifying','verified')"):
             if row['id'] != except_id and row['name'].casefold() == path.casefold():
                 fail('name_exists', 'Это имя занято незавершённой загрузкой')
+        if replacing:
+            return  # the exact destination was checked under this same lock
         try:
             self._stat(lease, path)
         except FileNotFoundError:
@@ -573,7 +577,7 @@ class SDStore:
     def begin(self, actor, request_id, name, size, sha256):
         return self.begin_path(actor, request_id, filename(name), size, sha256)
 
-    def begin_path(self, actor, request_id, path, size, sha256):
+    def begin_path(self, actor, request_id, path, size, sha256, *, replace_id=None):
         path = new_path(path)
         if (not isinstance(actor, str) or not actor or not isinstance(request_id, str) or not 1 <= len(request_id) <= 128
                 or type(size) is not int or not 0 <= size <= 2 ** 63 - 1 or not isinstance(sha256, str) or not SHA.fullmatch(sha256)):
@@ -584,7 +588,8 @@ class SDStore:
             lease.check(write=True)
             previous = db.execute('SELECT * FROM uploads WHERE actor=? AND request_id=?', (actor, request_id)).fetchone()
             if previous:
-                if (previous['name'], previous['size'], previous['sha']) != (path, size, sha256):
+                old = db.execute('SELECT entry_id FROM web_replacements WHERE uid=?', (previous['id'],)).fetchone()
+                if (previous['name'], previous['size'], previous['sha'], old[0] if old else None) != (path, size, sha256, replace_id):
                     fail('idempotency_conflict', 'Идентификатор уже использован для другой загрузки')
                 if previous['state'] == 'receiving' and previous['offset'] == 0:
                     # Resume the narrow crash window after durable intent and
@@ -592,11 +597,18 @@ class SDStore:
                     workspace = self._workspace(lease, db, create=True)
                     self._empty_staging(lease, workspace, previous['id'])
                 return self._status(previous)
-            self._name_free(db, lease, path)
+            if replace_id is not None:
+                current = self._entry(db, replace_id)
+                if current['kind'] != 'file' or current['path'] != path:
+                    fail('file_changed', 'Файл изменился. Обновите список')
+                self._check_entry(lease, current)
+            self._name_free(db, lease, path, replacing=replace_id is not None)
             if size > self._capacity(db, lease)['available_for_new_upload_bytes']:
                 fail('insufficient_space', 'Недостаточно места на SD-карте с учётом резерва')
             workspace = self._workspace(lease, db, create=True)
             uid = secrets.token_hex(16)
+            if replace_id is not None:
+                db.execute('INSERT INTO web_replacements VALUES(?,?,?)', (uid, replace_id, current['revision']))
             # The journal owns this exact temporary name before file creation.
             db.execute('''INSERT INTO uploads(id,actor,request_id,name,name_key,size,sha,state)
                           VALUES(?,?,?,?,?,?,?,'receiving')''', (uid, actor, request_id, path, path.casefold(), size, sha256))
@@ -678,6 +690,32 @@ class SDStore:
                 os.close(fd)
             return self.status(actor, uid)
 
+    def _retain_web_original(self, db, lease, row, workspace):
+        old = db.execute('SELECT * FROM web_replacements WHERE uid=?', (row['id'],)).fetchone()
+        if not old:
+            return
+        op = 'web-replace-' + row['id']
+        prior = db.execute('SELECT * FROM operations WHERE id=?', (op,)).fetchone()
+        if prior is None:
+            try:
+                current = self._entry(db, old['entry_id'])
+                if current['path'] != row['name'] or current['revision'] != old['revision'] or current['kind'] != 'file':
+                    fail('file_changed', 'Файл изменился. Обновите список')
+                self._check_entry(lease, current)
+                if db.execute("SELECT 1 FROM operations WHERE entry_id=? AND state IN ('pending','blocked')", (current['id'],)).fetchone():
+                    fail('operation_pending', 'С файлом уже выполняется операция')
+            except ExchangeError:
+                db.execute("UPDATE uploads SET state='failed',error_code='file_changed',error_message='Файл изменился. Обновите список' WHERE id=?", (row['id'],))
+                db.commit()
+                raise
+            # Reuse the SD trash journal. The new bytes have already passed SHA-256.
+            db.execute("INSERT INTO operations(id,request,kind,entry_id,source,target,state) VALUES(?,?,'delete',?,?,?,'pending')",
+                       (op, encoded({'web_replace': row['id'], 'revision': old['revision']}),
+                        current['id'], current['location'], workspace + '/trash/' + current['id']))
+            db.commit()
+            prior = db.execute('SELECT * FROM operations WHERE id=?', (op,)).fetchone()
+        self._finish_operation(db, lease, prior)
+
     def _publish_upload(self, db, lease, row, workspace):
         source = workspace + '/staging/' + row['id']
         target = row['name']
@@ -689,6 +727,8 @@ class SDStore:
         if staged is not None:
             if (staged.st_dev, staged.st_ino, staged.st_size, staged.st_mtime_ns) != expected:
                 fail('staging_damaged', 'Проверенная загрузка изменилась')
+            lease.check(write=True)
+            self._retain_web_original(db, lease, row, workspace)
             lease.check(write=True)
             with self._parent(lease, source, internal=True) as (src, src_name), self._parent(lease, target, create=True) as (dst, dst_name):
                 try:

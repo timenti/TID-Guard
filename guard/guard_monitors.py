@@ -71,7 +71,9 @@ async def monitor_response(http, target, event=None):
                 f"http://{address}:8765{path}",
                 headers={"Authorization": "Bearer " + token},
                 allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=20 if path == "/topology" else 2),
+                timeout=(aiohttp.ClientTimeout(total=4, sock_connect=1.5)
+                         if path == "/topology" and method == "GET"
+                         else aiohttp.ClientTimeout(total=20 if path == "/topology" else 2)),
                 **options,
             ) as response:
                 if response.status == 404:

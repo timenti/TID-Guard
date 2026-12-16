@@ -108,6 +108,7 @@ async def run():
             assert not any(volume['capabilities'].get(k) for k in ('download','upload','mkdir','preview','trash'))
             await view('volumes/'+volume['id']+'/folders','POST',dict(path='folder',request_id='folder'),403)
         api=connect(service,['storage','storage_upload','storage_download','storage_transfers'],uid=uid)
+        upload_only=connect(service,['storage','storage_upload'],uid=11)
         other=connect(service,['storage','storage_download','storage_upload','storage_delete','storage_transfers'],uid=9)
         for volume in (await api('volumes'))['volumes']:
             caps=volume['capabilities']
@@ -120,6 +121,11 @@ async def run():
             buf=b'test file'*116509
             start=dict(request_id='same',name='x',path='folder/x',size=len(buf),sha256=hashlib.sha256(buf).hexdigest())
             await api(v+'uploads','POST',dict(start,replace_id='f'*32),403)
+            await upload_only(v+'uploads',status=403)
+            allowed=(await upload_only(v+'uploads','POST',start))['upload']['id']
+            await upload_only(v+'uploads/'+allowed+'/abort','POST',{})
+            replacing=(await other(v+'uploads','POST',dict(start,replace_id='f'*32)))['upload']['id']
+            await other(v+'uploads/'+replacing+'/abort','POST',{})
             key=(await api(v+'uploads','POST',start))['upload']['id']
             assert (await api(v+'uploads'))['uploads'][0]['id']==key
             assert not (await other(v+'uploads'))['uploads']
@@ -144,7 +150,7 @@ async def run():
         assert all(v['capabilities']['trash'] and v['capabilities']['purge'] for v in (await other('volumes'))['volumes'])
         for path in ['tokens','grants','windows/bundle','s3/config']:
             await api(path,status=403)
-    assert len(set(u['request_id'] for u in service.started.values()))==8
+    assert len(set(u['request_id'] for u in service.started.values()))==24
     owner=connect(service,[],'owner')
     assert (await owner('volumes'))['volumes'][0]['capabilities']['share']
     print('Storage OK: 2 guest modes x 4 volumes, separate deletion, multipart uploads, isolation and owner')

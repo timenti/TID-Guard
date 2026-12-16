@@ -482,7 +482,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(200,{'ok':True},{'Set-Cookie':COOKIE+'=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'+('; Secure' if self.app.cookie_secure else '')}); return
                 if path=='/api/uploads':
                     if 'replace_id' in body:
-                        if store is not self.app.store or not self.app.guard_id or not isinstance(body['replace_id'],str) or not re.fullmatch('[a-f0-9]{32}',body['replace_id']):
+                        if not self.app.guard_id or not isinstance(body['replace_id'],str) or not re.fullmatch('[a-f0-9]{32}',body['replace_id']):
                             fail('forbidden','Доступ запрещён')
                         value=store.begin_path(actor,body.get('request_id'),body.get('path'),body.get('size'),body.get('sha256'),replace_id=body['replace_id'])
                     elif body.get('path') is not None:

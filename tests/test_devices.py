@@ -25,10 +25,33 @@ if os.name=='nt': sys.modules['fcntl']=types.ModuleType('fcntl')
 try:
     from guard_devices import Devices,volume_key
     from exchange_core import ExchangeError
+    from exchange_host import HostConnections
     from exchange_s3 import S3Server,S3Application
     from exchange_s3_namespace import KVMNamespace
 finally:
     if os.name=='nt': del sys.modules['fcntl']
+
+class DiscoveryTest(unittest.TestCase):
+    def test_slow_offline_host_and_recovery(self):
+        clock=[0]
+        calls=[]
+        class Client:
+            def volumes(self):
+                calls.append(clock[0])
+                clock[0]+=3
+                if len(calls)==1:raise OSError()
+                return []
+        hosts=HostConnections(None,path='unused',client_factory=lambda cfg:Client())
+        cfg=dict(host_id='test',tls_certificate_sha256='test',last_volumes=[dict(id='c')])
+        with patch('exchange_host.time.monotonic',side_effect=lambda:clock[0]):
+            self.assertFalse(hosts._current(cfg)[0]['available'])
+            self.assertFalse(hosts._current(cfg)[0]['writable'])
+            self.assertEqual(len(calls),1)
+            clock[0]+=2.1
+            self.assertEqual(hosts._current(cfg),[])
+            hosts._current(cfg,refresh=True)
+            self.assertEqual(len(calls),3)
+
 
 class DeviceTest(unittest.TestCase):
     def setUp(self):

@@ -291,8 +291,8 @@ function hostName(){
 }
 function renderWindowsStatus(){
   const online=livePC().length>0;
-  $('windows-status').textContent=online?hostName():'Ожидаем Windows';
-  $('usb-hint').textContent=online?'Выберите диск или откройте все накопители.':'Войдите в Windows и запустите Portable KVM.';
+  $('windows-status').textContent=online?hostName():'Нет связи с ПК';
+  $('usb-hint').textContent=online?'Выберите диск или откройте все накопители.':'Проверьте питание, USB и запуск Portable KVM в Windows.';
   $('windows-open').disabled=!online;$('usb-install').hidden=online;
   $('host-connect-button').hidden=!state.owner||online;
   $('windows-hosts').replaceChildren(...livePC().map(v=>{
@@ -535,7 +535,7 @@ async function refresh({quiet=false,volumes=true}={}) {
   const context=volumeContext(),tasks=[];
   if(state.view==='drives'){
     for(const volume of state.volumes)if(volume.available)tasks.push(refreshCapacity({volume:volume.id,generation:volume.generation||null}));
-  }else if(volumeInfo()?.available){tasks.push(refreshCapacity(context));if(state.owner ? volumeInfo()?.kind!=='host'||can('upload') : state.view==='transfers'&&section('transfers'))tasks.push(refreshTransfers());}
+  }else if(['files','trash','transfers'].includes(state.view)&&volumeInfo()?.available){tasks.push(refreshCapacity(context));if(state.owner ? volumeInfo()?.kind!=='host'||can('upload') : state.view==='transfers'&&section('transfers'))tasks.push(refreshTransfers());}
   if(state.view==='files'||state.view==='trash')tasks.push(loadEntries(false,quiet));
   if(state.view==='links')tasks.push(loadLinks());
 
@@ -571,7 +571,8 @@ async function navigate(view,path='',{history=true,volume=state.volume,generatio
   if(state.view==='phone'&&view!=='phone'){hideSecret();state.s3=null;}
   clearTimeout(searchTimer);navigationEpoch++;state.view=view;state.volume=volume;state.generation=generation;state.path=view==='files'?cleanPath(path):'';state.search='';$('search').value='';state.selected.clear();state.focused=null;state.anchor=null;state.entries=[];state.total=0;state.uploads=[];state.transferOffset=0;state.epoch++;
   if(history){const last=state.history[state.historyIndex];if(!last||last.view!==view||last.path!==state.path||!sameVolume(last)){state.history=state.history.slice(0,state.historyIndex+1);state.history.push({view,path:state.path,volume,generation});state.historyIndex=state.history.length-1;}}
-  closeMenu();closeSidebar();renderNavigation();renderFiles();await refresh();
+  closeMenu();closeSidebar();renderNavigation();renderFiles();
+  await refresh({volumes:!state.owner||!['connections','links','phone'].includes(view)});
 }
 function renderNavigation() {
   $('workspace').dataset.view=state.view;$('workspace').dataset.volume=state.volume;
@@ -590,7 +591,7 @@ function renderNavigation() {
   $('sort-button').disabled=!['files','trash'].includes(state.view);$('view-button').disabled=!['files','trash'].includes(state.view);$('more-button').disabled=!['files','trash'].includes(state.view);
   $('details-view-button').disabled=!['files','trash'].includes(state.view);$('icons-view-button').disabled=!['files','trash'].includes(state.view);
   $('details-button').disabled=!['files','trash'].includes(state.view);if(!['files','trash'].includes(state.view))setDetails(false);
-  $('restore-button').hidden=state.view!=='trash';$('share-button').hidden=!can('share');
+  $('restore-button').hidden=state.view!=='trash'||!can('restore');$('share-button').hidden=!can('share');
   $('select-all').checked=false;$('select-all').indeterminate=false;$('transfers-volume-label').textContent=volumeName()+' · незавершённые передачи';$('transfers-upload').disabled=!can('upload');
   updateCommands();
 }
@@ -985,7 +986,7 @@ async function renderDevices(fields,config) {
       setup.append(icon(windows?'laptop':'mobile','product'),el('strong',windows?'1. Установите Tid Drive':'Подключите iPhone'));
       if(windows){
         const download=el('a','Скачать для Windows','drive-download');
-        download.href='https://github.com/timenti/TID-Guard/releases/download/v0.7.2/TIDDrive.exe';
+        download.href='https://github.com/timenti/TID-Guard/releases/download/v0.7.3/TIDDrive.exe';
         download.target='_blank';download.rel='noopener noreferrer';
         download.prepend(icon('download'));
         setup.append(note('Откройте TIDDrive.exe на ноутбуке и нажмите «Установить».'),download);
@@ -1126,7 +1127,7 @@ async function hashFile(file) {const h=new StreamingSHA256();if(!file.size)updat
 async function ensureDirectory(path,known,context) {const parts=path.split('/').filter(Boolean);for(let i=1;i<=parts.length;i++){stopRequested();const p=parts.slice(0,i).join('/');if(known.has(p))continue;requireVolume(context,'mkdir');try{await api('/api/folders',{method:'POST',body:{path:p,request_id:uuid()},...context});}catch(e){if(!['name_exists','already_exists','folder_exists'].includes(e.code))throw e;const check=await api('/api/explorer?'+new URLSearchParams({path:p,offset:'0'}),context);if(check.path!==undefined&&check.path!==p)throw e;}known.add(p);}}
 async function ensureFolders(path,known,context) {await ensureDirectory(parentPath(path),known,context);}
 async function sendFile(file,path,context) {
-  stopRequested();state.upload=null;const sha=await hashFile(file);stopRequested();const candidates=(await api('/api/uploads',context)).uploads.filter(u=>(u.path||u.name)===path&&u.size===file.size&&u.sha===sha&&u.state==='receiving');
+  stopRequested();state.upload=null;const sha=await hashFile(file);stopRequested();const candidates=(section('transfers')?(await api('/api/uploads',context)).uploads:[]).filter(u=>(u.path||u.name)===path&&u.size===file.size&&u.sha===sha&&u.state==='receiving');
   if(candidates.length>1)throw Error('Для «'+file.name+'» найдены несколько передач. Отмените лишние в разделе «Передачи».');
   let current=candidates[0];
   const begin=(key,extra={})=>api('/api/uploads',{method:'POST',body:{request_id:uuid(),name:basename(key),path:key,size:file.size,sha256:sha,...extra},...context}).then(r=>r.upload);
@@ -1135,7 +1136,7 @@ async function sendFile(file,path,context) {
     catch(error){
       if(error.code!=='name_exists')throw error;
       const original=state.entries.find(x=>x.type==='file'&&x.path===path&&sameVolume(x,context));
-      const replace=context.volume==='builtin'&&original?.id&&can('trash',context.volume);
+      const replace=original?.id&&can('upload',context.volume)&&can('trash',context.volume)&&(['builtin','sd'].includes(context.volume)||volumeInfo(context.volume)?.capabilities?.replace===true);
       const result=ask({title:'Файл с таким названием уже существует',text:path,iconName:'file',confirm:'Сохранить копию'});
       if(replace){
         const button=actionButton('Заменить',()=>finishDialog('replace'));

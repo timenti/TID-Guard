@@ -128,7 +128,7 @@ await click('#connect-iphone');
 await p.locator('.tid-devices .main-action').waitFor();
 await p.goto('https://fixture.invalid/exchange/?offline');
 await click('#host-connect-button');
-await p.getByText('Ожидаем Windows').waitFor();await shot('off');
+await p.getByText('Нет связи с ПК',{exact:true}).waitFor();await shot('off');
 await p.evaluate(()=>{window.online=true});
 // Periodic refresh runs every 15 seconds. Wait for the connected view, not a hidden tile.
 await p.locator('#windows-hosts button').first().waitFor({timeout:22000});
@@ -156,6 +156,46 @@ console.log(width,over);
 assert.equal(over.length,0);
 }
 await p.setViewportSize({width:1150,height:760});
+// Upload without the Transfers permission must never enumerate the queue.
+await p.goto('https://fixture.invalid/exchange/?guest');
+await p.locator('#host-drives button').first().waitFor();
+await p.evaluate(async()=>{
+  await openVolume('sd');
+  if(state.owner||section('transfers'))throw Error('wrong guest fixture');
+  const ctx=volumeContext();
+  const original=api;
+  state.entries=[{...ctx,type:'file',id:'1'.repeat(32),path:'отчёт.txt'}];
+  window.requests=[];
+  api=async(path,options={})=>{
+    if(path==='/api/uploads'){
+      if(options.method!=='POST')throw Error('unexpected transfer list');
+      const body=options.body;
+      requests.push(body);
+      if(!body.replace_id&&!body.path.endsWith('(2).txt'))throw Object.assign(Error('conflict'),{code:'name_exists'});
+      return {upload:{id:'2'.repeat(32),offset:0}};
+    }
+    if(path.startsWith('/api/uploads/'))return {upload:{id:'2'.repeat(32),offset:1,state:'committed'}};
+    return original(path,options);
+  };
+  window.startConflict=deletion=>{
+    volumeInfo('sd').capabilities.trash=deletion;
+    window.sent=sendFile(new File(['x'],'отчёт.txt'),'отчёт.txt',ctx);
+  };
+  startConflict(false);
+});
+const conflict=p.locator('#modal-actions');
+await conflict.waitFor();
+assert.equal(await conflict.getByText('Заменить').count(),0);
+await conflict.getByText('Сохранить копию').click();
+await p.evaluate(()=>window.sent);
+assert.deepEqual(await p.evaluate(()=>requests.map(x=>x.path)),['отчёт.txt','отчёт (1).txt','отчёт (2).txt']);
+await p.evaluate(()=>{
+  state.entries=[{...volumeContext(),type:'file',id:'1'.repeat(32),path:'отчёт.txt'}];
+  startConflict(true);
+});
+await conflict.getByText('Заменить').click();
+await p.evaluate(()=>window.sent);
+assert.equal(await p.evaluate(()=>requests.at(-1).replace_id),'1'.repeat(32));
 await p.route('**/shell',r=>r.fulfill({contentType:'text/html',body:'<iframe data-screen="yes" width="1000" height="660" src="/exchange/"></iframe>'}));
 await p.goto('https://fixture.invalid/shell#/storage');
 const app=p.frameLocator('iframe');

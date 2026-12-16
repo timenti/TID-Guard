@@ -198,6 +198,7 @@ class HostConnections:
         self.client_factory = client_factory
         self.lock = threading.RLock()
         self.cached = {}
+        self.probes = {}
         self.providers = {}
 
     def _rows(self):
@@ -205,11 +206,17 @@ class HostConnections:
 
     def _current(self, cfg, *, refresh=False):
         key = cfg['host_id'], cfg['tls_certificate_sha256']
-        now = time.monotonic()
         with self.lock:
-            previous = self.cached.get(key)
-            if previous and not refresh and now - previous[0] < 2:
-                return previous[1]
+            probe = self.probes.setdefault(key, threading.Lock())
+        # Serialize discovery per PC only. Explicit refresh always asks the host.
+        with probe:
+            with self.lock:
+                previous = self.cached.get(key)
+                if previous and not refresh and time.monotonic() - previous[0] < 2:
+                    return previous[1]
+            return self._probe(cfg, key, previous)
+
+    def _probe(self, cfg, key, previous):
         try:
             volumes = self.client_factory(cfg).volumes()
             for raw in volumes:
@@ -223,7 +230,7 @@ class HostConnections:
             prior = previous[1] if previous else cfg.get('last_volumes', [])
             volumes = [dict(x, available=False, writable=False, state='offline', reason='ПК отключён от USB или приложение KVM не запущено') for x in prior]
         with self.lock:
-            self.cached[key] = now, volumes
+            self.cached[key] = time.monotonic(), volumes
         return volumes
 
     @staticmethod
@@ -255,7 +262,7 @@ class HostConnections:
                                'reason': raw.get('reason', ''), 'api_base': '/api/volumes/' + vid,
                                'generation': raw.get('generation'), 'capacity': raw.get('capacity'),
                                'capabilities': {name: available and bool(caps.get(name, False)) for name in
-                                                ('preview', 'download', 'upload', 'mkdir', 'rename', 'copy', 'move', 'trash', 'restore', 'purge', 'share', 'cross_volume')}})
+                                                ('preview', 'download', 'upload', 'mkdir', 'rename', 'copy', 'move', 'trash', 'restore', 'purge', 'share', 'cross_volume', 'replace')}})
         return result
 
     def resolve(self, volume_id, *, generation=None, write=False):
@@ -337,8 +344,13 @@ class HostStore:
         return self.tree_action(kind, [{'id': oid}], request_id=request_id, name=new_name)
     def remove_empty_folder(self, path): return self._rpc('remove_empty_folder', path=path)
     def begin(self, actor, request_id, name, size, sha256): return self.begin_path(actor, request_id, name, size, sha256)
-    def begin_path(self, actor, request_id, path, size, sha256):
-        return self._rpc('begin_path', actor=actor, request_id=request_id, path=path, size=size, sha256=sha256)
+    def begin_path(self, actor, request_id, path, size, sha256, *, replace_id=None):
+        options = {}
+        if replace_id is not None:
+            if self.descriptor.get('capabilities', {}).get('replace') is not True:
+                fail('name_exists', 'Для замены обновите Portable KVM на ПК')
+            options['replace_id'] = replace_id
+        return self._rpc('begin_path', actor=actor, request_id=request_id, path=path, size=size, sha256=sha256, **options)
     def status(self, actor, uid): return self._rpc('status', actor=actor, uid=uid)
     def uploads(self, actor): return self._rpc('uploads', actor=actor)
     def owner_uploads(self, offset=0): return self._rpc('owner_uploads', offset=offset)
