@@ -4,6 +4,7 @@ from tid_home import draw,font,RECT,HOME_ACTIONS
 from approval import ApprovalClient,ApprovalError
 from loop import read_session
 from panel import wrap
+from touch_ui import BACK,alert_frame
 from guard_history import page,FILE
 
 MINT='#75e6c6'
@@ -117,7 +118,7 @@ class Desk:
     def view(self):
         return self.card,self.log,self.pos,self.sub,self.live,self.offline,self.device_count
     def buttons(self):
-        if self.card:return [('dismiss',TITLE),('show',(0,46,319,171))]
+        if self.card:return [('dismiss',BACK),('show',(0,46,319,171))]
         if self.log:return [('home',TITLE),('prev',L),('next',R),('detail',(0,45,319,117))]
         return list(zip(HOME_ACTIONS,RECT))
     def load(self,older=False):
@@ -165,11 +166,10 @@ class Desk:
         d=ImageDraw.Draw(im)
         if self.card:
             i,(_,title,who,desc),end=self.card
-            text(d,9,23,title,188,19,MINT if i!=1 else 'white',True)
-            key(d,TITLE,'Скрыть',f==0)
-            text(d,11,65,who,298,21,'white',True)
-            text(d,11,95,desc,298,17,'#ff918b' if i==1 else GRAY)
-            key(d,(5,117,315,168),['Проверить','Ожидать запрос','Открыть сеансы','Открыть устройства','Открыть устройство','К источнику'][i],f==1)
+            class Fonts:
+                face=staticmethod(font)
+            action=['Проверить','Ожидать запрос','Открыть сеансы','Открыть устройства','Открыть устройство','К источнику'][i]
+            return alert_frame(Fonts,title,who,desc,action,f,i==1)
         else:
             lines=self.lines()
             if lines:

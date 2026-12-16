@@ -127,6 +127,7 @@ class Notebook:
 
 def keyboard_frame(page, upper, prompt, value, masked, face):
     from PIL import Image, ImageDraw
+    from touch_ui import back_button
     im = Image.new('RGB',(320,172),'black')
     d = ImageDraw.Draw(im)
     keys = []
@@ -141,9 +142,10 @@ def keyboard_frame(page, upper, prompt, value, masked, face):
     f = face(14,False)
     while shown and f.getlength(shown)>178:
         shown = shown[1:]
-    d.text((6,16),shown,font=f,anchor='lm',fill='white' if value else '#c2c2ca')
-    d.text((210,16),str(len(value)),font=face(12,False),anchor='rm',fill='#acacb0')
-    button('back','Отмена',(222,1,317,31))
+    d.text((65,16),shown,font=f,anchor='lm',fill='white' if value else '#c2c2ca')
+    d.text((307,16),str(len(value)),font=face(12,False),anchor='rm',fill='#acacb0')
+    keys.append(('back',(4,1,53,31)))
+    back_button(d,rect=keys[-1][1])
     chars = LETTERS[page].upper() if upper else LETTERS[page]
     for i,ch in enumerate(chars):
         x,y=3+(i%6)*53,35+(i//6)*33
@@ -167,7 +169,8 @@ def accounts(host, display, touch, nav, screen, *, initial=''):
     from PIL import Image, ImageDraw
     from panel import Gesture
     from touch_ui import slide_frame
-    from desk import key, text
+    from desk import text
+    from touch_ui import BACK, FULL, header, button
     book = None
 
     def wait(im, buttons, slide=None):
@@ -204,12 +207,9 @@ def accounts(host, display, touch, nav, screen, *, initial=''):
         return wait(None,[('slide',(0,109,80,172))],
                     lambda x:slide_frame(screen,title,who,x,False))=='slide'
 
-    def menu(caption,items,back='Назад'):
-        im=Image.new('RGB',(320,172),'black')
-        d=ImageDraw.Draw(im)
-        text(d,8,21,caption,205,18,bold=True)
-        buttons=[('back',(222,1,316,41))]
-        key(d,buttons[0][1],back,False)
+    def menu(caption,items):
+        im,d=header(screen,caption)
+        buttons=[('back',BACK)]
         for i,(tag,label) in enumerate(items):
             rect=(4,45+42*i,315,83+42*i)
             d.rounded_rectangle(rect,11,fill='#1d1d21' if tag!='save' else '#fafafa')
@@ -227,13 +227,11 @@ def accounts(host, display, touch, nav, screen, *, initial=''):
     def unlock():
         new=book.raw is None
         if new:
-            im=Image.new('RGB',(320,172),'black')
-            d=ImageDraw.Draw(im)
-            d.text((160,24),'Защита записей',anchor='mm',fill='white',font=screen.face(21,True))
+            im,d=header(screen,'Защита записей')
             d.text((160,61),'Задайте пароль для записей',anchor='mm',fill='white',font=screen.face(17,False))
             d.text((160,89),'От 12 символов · Без восстановления',anchor='mm',fill='#aaaab3',font=screen.face(14,False))
-            actions=[('back',(4,117,154,168)),('go',(161,117,315,168))]
-            for (tag,r),label in zip(actions,['Назад','Продолжить']):key(d,r,label,False)
+            actions=[('back',BACK),('go',FULL)]
+            button(screen,d,FULL,'Продолжить',primary=True)
             if wait(im,actions)!='go':return
         master=enter('Пароль для записей')
         if master is None:return
@@ -294,7 +292,7 @@ def accounts(host, display, touch, nav, screen, *, initial=''):
             page=min(page,(len(entries)-1)//2)
             buttons=entries[page*2:page*2+2]
             if len(entries)>2:buttons.append(('next','Дальше  ›'))
-            pick=menu(host.get('alias') or host['name'],buttons,'Закрыть')
+            pick=menu(host.get('alias') or host['name'],buttons)
             if pick=='back':return
             if pick=='next':
                 page=(page+1)%((len(entries)+1)//2)

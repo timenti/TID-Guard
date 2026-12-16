@@ -1,5 +1,6 @@
 """One scrollable guest card, changes kept local until confirmed."""
 import time
+from touch_ui import BACK,SAVE,heading,editor_heading
 from functools import lru_cache
 from PIL import Image,ImageDraw
 LABELS={'monitors':'Мониторы','video':'Видео','volume':'Громкость','keyboard':'Клавиатура','mouse':'Мышь',
@@ -30,12 +31,12 @@ class Editor:
         self.stroke=None
         self.preview=None
         self.last=None
-        self.items=[('back','Назад',4,80,-1)]
+        self.items=[('back','Назад',BACK[0],BACK[2],-1)]
         def line(i,*cells):
             for j,(k,s) in enumerate(cells):
                 self.items.append((k,s,4+j*315//len(cells),(j+1)*315//len(cells),i))
         if row['enabled']:
-            self.items.append(('allow','Далее',200,316,-1) if temporary else ('tools','Сохранить',200,316,-1))
+            self.items.append(('allow','Далее',SAVE[0],SAVE[2],-1) if temporary else ('tools','Сохранить',SAVE[0],SAVE[2],-1))
             first=0 if temporary or permissions else 1
             if not temporary and not permissions:line(0,('auto','Вход без свайпа'))
             line(first,('standard','Стандарт'),('all','Все'),('none','Просмотр'))
@@ -85,9 +86,7 @@ class Editor:
         if self.preview is not None:
             pages=self.preview_pages()
             title,items=pages[self.preview]
-            d.rounded_rectangle((4,3,80,41),13,fill='#1c1c1f')
-            label(42,22,'Назад',72)
-            label(171,22,title,164,'white',True,17)
+            heading(ui,d,title)
             if len(pages)>1:
                 for n in range(len(pages)):
                     x=282+(2*n-len(pages)+1)*6
@@ -113,21 +112,16 @@ class Editor:
                 on=self.auto if k=='auto' else k in self.draft
                 if k=='storage_delete':
                     if 'storage' not in self.draft:s='Удаление'
-                    label((l+r-39)//2,y,s,r-l-45,'#ff9992' if on else '#b3b3b9',on,15)
-                else:label((l+r-39)//2,y,s,r-l-45,'#fafafa' if on else '#b3b3b9',on,16 if k=='auto' else 15)
+                    label((l+r-39)//2,y,s,r-l-56,'#ff9992' if on else '#b3b3b9',on,15)
+                else:label((l+r-39)//2,y,s,r-l-56,'#fafafa' if on else '#b3b3b9',on,16 if k=='auto' else 15)
                 im.paste(switch(on),(r-41,y-11))
             else:
                 col='#ff8984' if k=='erase' else '#ffd4cf' if k=='block' else 'white'
                 label((l+r)//2,y,s,r-l-8,col,False,15 if i==1 and self.limit else 16)
         d.rectangle((0,0,319,45),fill='black')
         name=(f'Права {len(self.draft)}/{len(LABELS)}' if self.temporary else ('Storage' if self.offset>=42*getattr(self,'divider',99) else 'Панель KVM') if self.row['enabled'] else self.row['name'].split('@',1)[0] or 'Гость '+str(number))
-        if self.temporary and self.seconds is not None:name=f'{len(self.draft)}/{len(LABELS)} · {self.seconds} с'
-        label(140 if self.row['enabled'] else 197,22,name if len(name)<=12 else name[:11]+'…',109,'white',True)
-        for idx,(k,s,l,r,i) in enumerate(self.items):
-            if i>=0:continue
-            hot=k=='allow' or k=='tools' and self.changed
-            d.rounded_rectangle((l,3,r,41),13,fill='white' if hot else '#1c1c1f',outline='#fff' if self.focus==idx else '#353539')
-            label((l+r)//2,22,s,r-l-8,'#111' if hot else 'white' if k=='back' else '#97979d',hot)
+        action=('Далее' if self.temporary else 'Сохранить') if self.row['enabled'] else None
+        editor_heading(ui,d,name,action,self.temporary or self.changed,self.focus,self.seconds)
         return im
     def touch(self,event,armed,now):
         kind,x,y,at=event
@@ -141,7 +135,7 @@ class Editor:
                 self.stroke=None
                 dx,dy=sx-x,sy-y
                 delta=dx if abs(dx)>abs(dy) else dy
-                if max(sx,x)<=82 and max(sy,y)<=44 and abs(delta)<12:self.preview=None
+                if BACK[0]<=min(sx,x) and max(sx,x)<=BACK[2] and max(sy,y)<=BACK[3] and abs(delta)<12:self.preview=None
                 elif abs(delta)>=25:self.preview_move(1 if delta>0 else -1)
             elif kind!='move':self.stroke=None
             return

@@ -5,7 +5,8 @@ sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'Guard'))
 from main import lock_app,check_only
 from hardware import Framebuffer,TouchDevice
 from approval import ApprovalClient,ApprovalError,ARM_DELAY
-from panel import code_panel,Screen,Gesture,EXIT,LEFT,RIGHT,BAR,KNOB,RED,GREEN,MUTED,WHITE,wrap
+from touch_ui import request_frame
+from panel import Screen,Gesture,EXIT,LEFT,RIGHT,BAR,KNOB,RED,GREEN,MUTED,WHITE,wrap
 
 
 class Panel:
@@ -82,13 +83,11 @@ def paint(ui,mode,row,progress,info,idx,count,lines,part,minutes=15,section=0,ma
         member=request.get('member')
         signup=request.get('email') and not member
         title='Вход гостя' if member else 'Регистрация' if signup else 'Разовый доступ'
-        img=ui.base(title,subtitle=request['ip'])
         if confirm:
-            ui.slider(progress,mode=='allow',request['ip'],request['seconds'])
-        else:
-            code_panel(ui,img,request['code'],request['seconds'])
-            ui.button(LEFT,'Отказать',RED)
-            ui.button(RIGHT,'Аккаунт' if member else 'Почта' if signup else 'Выбрать срок',WHITE)
+            return slide_frame(ui,title,request['ip'],progress,mode=='allow',request['seconds'],
+                               'Разрешить' if mode=='allow' else 'Отказать')
+        return request_frame(ui,title,request['ip'],request['code'],request['seconds'],
+                             'Аккаунт' if member else 'Почта' if signup else 'Выбрать срок')
     return img
 
 

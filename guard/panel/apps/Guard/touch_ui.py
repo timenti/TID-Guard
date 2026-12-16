@@ -138,9 +138,39 @@ def button(ui,d,rect,label,primary=False,danger=False,focus=False):
            anchor='mm',font=ui.face(size,True),fill=fg)
 
 
+SAVE=(219,3,315,41)
+
+
+def back_button(d,focus=False,rect=BACK):
+    d.rounded_rectangle(rect,13,fill='#1b1c1f',outline='white' if focus else None,width=2)
+    glyph(d,'back',(rect[0]+rect[2])//2,(rect[1]+rect[3])//2)
+
+
+def alert_frame(ui,title,who,detail,action,focus=-1,danger=False):
+    im,d=header(ui,title)
+    if focus==0:back_button(d,True)
+    for label,y,size,bold,col in ((who,66,19,True,'white'),(detail,94,16,False,'#ff948e' if danger else '#b6b7bd')):
+        d.text((160,y),short(ui,label,300,size,bold),font=ui.face(size,bold),anchor='mm',fill=col)
+    button(ui,d,FULL,action,primary=True,focus=focus==1)
+    return im
+
+
+def editor_heading(ui,d,title,action='Сохранить',active=True,focus=None,remaining=None):
+    d.rectangle((0,0,319,45),fill='black')
+    back_button(d,focus==0)
+    d.text((136,21),short(ui,title,155,16,True),anchor='mm',font=ui.face(16,True),fill='white')
+    if action:button(ui,d,SAVE,action,primary=active,focus=focus==1)
+    if remaining is not None:deadline_line(d,remaining,44)
+
+
+def deadline_line(draw,remaining,y=114):
+    left=max(0,min(60,remaining))
+    draw.line((8,y,311,y),fill='#343439',width=2)
+    if left:draw.line((8,y,8+round(303*left/60),y),fill='#bfc0c4',width=2)
+
+
 def heading(ui,d,title,subtitle=None,icon=None):
-    d.rounded_rectangle(BACK,13,fill='#1b1c1f')
-    glyph(d,'back',28,22)
+    back_button(d)
     width=204 if icon else 246
     if subtitle:
         primary,secondary=(subtitle,title) if icon else (title,subtitle)
@@ -160,6 +190,14 @@ def _code_track(left):
     ImageDraw.Draw(track).rounded_rectangle(rect,48,fill='#111114')
     timed_outline(track,rect,left,radius=48,width=6)
     return track.resize((320,66),Image.Resampling.LANCZOS)
+
+
+def request_frame(ui,title,subject,code,remaining,next_label,icon=None):
+    image,draw=header(ui,title,subtitle=subject,icon=icon)
+    code_panel(ui,image,code,remaining)
+    button(ui,draw,SECONDARY,'Отказать',danger=True)
+    button(ui,draw,PRIMARY,next_label,primary=True)
+    return image
 
 
 def code_panel(ui,image,code,remaining):

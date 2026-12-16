@@ -70,7 +70,14 @@ def check(root,device=True):
     first=ui.guard(owner_request,pages,0,'identity',51,0)
     guest_req={'ip':'192.0.2.1','code':'123456','seconds':51}
     invite=guest.paint(ui,'request',None,0,dict(request=guest_req),0,0,[],0)
-    assert first.crop((0,50,320,113)).tobytes()==invite.crop((0,50,320,113)).tobytes()
+    import touch_ui
+    laptop=touch_ui.request_frame(ui,'Подключение','Ноутбук','123456',51,'Проверить','laptop')
+    for rect in (touch_ui.BACK,(0,50,320,113),touch_ui.SECONDARY):
+        assert len({im.crop(rect).tobytes() for im in (first,invite,laptop)})==1
+    for positive in (False,True):
+        variants=[slide_frame(ui,title,'Проверка',0,positive,42,'Разрешить' if positive else 'Отказать',icon)
+                  for title,icon in [('Подключение','laptop'),('Вход гостя',None),('Сброс 2FA',None)]]
+        assert len({im.crop((0,54,320,172)).tobytes() for im in variants})==1
     from approval import Request
     for purpose in ('password_reset','owner_recover','guest_recover'):
         request=Request.parse(dict(id='x'*32,version='1'*32,email='demo@example.org',
@@ -265,7 +272,7 @@ def check(root,device=True):
             return dict(ok=True,policy=dict(mode='full',revision=9),legacy=True,migrated=True)
         return local(packet)
     inputs=iter([[(145,21)],[(152,70)],[(150,100)],[(155,75)],
-                 [(42,100),(154,100),(260,100),(290,100)],[(270,21)],[(270,21)]])
+                 [(42,100),(154,100),(260,100),(290,100)],[(28,21)],[(270,21)]])
     device_panel.manage(NS(client=NS(_rpc=physical)),NS(show=render),NS(rearm=lambda:None),c,ui)
     assert replies==[dict(op='devices',action='storage_mode',mode='read',revision=9)]
     # Exercise every per-drive switch and both ways out, for internal, SD and host disks.
@@ -319,6 +326,8 @@ def check(root,device=True):
     assert len(alerts.queue)==1
     alerts.update(None,None,None,108)
     assert alerts.card[0]==5
+    assert alerts.buttons()[0]==('dismiss',touch_ui.BACK)
+    assert alerts.paint(0).size==(320,172)
     try:check_alert(NS(pending_alert=lambda:bool(alerts.card)))
     except ReturnHome:pass
     else:raise AssertionError('missing passive menu wake')

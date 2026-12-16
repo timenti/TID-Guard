@@ -3,8 +3,9 @@ import time
 from PIL import Image, ImageDraw
 from approval import ApprovalError
 from desk import text, GRAY
-from panel import Gesture,deadline_line
-from touch_ui import BACK, PRIMARY, SECONDARY, button, code_panel, heading, slide_frame, swipe
+from panel import Gesture
+from touch_ui import (BACK, PRIMARY, SECONDARY, SAVE, button, deadline_line, editor_heading,
+                      heading, request_frame, slide_frame, swipe)
 
 LABELS={'rights':'Сохранить','approve':'Разрешить','block':'Блокировать','revoke':'Забыть','reject':'Отказать'}
 RIGHTS={'download':'Скачать','upload':'Записать','delete':'Удалить','mkdir':'Папки'}
@@ -102,15 +103,12 @@ def directory(desk,display,touch,nav,screen,section='devices'):
         time.sleep(1)
 
 def volume_frame(ui,label,rights,focus=None):
-    from touch_ui import header,short
     from editor import switch
-    im,d=header(ui,'')
+    im=Image.new('RGB',(320,172),'black')
+    d=ImageDraw.Draw(im)
     caption='Память KVM' if label=='Встроенная память' else label
-    d.text((140,21),short(ui,caption,156,17,True),anchor='mm',font=ui.face(17,True),fill='white')
-    controls=[('back',(4,3,53,41)),('save',(229,3,315,41))]
-    d.rectangle((224,0,319,43),fill='black')
-    d.rounded_rectangle(controls[1][1],13,fill='white')
-    d.text((272,21),'Сохранить',anchor='mm',font=ui.face(13,True),fill='black')
+    controls=[('back',BACK),('save',SAVE)]
+    editor_heading(ui,d,caption,focus=focus)
     for i,(tag,caption) in enumerate([('download','Скачивать'),('upload','Загружать'),('mkdir','Папки'),('delete','Удалять')]):
         x,y=5+158*(i%2),47+62*(i//2)
         r=(x,y,x+151,y+56)
@@ -223,7 +221,8 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False,reque
             buttons=[('back',(222,1,317,42),'Назад')]
             if storage:
                 current=settings['policy']['mode']
-                text(d,8,21,'Диски устройств',207,20,bold=True)
+                buttons=[('back',BACK,'')]
+                heading(screen,d,'Диски устройств')
                 for i,(tag,label) in enumerate(modes.items()):
                     x=4+105*i
                     buttons.append((tag,(x,47,x+100,104),label))
@@ -252,8 +251,8 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False,reque
                     proposed=change or row
                     purpose='Изменение прав' if change or result.get('editing') else 'Подключение'
                     icon='laptop' if row['kind']=='windows' else 'phone'
-                    heading(screen,d,purpose,row['name'],icon)
                     if page:
+                        heading(screen,d,purpose,row['name'],icon)
                         if page==1:permission_summary(d,proposed['rights'])
                         buttons=[('review_back',BACK,''),
                                  ('volumes',SECONDARY,'Диски'),
@@ -315,15 +314,18 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False,reque
                     d.rounded_rectangle((x+27,98,x+73,101),radius=1,fill='white')
                 return im
             def paint():
+                if end and not editing and not decision and not page:
+                    left=max(0,int(end-time.time()+.999))
+                    frame=request_frame(screen,purpose,row['name'],result.get('code'),left,'Проверить',icon)
+                    if nav.visible and 0<=nav.index<len(controls):
+                        ImageDraw.Draw(frame).rounded_rectangle(controls[nav.index][1],13,outline='#95959a' if nav.index==2 else 'white',width=2)
+                    return frame
                 base=draw_controls()
                 if not end or editing or decision:return base
                 card=base.copy()
                 pen=ImageDraw.Draw(card)
                 left=max(0,min(60,int(end-time.time()+.999)))
-                if page:
-                    deadline_line(pen,left)
-                else:
-                    code_panel(screen,card,result.get('code'),left)
+                deadline_line(pen,left)
                 return card
             display.show(paint())
             action=None

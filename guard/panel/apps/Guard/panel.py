@@ -5,7 +5,7 @@ from functools import lru_cache
 from approval import ApprovalError, ARM_DELAY, inside
 from hardware import Renderer, FONT_PATH
 
-from touch_ui import BACK as EXIT, SECONDARY as LEFT, PRIMARY as RIGHT, FULL as BAR, header, button, code_panel
+from touch_ui import BACK as EXIT, SECONDARY as LEFT, PRIMARY as RIGHT, FULL as BAR, header, button, deadline_line, request_frame
 KNOB = (0, 109, 80, 172)
 GREEN = '#60d69d'
 RED = '#ff6467'
@@ -163,25 +163,18 @@ class Screen(Renderer):
                    'owner_recover':'Сброс 2FA','guest_recover':'2FA гостя'}[request.purpose]
         if mode=='identity':
             label,lines=pages[page]
-            img=self.base(purpose,subtitle=label)
             if not lines:
-                code_panel(self,img,request.match_code,remaining)
-            else:
-                for i,line in enumerate(lines):
-                    self.label((10,59+21*i),line,17,width=300)
-                deadline_line(self.draw,remaining)
+                return request_frame(self,purpose,label,request.match_code,remaining,'Далее')
+            img=self.base(purpose,subtitle=label)
+            for i,line in enumerate(lines):
+                self.label((10,59+21*i),line,17,width=300)
+            deadline_line(self.draw,remaining)
             self.button(LEFT,'Отказать',RED)
             self.button(RIGHT,'Далее',WHITE)
             return img
         from touch_ui import slide_frame
         ok=mode=='approve'
         return slide_frame(self,purpose,request.email,progress,ok,remaining,'Разрешить' if ok else 'Отказать')
-
-
-def deadline_line(draw,remaining):
-    left=max(0,min(60,remaining))
-    draw.line((8,114,311,114),fill='#343439',width=2)
-    if left:draw.line((8,114,8+round(303*left/60),114),fill='#bfc0c4',width=2)
 
 
 def timed_outline(image, rect, remaining, radius=10, width=2):
