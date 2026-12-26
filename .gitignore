@@ -82,6 +82,8 @@
 !/windows/Storage/*.ps1
 !/windows/Storage/*.cs
 !/windows/Setup-README.txt
+!/windows/Release.txt
+!/tools/compare_install.py
 !/tools/
 !/tools/bundle.py
 !/tools/suite.py

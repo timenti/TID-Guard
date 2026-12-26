@@ -74,7 +74,8 @@ def settings(args):
 def stage(base, args, fingerprint):
     """Write only new program files and non-secret settings."""
     hosts, cfg = settings(args)
-    device, windows = bundle.components(bundle.sources(), cfg)
+    source = bundle.sources()
+    device, windows = bundle.components(source, cfg)
     if base != Path("/") and base.resolve().is_relative_to(bundle.ROOT):
         raise ValueError("Choose a directory outside the checkout")
     def at(path):
@@ -117,9 +118,9 @@ def stage(base, args, fingerprint):
             service("Web", WEB, f"guard/guard_launch.py --config {CONF}/guard.json", auth_config)]
     for name, data in zip(UNITS, cmds):
         write(at(SYSTEM) / name, data)
-    write(at(PANEL) / "app.toml", """[application]
+    write(at(PANEL) / "app.toml", f"""[application]
 name = "TID"
-version = "0.7.3"
+version = "{bundle.version(source)}"
 descriptions = "Guard, Guests, Sessions and History"
 [author]
 name = "Timenti"

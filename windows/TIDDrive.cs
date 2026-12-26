@@ -26,11 +26,8 @@ using System.Runtime.InteropServices;
 
 #if TID_HOST
 [assembly: AssemblyTitle("TID Host")]
-[assembly: AssemblyVersion("0.8.4.0")]
 #else
 [assembly: AssemblyTitle("Tid Drive")]
-[assembly: AssemblyVersion("0.8.4.0")]
-[assembly: AssemblyFileVersion("0.8.4.4")]
 
 // A resume can start one fresh attested mount. Never replay a file operation.
 sealed class DriveWake {
@@ -866,7 +863,7 @@ sealed class TIDDrive : Form {
             title.Text=installed?"Обновление Tid Drive":"Tid Drive";
             state.Text="Версия "+Application.ProductVersion;
             details.Visible=true;connect.Width=340;
-            details.Click+=delegate{Process.Start("https://github.com/timenti/TID-Guard/releases/tag/v0.8.4");};
+            details.Click+=delegate{Process.Start("https://github.com/timenti/TID-Guard/releases/tag/v"+Assembly.GetExecutingAssembly().GetName().Version.ToString(3));};
             connect.Text=installed?"Обновить":"Установить";
             connect.Top=380;
             ClientSize=new Size(462,458);

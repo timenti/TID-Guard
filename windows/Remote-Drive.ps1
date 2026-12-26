@@ -13,6 +13,9 @@ else {
     $target=Join-Path $root 'TIDDrive.exe'
 }
 if (!$Prebuilt) {
+$version=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Release.txt')).Trim()
+if ($version -cnotmatch '^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$' -or
+    @($version.Split('.')|Where-Object { [int]$_ -ge 65535 }).Count) { throw 'Invalid TID release version.' }
 $files=@('Remote-Drive.ps1','Storage\PortableKVM.Common.ps1','Storage\Install-PortableKVM.ps1')
 $extra=@()
 if ($HostCertificate) {
@@ -28,6 +31,9 @@ $sdk=Join-Path ([IO.Path]::GetTempPath()) ('TidWebView-'+[guid]::NewGuid().ToStr
 [IO.Directory]::CreateDirectory($sdk)|Out-Null
 $parts=@()
 try {
+$parts+='TidVersion.cs'
+[IO.File]::WriteAllText("$sdk\TidVersion.cs",('[assembly:System.Reflection.AssemblyVersion("'+$version+'.0")][assembly:System.Reflection.AssemblyFileVersion("'+$version+'.0")]'))
+$extra+="$sdk\TidVersion.cs"
 if ($HostCertificate) {
     foreach($address in @($UsbWindows,$UsbKvm)) {
         if ($address -notmatch '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)' -or

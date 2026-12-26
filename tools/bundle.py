@@ -43,6 +43,13 @@ def sums(data):
                    for n in sorted(data)).encode("ascii")
 
 
+def version(data):
+    v = data["windows/Release.txt"].decode("ascii").strip()
+    if not re.fullmatch(r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}", v) or max(map(int, v.split("."))) >= 65535:
+        raise ValueError("Invalid TID release version")
+    return v
+
+
 def parameters(host, kvm, pc):
     host = host.lower()
     if (len(host) > 253 or not re.fullmatch(
@@ -84,6 +91,10 @@ def components(data, cfg):
                 device[shared] = raw
         else:
             device[name] = raw
+    device["RELEASE"] = (version(data) + "\n").encode("ascii")
+    device["SOURCES.sha256"] = sums(data)
+    device["WINDOWS.sha256"] = sums(windows)
+    device["INSTALLED.sha256"] = sums(device)
     return device, windows
 
 
@@ -92,14 +103,14 @@ def remote_zip(out):
     from zipfile import ZipFile, ZIP_DEFLATED
     data = sources()
     with ZipFile(out, 'x', ZIP_DEFLATED) as z:
-        z.writestr('Setup.cmd', b'@echo off\r\n"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0Remote-Drive.ps1" -Install\r\nif errorlevel 1 pause\r\n')
-        z.writestr('tid-shell.js',data['guard/web/assets/tid-shell.js'])
-        for path in ('Remote-Drive.ps1','TIDDrive.cs','drive-model.js','Housing.png','Drive.ico','Storage/Install-PortableKVM.ps1',
+        z.writestr(zipfile.ZipInfo('Setup.cmd'), b'@echo off\r\n"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0Remote-Drive.ps1" -Install\r\nif errorlevel 1 pause\r\n')
+        z.writestr(zipfile.ZipInfo('tid-shell.js'),data['guard/web/assets/tid-shell.js'],ZIP_DEFLATED)
+        for path in ('Release.txt','Remote-Drive.ps1','TIDDrive.cs','drive-model.js','Housing.png','Drive.ico','Storage/Install-PortableKVM.ps1',
                      'Storage/PortableKVM.Common.ps1','Storage/PortableKVM.Mount.ps1'):
             raw=data['windows/'+path]
             if path.endswith('.ps1'):
                 raw=b'\xef\xbb\xbf'+raw.removeprefix(b'\xef\xbb\xbf').replace(b'\n',b'\r\n')
-            z.writestr(path,raw)
+            z.writestr(zipfile.ZipInfo(path),raw,ZIP_DEFLATED)
 
 
 def build(data, cfg, out):

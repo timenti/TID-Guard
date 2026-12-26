@@ -14,6 +14,7 @@ from zipfile import ZipFile
 
 import aiohttp
 import suite
+import compare_install
 
 
 async def run(root):
@@ -24,6 +25,8 @@ async def run(root):
     def at(path):
         return root / path.relative_to("/")
     app, files, cfg = map(at, (suite.APP, suite.FILES, suite.CONF))
+    compare_install.compare(app, suite.bundle.MANIFEST)
+    assert f'version = "{(app/"RELEASE").read_text().strip()}"' in (at(suite.PANEL)/"app.toml").read_text()
     proxy=(cfg/'Caddyfile').read_text()
     assert proxy.count('reverse_proxy 127.0.0.1:28700') == 2
     assert proxy.count('reverse_proxy 127.0.0.1:28445') == 1
