@@ -75,6 +75,74 @@ class DeviceTest(unittest.TestCase):
         with self.assertRaises(ExchangeError): self.db.owner(claim,{})
         return result
 
+    def test_host_only_approval_and_revocation(self):
+        usb=lambda data:self.db.usb_pair(data,'192.168.9.2')
+        ask=usb(dict(action='host_begin',name='Windows-PC'))
+        claim=dict(action='host_claim',**ask)
+        self.assertTrue(self.db.panel(dict(action='show'))['device']['usb_host'])
+        self.assertTrue(usb(claim)['wait'])
+        self.decide()
+        with self.assertRaises(ExchangeError):usb(dict(claim,action='usb_claim'))
+        with self.assertRaises(ExchangeError):usb(dict(claim,ticket='wrong'))
+        fake=types.SimpleNamespace(usb_host_ipv4='192.168.9.2',usb_kvm_ipv4='192.168.9.1',
+            _certificate=lambda did:dict(tls_pfx_base64='fixture',tls_certificate_sha256='0'*64))
+        module=types.SimpleNamespace(WindowsSetup=lambda *args:fake)
+        with patch.dict(sys.modules,exchange_windows=module):
+            result=usb(claim)
+        self.assertNotIn('access',result)
+        self.assertEqual(result['host']['host_id'],ask['id'])
+        self.assertEqual(len(result['monitor']),64)
+        with self.assertRaises(ExchangeError):usb(claim)
+        connections=HostConnections(self.store)
+        if os.name=='nt':
+            legacy=patch('exchange_host.load_hosts',side_effect=lambda path:[])
+            legacy.start()
+            self.addCleanup(legacy.stop)
+        self.assertEqual(len(connections._rows()),1)
+        self.assertNotIn('tls_pfx_base64',connections._rows()[0])
+        self.decide('block')
+        self.assertEqual(connections._rows(),[])
+        self.decide('revoke')
+        with self.db.db(False) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM usb_hosts').fetchone()[0],0)
+            self.assertEqual(db.execute('SELECT count(*) FROM usb_credentials').fetchone()[0],0)
+
+    def test_usb_pair_approval_scope_and_revocation(self):
+        begin=dict(action='usb_begin',name='Test-PC')
+        usb=lambda data:self.db.usb_pair(data,'192.168.9.2')
+        ask=usb(begin)
+        claim=dict(action='usb_claim',**ask)
+        self.assertTrue(usb(claim)['wait'])
+        self.assertEqual(self.db.panel(dict(action='show'))['code'],ask['code'])
+        with self.assertRaises(ExchangeError):usb(begin)
+        self.decide()
+        with self.assertRaises(ExchangeError):self.db.owner(dict(action='claim',**ask),{})
+        with self.assertRaises(ExchangeError):usb(dict(claim,ticket='wrong'))
+        credentials=usb(claim)
+        with self.assertRaises(ExchangeError):usb(claim)
+        access=credentials['access']
+        with self.assertRaises(ExchangeError):self.db.lookup(access)
+        with self.assertRaises(ExchangeError):self.db.lookup(access,legacy=True,usb=True)
+        device=self.db.lookup(access,usb=True)
+        self.assertEqual(device['volumes'],['builtin','sd'])
+        self.assertEqual(device['kind'],'usb')
+        self.assertTrue(self.db.continuing(device))
+        self.decide('block')
+        self.assertFalse(self.db.continuing(device))
+        with self.assertRaises(ExchangeError):self.db.lookup(access,usb=True)
+        self.decide('approve')
+        self.db.lookup(access,usb=True)
+        self.decide('revoke')
+        with self.assertRaises(ExchangeError):self.db.lookup(access,usb=True)
+        with self.assertRaises(ExchangeError):self.db.lookup(self.phone()['access'],usb=True)
+
+    def test_usb_pair_timeout(self):
+        ip='192.168.9.2'
+        ask=self.db.usb_pair(dict(action='usb_begin',name='Host'),ip)
+        with patch('guard_devices.time.time',return_value=time.time()+61):
+            with self.assertRaises(ExchangeError):self.db.usb_pair(dict(action='usb_claim',**ask),ip)
+            self.assertFalse(self.db.panel(dict(action='overview'))['request'])
+
     def test_independent_volume_rights(self):
         from exchange_s3 import S3Error
         ticket=self.db.owner(dict(action='create',name='Test',kind='phone',mode='auto',rights=['download'],volumes=['builtin','sd']),self.dirs)
@@ -430,6 +498,19 @@ class DeviceTest(unittest.TestCase):
 
     @unittest.skipUnless(__import__('importlib.util').util.find_spec('cryptography'),'install cryptography to run RSA tests')
     def test_laptop(self):
+        self.laptop(False)
+
+    def test_remember_owner_laptop(self):
+        self.laptop(True)
+
+    def test_guest_laptop_still_requires_approval(self):
+        self.laptop(False,guest=True)
+
+    def test_phone_cannot_enable_windows_restore(self):
+        self.phone()
+        with self.assertRaises(ExchangeError):self.decide('remember')
+
+    def laptop(self,remember,guest=False):
         from cryptography.hazmat.primitives import hashes
         from cryptography.hazmat.primitives.asymmetric import padding,rsa
         import guard_tpm as t
@@ -448,7 +529,12 @@ class DeviceTest(unittest.TestCase):
             signed=bytes.fromhex('ff5443478017')+t.tpm2b(t.name(area(authority,True)))+t.tpm2b(nonce)+bytes(25)+name+name
             return dict(ak=t.encode(area(authority,True)),subject=t.encode(subject),
                         signed=t.encode(signed),signature=t.encode(sign(authority,signed)))
-        ticket=self.create('windows','confirm')
+        if guest:
+            ticket=self.db.owner(dict(action='create',name='Guest',kind='windows',mode='confirm',
+                                rights=['download'],volumes=['builtin']),self.dirs,
+                                guest='b'*40,ceiling=['download'],valid=int(time.time())+30)
+        else:
+            ticket=self.create('windows','confirm')
         did=ticket['id']
         mount=secrets.token_hex(16)
         def request(action,mode='confirm',**extra):
@@ -497,7 +583,72 @@ class DeviceTest(unittest.TestCase):
         with self.assertRaises(ExchangeError):send(pair)
         self.assertEqual(result['approval_until']-result['server_time'],60)
         self.assertTrue(send(request('open'))['wait'])
+        if guest:
+            display=self.db.panel(dict(action='show'))['device']
+            self.assertFalse(display.get('initial_pair'))
+            self.decide()
+            self.assertFalse(send(request('status'))['remembered'])
+            with self.assertRaises(ExchangeError):self.decide('remember')
+            send(request('close'))
+            mount=secrets.token_hex(16)
+            prove()
+            with self.assertRaises(ExchangeError):send(request('restore'))
+            self.assertTrue(send(request('open'))['wait'])
+            return
+        self.assertTrue(self.db.panel(dict(action='show'))['device']['initial_pair'])
+        if remember:
+            row=self.db.panel(dict(action='show'))['device']
+            self.db.panel(dict(action='approve',id=did,version=row['version'],remember=True))
+            self.assertTrue(send(request('status'))['remembered'])
+            self.assertFalse(send(request('open'))['wait'])
+            old=send(request('lease'))
+            # Resume even if the previous close never reached Guard.
+            mount=secrets.token_hex(16)
+            self.db=Devices(self.store)
+            with self.assertRaises(ExchangeError):send(request('restore'))
+            prove()
+            self.assertFalse(send(request('restore'))['wait'])
+            self.assertFalse(self.db.panel(dict(action='overview'))['request'])
+            with self.assertRaises(ExchangeError):self.db.lookup(old['access'])
+            with self.db.db(False) as db:
+                until=self.db.get(db,did)['until']
+            with patch('guard_devices.time.time',return_value=until-210):
+                self.assertTrue(send(request('status'))['renew'])
+                prove()
+                self.assertFalse(send(request('status'))['renew'])
+            with patch('guard_devices.time.time',return_value=until+1):
+                self.assertTrue(send(request('status'))['tpm_verified'])
+                self.assertTrue(send(request('lease'))['access'])
+            send(request('close'))
+            mount=secrets.token_hex(16)
+            prove()
+            self.assertTrue(send(request('restore'))['remembered'])
+            live=send(request('lease'))
+            # A local permission edit must be effective on the next restore.
+            row=self.db.panel(dict(action='show'))['device']
+            self.db.panel(dict(action='volume_rights',volume='builtin',rights=['upload'],id=did,version=row['version']))
+            mount=secrets.token_hex(16)
+            prove()
+            self.assertTrue(send(request('restore'))['remembered'])
+            self.assertEqual(send(request('status'))['rights'],['upload'])
+            with self.assertRaises(ExchangeError):self.db.lookup(live['access'])
+            live=send(request('lease'))
+            self.decide('forget_trust')
+            self.assertFalse(send(request('status'))['remembered'])
+            with self.assertRaises(ExchangeError):self.db.lookup(live['access'])
+            mount=secrets.token_hex(16)
+            prove()
+            with self.assertRaises(ExchangeError):send(request('restore'))
+            self.assertFalse(self.db.panel(dict(action='overview'))['request'])
+            self.decide('remember')
+            self.assertFalse(send(request('restore'))['wait'])
+            self.decide('block')
+            with self.assertRaises(ExchangeError):send(request('status'))
+            self.decide('approve')
+            self.assertFalse(send(request('status'))['remembered'])
+            return
         self.decide()
+        self.assertFalse(send(request('status'))['remembered'])
         self.assertTrue(send(request('status'))['tpm_verified'])
         self.assertFalse(send(request('open'))['wait'])
         lease=request('lease')
@@ -525,6 +676,7 @@ class DeviceTest(unittest.TestCase):
         mount=secrets.token_hex(16)
         with self.assertRaises(ExchangeError):send(request('open'))
         prove()
+        with self.assertRaises(ExchangeError):send(request('restore'))
         self.assertTrue(send(request('open'))['wait'])
         self.decide()
         self.assertTrue(send(request('status'))['tpm_verified'])
@@ -621,14 +773,102 @@ class DeviceTest(unittest.TestCase):
         if os.environ.get('TID_RCLONE_TEST'):
             env={k:v for k,v in os.environ.items() if not k.startswith(('AWS_','RCLONE_'))}
             env.update(RCLONE_S3_ACCESS_KEY_ID=key['access'],RCLONE_S3_SECRET_ACCESS_KEY=key['secret'])
-            proc=subprocess.run([os.environ['TID_RCLONE_TEST'],'lsf',':s3:kvm/Portable KVM/KVM','--config','NUL' if os.name=='nt' else os.devnull,
-                '--s3-endpoint',base,'--s3-force-path-style','--s3-no-check-bucket','--s3-provider','Other','--retries','1','--low-level-retries','1'],
-                env=env,capture_output=True,timeout=12)
+            # The USB root can coexist with a same-named object. Avoid a
+            # speculative HEAD which can cause mount to return ErrorIsFile.
+            head=[]
+            from exchange_s3 import S3Handler
+            original=S3Handler._headers
+            def record(handler,status,*a,**kw):
+                if handler.command=='HEAD':head.append(handler.path)
+                return original(handler,status,*a,**kw)
+            with patch.object(S3Handler,'_headers',record):
+                proc=subprocess.run([os.environ['TID_RCLONE_TEST'],'lsf',':s3:kvm/Portable KVM/KVM/','--config','NUL' if os.name=='nt' else os.devnull,
+                    '--s3-endpoint',base,'--s3-force-path-style','--s3-no-check-bucket','--s3-directory-markers','--s3-sign-accept-encoding=false',
+                    '--s3-provider','Other','--retries','1','--low-level-retries','1'],
+                    env=env,capture_output=True,timeout=12)
+            self.assertEqual(head,[])
             self.assertEqual(proc.returncode,0,proc.stderr[-260:])
             self.assertIn('Встроенный',proc.stdout.decode())
+            # Reading timestamps in Explorer used to cost one WAN HEAD per file.
+            # Exercise the real listing handler and the flag used by TID Drive.
+            source=(ROOT/'windows'/'TIDDrive.cs').read_text('utf-8-sig')
+            mount=source.split('static Process StartDrive(',1)[1].split('var start=',1)[0]
+            self.assertIn(' --use-server-modtime ',mount)
+            self.assertNotIn('--s3-no-head',mount)
+            rows=[dict(id=str(n),path=f'item{n}.txt',type='file',size=n,mtime=1700000000)
+                  for n in range(32)]
+            disk=types.SimpleNamespace(explorer=lambda *a,**kw:dict(entries=rows,total=len(rows)))
+            volumes.resolve=lambda key,**kw: types.SimpleNamespace(id=key,generation=None,store=disk)
+            with patch.object(S3Handler,'_headers',record):
+                proc=subprocess.run([os.environ['TID_RCLONE_TEST'],'lsjson','--no-mimetype',
+                    ':s3:kvm/Portable KVM/KVM/Встроенный накопитель/','--config','NUL' if os.name=='nt' else os.devnull,
+                    '--s3-endpoint',base,'--s3-force-path-style','--s3-no-check-bucket',
+                    '--s3-directory-markers','--s3-sign-accept-encoding=false','--use-server-modtime',
+                    '--s3-provider','Other','--retries','1','--low-level-retries','1'],
+                    env=env,capture_output=True,timeout=12)
+            self.assertEqual(proc.returncode,0,proc.stderr[-260:])
+            listed=json.loads(proc.stdout)
+            self.assertEqual({x['Name']:x['Size'] for x in listed},{x['path']:x['size'] for x in rows})
+            from datetime import datetime
+            self.assertTrue(all(datetime.fromisoformat(x['ModTime'].replace('Z','+00:00')).timestamp()==1700000000
+                                for x in listed))
+            self.assertEqual(head,[])
         for method,path2 in [('GET','/storage'),('DELETE','/kvm/a'),('PUT','/kvm/a'),('PUT','/kvm/a/'),('POST','/kvm?delete'),('POST','/kvm/a?uploads')]:
             check(method,path2,403)
         self.db.owner({'action':'disable_legacy'},{})
         with self.assertRaises(ExchangeError): self.db.lookup(cfg['access_key'],True)
         self.decide('revoke')
         check('GET',path,403)
+        # A separate loopback listener behind the USB TLS proxy. Neither
+        # a public request nor a different peer is a USB connection.
+        peer='192.168.9.2'
+        def usb_request(action,expected,**values):
+            req=Request(base+'/tid/device',data=json.dumps(dict(values,action=action)).encode(),
+                headers={'Content-Type':'application/json','X-TID-Client':peer})
+            try:reply=urlopen(req,timeout=4)
+            except HTTPError as e:reply=e
+            with reply:
+                self.assertEqual(reply.status,expected)
+                if expected==200:return json.load(reply)
+        usb_request('usb_begin',403,name='Host')
+        http.usb_peer='192.168.9.3'
+        usb_request('usb_begin',403,name='Host')
+        http.usb_peer=peer
+        ticket=usb_request('usb_begin',200,name='Host')
+        self.assertTrue(usb_request('usb_claim',200,**ticket)['wait'])
+        self.decide()
+        credential=usb_request('usb_claim',200,**ticket)
+        signer=S3SigV4Auth(Credentials(credential['access'],credential['secret']),'s3','us-east-1')
+        check('GET',path,403)
+        query=path+'KVM%2F'
+        http.usb_authority='192.168.9.1:28503'
+        def usb_listing(authority):
+            request=AWSRequest(method='GET',url='https://'+authority+query,data=b'')
+            signer.add_auth(request)
+            return Request(base+query,headers={**dict(request.headers),'Host':authority,'X-TID-Client':peer})
+        for wrong in ('127.0.0.1','192.168.9.1:28502'):
+            with self.assertRaises(HTTPError) as denied:urlopen(usb_listing(wrong),timeout=4)
+            self.assertEqual(denied.exception.code,403)
+            denied.exception.close()
+        req=usb_listing(http.usb_authority)
+        with urlopen(req,timeout=4) as response:
+            data=response.read().decode()
+            self.assertIn('Встроенный',data)
+            self.assertIn('SD-',data)
+        if os.environ.get('TID_RCLONE_TEST'):
+            # Separate loopback fixture for the USB listener. Keep the public
+            # hostname deliberately different, as on a physical NanoKVM.
+            cfg['endpoint']='https://storage.example.invalid'
+            http.usb_authority=base.split('://',1)[1]
+            env.update(RCLONE_S3_ACCESS_KEY_ID=credential['access'],RCLONE_S3_SECRET_ACCESS_KEY=credential['secret'])
+            proc=subprocess.run([os.environ['TID_RCLONE_TEST'],'lsf',':s3:kvm/Portable KVM/KVM/','--config','NUL' if os.name=='nt' else os.devnull,
+                '--s3-endpoint',base,'--s3-force-path-style','--s3-no-check-bucket','--s3-directory-markers',
+                '--s3-sign-accept-encoding=false','--s3-provider','Other','--header','X-TID-Client: '+peer,
+                '--retries','1','--low-level-retries','1'],env=env,capture_output=True,timeout=12)
+            self.assertEqual(proc.returncode,0,proc.stderr[-260:])
+            self.assertIn('Встроенный',proc.stdout.decode())
+            self.assertIn('SD-',proc.stdout.decode())
+        http.usb_peer=None
+        with self.assertRaises(HTTPError) as denied:urlopen(req,timeout=4)
+        self.assertEqual(denied.exception.code,403)
+        denied.exception.close()

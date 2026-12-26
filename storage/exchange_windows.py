@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import ssl
 import subprocess
 import tempfile
 import time
@@ -37,10 +38,19 @@ class WindowsSetup:
     def __init__(self, store, connections, s3_config_path, *, source=None, usb_kvm_ipv4='__USB_KVM__', usb_host_ipv4='__USB_WINDOWS__'):
         self.store, self.connections, self.s3_config_path = store, connections, s3_config_path
         self.source = Path(source or Path(__file__).with_name('windows'))
+        self.shared = self.source
+        # A source checkout keeps a single copy. Installed appliances carry
+        # the same reviewed files next to their local Storage launcher.
+        checkout = Path(__file__).resolve().parents[1]
+        if source is None and (checkout / 'tools/bundle.py').is_file() and (checkout / 'windows/Storage').is_dir():
+            self.shared = checkout / 'windows/Storage'
         self.usb_kvm_ipv4, self.usb_host_ipv4 = usb_kvm_ipv4, usb_host_ipv4
 
+    def _part(self, name):
+        return (self.source if name == 'Connect-Windows.cmd' else self.shared) / name
+
     def ready(self):
-        return all((self.source / name).is_file() and not (self.source / name).is_symlink() for name in FILES)
+        return all(self._part(name).is_file() and not self._part(name).is_symlink() for name in FILES)
 
     def status(self):
         result = self.connections.status()
@@ -111,13 +121,26 @@ class WindowsSetup:
         profile = {'schema': 1, 'device_id': device_id, 'label': 'Portable KVM',
                    'storage_origin': 'https://storage.example.invalid',
                    'host': host, 'dependencies': DEPENDENCIES}
+        cert=os.environ.get('TID_USB_DRIVE_CERT')
+        if cert:
+            der=ssl.PEM_cert_to_DER_cert(Path(cert).read_text('ascii'))
+            profile['usb_drive']={'certificate':base64.b64encode(der).decode('ascii'),'region':s3['region']}
         output = io.BytesIO()
         with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
             for name in FILES:
-                raw = (self.source / name).read_bytes()
+                raw = self._part(name).read_bytes()
                 if name.endswith('.ps1') and not raw.startswith(b'\xef\xbb\xbf'):
                     raw = b'\xef\xbb\xbf' + raw
                 archive.writestr(name, raw)
+            if cert:
+                for dep,spec in DEPENDENCIES.items():
+                    filename=dep+'-'+spec['sha256'][:16]+Path(spec['url']).suffix
+                    package=self.source/'packages'/filename
+                    if package.is_file() and not package.is_symlink() and package.stat().st_size<=48*1024**2:
+                        raw=package.read_bytes()
+                        if hashlib.sha256(raw).hexdigest()!=spec['sha256']:
+                            fail('unavailable','Повреждён пакет Windows')
+                        archive.writestr('packages/'+filename,raw,compress_type=zipfile.ZIP_STORED)
             archive.writestr('Windows-connection.json', json.dumps(profile, ensure_ascii=False, indent=2).encode('utf-8-sig'))
             archive.writestr('Start.cmd', b'@echo off\r\ncall "%~dp0Connect-Windows.cmd" "%~dp0Windows-connection.json"\r\n')
             archive.writestr('README.txt', (
@@ -125,7 +148,8 @@ class WindowsSetup:
                 '1. Extract this ZIP into a local folder.\r\n'
                 '2. Run Start.cmd as your ordinary Windows user.\r\n'
                 '3. Approve Windows UAC for the USB-only firewall rule.\r\n'
-                '4. Open Storage in Guard. This USB profile does not mount a drive.\r\n\r\n'
+                + ('4. Compare the code on the PC and the KVM. Swipe once on the KVM for the USB drive.\r\n\r\n'
+                   if cert else '4. Open Storage in Guard. This USB profile does not mount a drive.\r\n\r\n') +
                 'No VPN, subscription or separate server is needed. The connection profile is private.\r\n'
                 'The installer consumes its extracted profile after protecting the credentials with Windows DPAPI.\r\n'
                 'Keep the original ZIP private or remove it when setup is complete.\r\n'

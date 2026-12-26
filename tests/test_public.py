@@ -26,6 +26,8 @@ class Launch(unittest.TestCase):
     def test_command(self):
         args = start.command("tunnel-client", "tunnel_" + secrets.token_hex(16), "/tmp/example.sock")
         self.assertIn("Authorization: env:TID_LOCAL_HEADER", args)
+        self.assertEqual(args.count("--control-plane.poll-timeout"),1)
+        self.assertEqual(args[args.index("--control-plane.poll-timeout")+1],"5s")
         self.assertIn("127.0.0.1:0", args)
         self.assertIn("url=http://localhost/api/mcp,channel=main,unix-socket=/tmp/example.sock", args)
         with self.assertRaises(ValueError):
@@ -91,10 +93,17 @@ class Integration(unittest.TestCase):
         finally:
             con.close()
 
+    def test_sessionless_probe(self):
+        response = self.rpc("server/discover", {})
+        self.assertEqual(response["error"]["code"], -32601)
+        self.assertEqual(response["id"], 1)
+        self.assertNotIn("result", response)
+        self.assertEqual(self.device.calls, [])
+
     def test_discovery(self):
         tools = self.rpc("tools/list", {})["result"]["tools"]
         self.assertEqual({t["name"] for t in tools}, start.HEALTH)
-        self.assertEqual(len(self.core.EXTRA), 35)
+        self.assertEqual(len(self.core.EXTRA), 37)
         self.assertEqual(len(self.core.TOOLS), len(self.core.EXTRA))
 
     def test_health(self):
@@ -117,6 +126,47 @@ class Integration(unittest.TestCase):
             self.assertFalse(result["structuredContent"]["screenshot_ok"])
             self.assertEqual([x.args[0] for x in action.call_args_list], ["press_keys", "screenshot"])
             self.assertEqual(action.call_args_list[0].args[1]["keys"], ["MetaLeft", "KeyR"])
+
+    def test_mcp_display_control_is_separate_from_reports(self):
+        self.server.allowed = start.DESKTOP | start.WINDOWS_READ
+        rev = "c" * 32
+        args = {"monitor": 2, "revision": rev}
+        def call(name, params):
+            return self.rpc("tools/call", {"name": name, "arguments": params})
+        self.assertIn("error", call("monitor_select", args))
+        self.server.allowed = self.server.allowed | start.MONITOR_CONTROL
+        self.assertTrue(call("monitor_select", {"monitor": True, "revision": rev})["result"]["isError"])
+        self.assertTrue(call("monitor_select", {"monitor": 2})["result"]["isError"])
+        with patch.object(self.core.windows_read, "monitor_call", return_value={"mode": 2, "revision":rev}) as switch, \
+                patch.object(self.core.MCPHandler,"tid_capture",side_effect=OSError("capture unavailable")):
+            result=call("monitor_select", args)["result"]["structuredContent"]
+            self.assertEqual(result["mode"],2)
+            self.assertFalse(result["screenshot_ok"])
+            self.assertEqual([x.args for x in switch.call_args_list],
+                             [("monitor_list",{}),("monitor_select",args)])
+
+    def test_desktop_requires_each_permission_and_explicit_opt_in(self):
+        scope = self.core.monitor_view.INSPECT_SCOPE
+        def schema():
+            return next(t for t in self.rpc("tools/list", {})["result"]["tools"]
+                        if t["name"] == "monitor_list")["inputSchema"]["properties"]
+        def call(**args):
+            return self.rpc("tools/call", {"name":"monitor_list", "arguments":args})["result"]
+        with patch.object(self.core.monitor_view, "inspect_desktop", return_value={"content":[]}) as inspect, \
+                patch.object(self.core.windows_read, "monitor_call", return_value={"mode":2}) as inventory:
+            for missing in scope - {"monitor_list"}:
+                self.server.allowed = scope - {missing}
+                self.assertNotIn("desktop", schema())
+                self.assertTrue(call(desktop=True)["isError"])
+            self.server.allowed = scope.copy()
+            self.assertIn("desktop", schema())
+            self.assertTrue(call(desktop=1)["isError"])
+            self.assertTrue(call(desktop=True, extra=True)["isError"])
+            self.assertEqual(call()["structuredContent"], {"mode":2})
+            inventory.assert_called_once_with("monitor_list", {})
+            inspect.assert_not_called()
+            self.assertEqual(call(desktop=True), {"content":[]})
+            inspect.assert_called_once()
 
     def test_windows_reports(self):
         bridge = self.core.windows_read

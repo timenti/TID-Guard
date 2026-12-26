@@ -130,3 +130,40 @@ class Jobs:
             elif name != "windows_job_result":
                 raise ValueError("Unknown read operation")
         return result
+
+
+# Local monitor tools. No Windows command execution or remote network listener.
+def monitor_call(name, params):
+    import json
+    import pwd
+    import socket
+    import struct
+    if name not in ("monitor_list", "monitor_select", "monitor_point", "ping") or not isinstance(params, dict):
+        raise ValueError("Invalid command")
+    if name == "monitor_point":
+        if (set(params) != {"monitor","revision","x","y"} or
+                any(type(params[k]) is not int or not 0 <= params[k] <= 65535 for k in ("x","y")) or
+                type(params["monitor"]) is not int or not 1<=params["monitor"]<=64 or
+                not isinstance(params["revision"],str) or len(params["revision"])!=32 or
+                any(c not in "0123456789abcdef" for c in params["revision"])):
+            raise ValueError("Invalid monitor point")
+    elif set(params) != ({"monitor", "revision"} if name == "monitor_select" else set()):
+        raise ValueError("Call monitor_list first. Use its monitor id and revision.")
+    if name == "monitor_select" and (type(params["monitor"]) is not int or
+            not 1 <= params["monitor"] <= 64 or not isinstance(params["revision"], str) or
+            len(params["revision"]) != 32 or any(c not in "0123456789abcdef" for c in params["revision"])):
+        raise ValueError("Invalid display selection")
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(26)
+        conn.connect("\0tid.monitor.control.v1")
+        if struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1] != pwd.getpwnam("tid-web").pw_uid:
+            raise ValueError("Unexpected monitor service")
+        conn.sendall(json.dumps({"tool": name, **params}).encode() + b"\n")
+        with conn.makefile("rb") as stream:
+            raw = stream.readline(65537)
+        if not raw.endswith(b"\n") or len(raw) > 65536:
+            raise ValueError("Display service unavailable")
+        result = json.loads(raw)
+        if "error" in result:
+            raise ValueError(result["error"])
+        return result

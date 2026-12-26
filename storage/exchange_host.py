@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import sqlite3
 import ssl
 import stat
 import threading
@@ -202,7 +203,20 @@ class HostConnections:
         self.providers = {}
 
     def _rows(self):
-        return load_hosts(self.path)
+        rows=load_hosts(self.path)
+        db_path=self.path.with_name('guard-devices.sqlite')
+        if db_path.is_file() and not db_path.is_symlink():
+            try:
+                from contextlib import closing
+                with closing(sqlite3.connect(db_path.resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
+                    for did,raw in db.execute("""SELECT d.id,h.connection FROM usb_hosts h JOIN devices d
+                        ON d.id=h.device WHERE d.kind='usb' AND d.state='active' LIMIT 16"""):
+                        cfg=json.loads(raw)
+                        if cfg.get('host_id')==did and HOST_ID.fullmatch(did):
+                            rows.append(cfg)
+            except (sqlite3.Error,ValueError):
+                pass
+        return rows
 
     def _current(self, cfg, *, refresh=False):
         key = cfg['host_id'], cfg['tls_certificate_sha256']

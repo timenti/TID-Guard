@@ -122,7 +122,7 @@ def owner_config(path,reveal=False):
 
 from guard_devices import Devices, client_ip
 
-def authenticate(method,target,headers,cfg,now=None,devices=None):
+def authenticate(method,target,headers,cfg,now=None,devices=None,*,usb=False):
     """Strict SigV4 header/presigned authentication; returns body hash context."""
     if not cfg.get('enabled',True): error('AccessDenied','Access denied',403)
     now=time.time() if now is None else now
@@ -193,7 +193,7 @@ def authenticate(method,target,headers,cfg,now=None,devices=None):
     actual_access=hmac.compare_digest(access,cfg['access_key'])
     device=None
     if devices is not None:
-        device=devices.lookup(access,legacy=actual_access)
+        device=devices.lookup(access,legacy=actual_access,usb=usb)
         if device:
             cfg=dict(secret_key=device.pop('secret'))
             actual_access=True
@@ -426,6 +426,8 @@ class S3Application:
 
 
 class S3Server(ThreadingHTTPServer):
+    usb_peer=None
+    usb_authority=None
     daemon_threads=True
     allow_reuse_address=True
     request_queue_size=16
@@ -448,10 +450,27 @@ class S3Handler(BaseHTTPRequestHandler):
     def setup(self): super().setup(); self.connection.settimeout(45)
     @property
     def app(self): return self.server.app
+    def _usb(self):
+        # Chosen by the receiving socket, never by a header on the internet listener.
+        peer=self.server.usb_peer
+        if peer is not None and (self.client_address[0]!='127.0.0.1' or
+                self.headers.get_all('X-TID-Client',[])!=[peer]):
+            error('AccessDenied','USB client required',403)
+        return peer is not None
+    def _authenticate(self,cfg):
+        usb=self._usb()
+        if usb:
+            # The USB client signs the local host:port. Do not add that address
+            # to the Internet listener or rewrite a signed header in the proxy.
+            authority=self.server.usb_authority
+            if not authority or self.headers.get_all('Host',[])!=[authority]:
+                error('AccessDenied','Unexpected USB host',403)
+            cfg=dict(cfg,endpoint='https://'+authority,allowed_hosts=[])
+        return authenticate(self.command,self.path,self.headers,cfg,devices=self.app.devices,usb=usb)
     def handle_expect_100(self):
         try:
             cfg=self.app.config()
-            self.auth=authenticate(self.command,self.path,self.headers,cfg,devices=self.app.devices)
+            self.auth=self._authenticate(cfg)
             self.app.authorize(self.command)
             self._framing()
             self.send_response_only(100); self.end_headers(); return True
@@ -739,7 +758,10 @@ class S3Handler(BaseHTTPRequestHandler):
         data=json.loads(self.rfile.read(length))
         if not isinstance(data,dict): error('InvalidRequest','Invalid request')
         if length>4096 and data.get('action')!='ek_begin': error('InvalidRequest','Invalid length')
-        result=self.app.devices.windows(data,client_ip(self))
+        if self._usb():
+            result=self.app.devices.usb_pair(data,client_ip(self))
+        else:
+            result=self.app.devices.windows(data,client_ip(self))
         raw=json.dumps(result).encode()
         self._headers(200,length=len(raw),content_type='application/json')
         self.wfile.write(raw)
@@ -750,7 +772,7 @@ class S3Handler(BaseHTTPRequestHandler):
             cfg=self.app.config()
             if self.command=='POST' and self.path=='/tid/device':
                 return self._device_request(cfg)
-            self.auth=authenticate(self.command,self.path,self.headers,cfg,devices=self.app.devices)
+            self.auth=self._authenticate(cfg)
             self.app.authorize(self.command)
             self._framing(); q=self._query()
             route=self.auth['path'].lstrip('/'); bucket,sep,key=route.partition('/')
@@ -878,6 +900,34 @@ class S3Handler(BaseHTTPRequestHandler):
         self.app.store.manage_path('delete',info['id'],request_id=secrets.token_hex(16))
 
 
+def serve_host_monitors(devices):
+    """Only the local Guard process may resolve an approved host's monitor identity."""
+    import pwd, socket, struct, sqlite3, re
+    allowed=set()
+    for account in ('tid-web','timenti-session-guard'):
+        try: allowed.add(pwd.getpwnam(account).pw_uid)
+        except KeyError: pass
+    if not allowed:return
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as listener:
+        listener.bind('\0tid-host-monitor-v1')
+        listener.listen(8)
+        while True:
+            con,_=listener.accept()
+            with con:
+                try:
+                    con.settimeout(1)
+                    uid=struct.unpack('3i',con.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]
+                    if uid not in allowed:continue
+                    did=con.recv(32,socket.MSG_WAITALL).decode('ascii')
+                    if not re.fullmatch('[a-f0-9]{32}',did):continue
+                    with devices.db(False) as db:
+                        row=db.execute("""SELECT h.monitor FROM usb_hosts h JOIN devices d ON h.device=d.id
+                            WHERE d.kind='usb' AND d.state='active' AND d.id=?""",(did,)).fetchone()
+                    if row:con.sendall(row[0].encode('ascii'))
+                except (OSError,ValueError,sqlite3.Error):
+                    continue
+
+
 def main():
     parser=argparse.ArgumentParser(description='NanoKVM local S3 service')
     parser.add_argument('--root',default='/var/lib/timenti-exchange')
@@ -917,8 +967,26 @@ def main():
     host=cfg.get('listen','127.0.0.1')
     if not ipaddress.ip_address(host).is_loopback: raise SystemExit('S3 service must listen only on loopback behind HTTPS Tunnel')
     server=S3Server((host,int(cfg.get('port',28502))),app)
+    usb=None
+    if os.environ.get('TID_USB_DRIVE_PEER'):
+        peer=ipaddress.IPv4Address(os.environ['TID_USB_DRIVE_PEER'])
+        if not peer.is_private or peer.is_loopback or peer.is_unspecified:
+            raise SystemExit('Expected a private USB client address')
+        from exchange_windows import WindowsSetup
+        setup=WindowsSetup(store,None,None)
+        address=ipaddress.IPv4Address(setup.usb_kvm_ipv4)
+        if str(peer)!=setup.usb_host_ipv4 or address==peer or not address.is_private or address.is_loopback or address.is_unspecified:
+            raise SystemExit('USB settings do not match the TID Host configuration')
+        usb=S3Server(('127.0.0.1',28504),app)
+        usb.usb_peer=str(peer)
+        usb.usb_authority=str(address)+':28503'
+        threading.Thread(target=serve_host_monitors,args=(app.devices,),daemon=True).start()
+        threading.Thread(target=usb.serve_forever,daemon=True).start()
     try: server.serve_forever()
-    finally: server.server_close(); app.close()
+    finally:
+        if usb is not None:usb.shutdown();usb.server_close()
+        server.server_close()
+        app.close()
 
 
 if __name__=='__main__':

@@ -77,6 +77,11 @@ def components(data, cfg):
             raw = b"\xef\xbb\xbf" + raw
         if name.startswith("windows/"):
             windows[name[8:]] = raw
+            if name.startswith("windows/Storage/"):
+                shared = "storage/windows/" + name.removeprefix("windows/Storage/")
+                if shared in data:
+                    raise ValueError("Duplicate Storage source: " + name)
+                device[shared] = raw
         else:
             device[name] = raw
     return device, windows

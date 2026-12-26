@@ -1,9 +1,9 @@
 @echo off
 setlocal
 if "%~1"=="" (
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Install-PortableKVM.ps1" -ConsumeBundle
+  powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0Install-PortableKVM.ps1" -ConsumeBundle
 ) else (
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Install-PortableKVM.ps1" -BundlePath "%~1" -ConsumeBundle
+  powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0Install-PortableKVM.ps1" -BundlePath "%~1" -ConsumeBundle
 )
 if errorlevel 1 (
   echo.

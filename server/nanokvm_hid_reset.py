@@ -96,8 +96,8 @@ def neutral_probe():
     ):
         try:
             with endpoint() as fd:
-                hid.report(fd, bytes(length))
-            result[label] = {'handle_open': True, 'neutral_report_accepted': True}
+                elapsed = hid.neutral(fd, length)
+            result[label] = {'handle_open': True, 'neutral_report_accepted': True, 'endpointMs': elapsed}
         except (OSError, ValueError):
             result[label] = {'neutral_report_accepted': False}
     return result
@@ -159,7 +159,8 @@ class ResetManager:
             info = {'instance': self.state['instance'], 'next_sequence': self.state['sequence'] + 1,
                     'mode': self.get_mode(), 'reset_outcome_unknown': self.marker.exists(),
                     'active': bool(self.worker and self.worker.is_alive()),
-                    'ready': None, 'readiness_requires_reset_probe': True}
+                    'ready': None, 'readiness_requires_reset_probe': True,
+                    'usb': hid.usb_status()}
             if self.state['sequence']:
                 info['last_operation'] = copy.deepcopy(self.state['results'].get(str(self.state['sequence'])))
             return info

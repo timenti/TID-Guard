@@ -28,6 +28,7 @@ import windows_read
 import nanokvm_hid_reset
 import nanokvm_observer
 import nanokvm_observer_capture
+import monitor_view
 
 
 NATIVE_SOCKET = "/run/timenti-kvm-mcp/mcp.sock"
@@ -70,6 +71,10 @@ CONFIRM = {
 NAME = {"type": "string", "description": "A single filename within the private NanoKVM folder."}
 ENCODING = {"type": "string", "enum": ["utf8", "base64"]}
 TOOLS = [
+    tool("monitor_list", "List selectable TID Host displays, active mode and revision. IDs differ from Windows capture IDs.", schema(), read_only=True),
+    tool("monitor_select", "Switch HDMI and return an upright JPEG. Check screenshot_ok, then use full upright normalized coordinates. Use the latest monitor_list id and revision. Check the returned mode before input.",
+         schema({"monitor": {"type": "integer", "minimum": 1, "maximum": 64},
+                 "revision": {"type": "string", "pattern": "^[a-f0-9]{32}$"}}, ["monitor", "revision"])),
     tool("hid_key_sequence", "Send a bounded sequence of keyboard shortcuts. Each shortcut is pressed and released before the next. "
          "Use only after checking the target screen and focus. Maximum 12 shortcuts.",
          schema({"steps": {"type": "array", "minItems": 1, "maxItems": 12, "items": schema({
@@ -87,8 +92,9 @@ TOOLS = [
     tool("device_health", "Read NanoKVM CPU load and frequency, RAM, storage, temperature, and HDMI input timing. "
          "HDMI input FPS is the source timing, independent of browser playback FPS. No hardware settings change.",
          schema(), read_only=True),
-    tool("host_power_status", "Read ATX power LED and HDMI signal. No buttons are pressed.",
-         schema(), read_only=True),
+    tool("host_power_status", "Read LED and HDMI. Optional waitFor checks both signals twice on the KVM. "
+         "Require matched=true. Video is not proof of login. No buttons are pressed.",
+         schema(monitor_view.POWER_QUERY), read_only=True),
     tool("host_power_on", "Short ATX power press only if LED is off and no HDMI signal is present.",
          schema()),
     tool("host_shutdown", "Request shutdown via a short ATX power-button press. The target OS determines its effect.",
@@ -400,8 +406,26 @@ class HTTPUnixServer(ThreadingUnixStreamServer):
         self.server_name = "localhost"
 
 
+
+
 class MCPHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
+
+    def lcd_request(self, name):
+        # Notify about a request only. Never copy parameters or retain a frame.
+        code={"move_mouse":"mouse","click_mouse":"mouse","hid_drag":"mouse",
+              "scroll_mouse":"mouse","press_keys":"keys","type_text":"keys",
+              "hid_key_sequence":"keys","screenshot":"shot","observe":"shot",
+              "host_shutdown":"power","host_power_on":"power","host_hard_reset":"power",
+              "host_force_power_off":"power","file_read":"down","file_read_chunk":"down",
+              "file_write":"up","file_assemble":"up"}.get(name)
+        if not code or not hasattr(socket,"AF_UNIX"):return
+        try:
+            with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as sock:
+                sock.setblocking(False)
+                sock.sendto(f"{code}:{time.monotonic():.3f}".encode("ascii"),"\0tid.lcd.activity.v1")
+        except OSError:
+            pass
 
     def log_message(self, message, *args):
         pass
@@ -442,6 +466,17 @@ class MCPHandler(BaseHTTPRequestHandler):
         except (ValueError, OSError):
             self.reply(400, {"error": "Invalid MCP request"})
             return
+        # The vendor requires initialize + a live session. Reply to modern
+        # discovery probes in JSON-RPC, never advertise a stateless profile.
+        if message.get("method") == "server/discover":
+            rid = message.get("id")
+            if message.get("jsonrpc") != "2.0" or type(rid) not in (str, int):
+                self.reply(400, {"jsonrpc": "2.0", "id": None,
+                                 "error": {"code": -32600, "message": "Invalid Request"}})
+            else:
+                self.reply(200, {"jsonrpc": "2.0", "id": rid,
+                                 "error": {"code": -32601, "message": "Method not found"}})
+            return
         params = message.get("params") or {}
         tool_name = params.get("name") if isinstance(params, dict) else None
         if message.get("method") == "tools/call" and (
@@ -469,6 +504,7 @@ class MCPHandler(BaseHTTPRequestHandler):
         try:
             if not isinstance(params, dict):
                 raise ValueError("Tool arguments must be an object")
+            self.lcd_request(name)
             if name in windows_read.NAMES:
                 scope = hashlib.sha256(self.server.authorization.encode() + b"\x00" +
                                        self.headers.get("Mcp-Session-Id", "").encode()).digest()
@@ -491,8 +527,26 @@ class MCPHandler(BaseHTTPRequestHandler):
             elif name in HID_ROOT:
                 with DESKTOP_LOCK:
                     result = power_rpc(name, params)
+            elif name in ("monitor_list", "monitor_select"):
+                with DESKTOP_LOCK:
+                    if name == "monitor_list" and params:
+                        if (not monitor_view.INSPECT_SCOPE.issubset(self.server.allowed)
+                                or set(params) != {"desktop"} or params["desktop"] is not True):
+                            raise ValueError("Desktop observation unavailable")
+                        result = monitor_view.inspect_desktop(
+                            windows_read.monitor_call, windows_read.status, power_rpc,
+                            self.visual_capture, self.native_authorized)
+                        self.reply(200, {"jsonrpc":"2.0","id":message["id"],"result":result})
+                        return
+                    if name == "monitor_select":
+                        result = monitor_view.switch(windows_read.monitor_call, self.tid_capture, params)
+                        self.reply(200, {"jsonrpc":"2.0","id":message["id"],"result":result})
+                        return
+                    result = windows_read.monitor_call(name, params)
             elif name == "device_health":
                 result = device_health()
+            elif name == "host_power_status":
+                result = monitor_view.power_readback(power_rpc, params, self.native_authorized)
             elif name in POWER or name in MEDIA_ROOT or name in nanokvm_hid_reset.NAMES:
                 result = power_rpc(name, params)
             elif name in MEDIA_JOBS:
@@ -507,8 +561,28 @@ class MCPHandler(BaseHTTPRequestHandler):
 
     def capture_frame(self, arguments):
         if getattr(self.server, "snapshot_socket", False):
+            if self.tid_enabled():
+                return monitor_view.frame(windows_read.monitor_call,
+                    lambda a: power_rpc(nanokvm_observer_capture.ACTION, a), arguments)
             return power_rpc(nanokvm_observer_capture.ACTION, arguments)
-        return self.native_action("screenshot", arguments)
+        return self.tid_screen(arguments)
+
+    def tid_capture(self, args):
+        return self.native_action("screenshot", args)
+
+    def visual_capture(self, args):
+        snapshot = None
+        if getattr(self.server, "snapshot_socket", False) and "observe" in self.server.allowed:
+            snapshot = lambda a: power_rpc(nanokvm_observer_capture.ACTION, a)
+        return monitor_view.live_capture(snapshot, self.tid_capture, self.native_authorized, args)
+
+    def tid_enabled(self):
+        return "monitor_select" in self.server.allowed
+
+    def tid_screen(self, args):
+        if not self.tid_enabled():
+            return self.tid_capture(args)
+        return monitor_view.frame(windows_read.monitor_call, self.tid_capture, args)
 
     def native_action(self, name, arguments):
         timeout = 35
@@ -593,7 +667,7 @@ class MCPHandler(BaseHTTPRequestHandler):
             info = {"keys_sent": True}
             time.sleep(0.6)
             try:
-                frame = self.native_action("screenshot", {"quality": 45, "timeoutMs": 1600})
+                frame = self.tid_screen({"quality": 45, "timeoutMs": 1600})
                 image = [item for item in frame.get("content", []) if item.get("type") == "image"]
                 info["screenshot_ok"] = bool(image)
             except (ValueError, KeyError, OSError):
@@ -603,6 +677,50 @@ class MCPHandler(BaseHTTPRequestHandler):
 
     def forward_native(self, data, message):
         params = message.get("params")
+        if (message.get("method")=="tools/call" and isinstance(params,dict)
+                and params.get("name") in monitor_view.VISUAL_ACTIONS
+                and isinstance(params.get("arguments"),dict) and "visual" in params["arguments"]):
+            if ("id" not in message or not monitor_view.VISUAL_SCOPE.issubset(self.server.allowed)
+                    or not self.native_authorized()):
+                self.reply(403,{"error":"Verified desktop, input and capture permissions required"})
+                return
+            try:
+                with DESKTOP_LOCK:
+                    self.lcd_request(params["name"])
+                    result=monitor_view.visual_step(
+                        windows_read.monitor_call,windows_read.status,self.native_action,
+                        self.visual_capture,
+                        nanokvm_control.desktop_activity,lambda: power_rpc("hid_release",{}),
+                        params["name"],params["arguments"])
+            except (ValueError,OSError,KeyError,TypeError,RuntimeError) as error:
+                result={"isError":True,"content":[{"type":"text","text":str(error)}]}
+            self.reply(200,{"jsonrpc":"2.0","id":message["id"],"result":result})
+            return
+        if (self.tid_enabled() and message.get("method") == "tools/call" and
+                isinstance(params,dict) and "id" in message):
+            name = params.get("name")
+            args = params.get("arguments") or {}
+            absolute = (name in ("move_mouse","click_mouse") and isinstance(args,dict) and
+                        args.get("mode") == "absolute")
+            if name == "screenshot" or absolute:
+                started = time.monotonic()
+                if not self.native_authorized():
+                    self.reply(401, {"error":"Current NanoKVM MCP authorization is required"})
+                    return
+                try:
+                    with DESKTOP_LOCK:
+                        ready = time.monotonic()
+                        self.lcd_request(name)
+                        if absolute:
+                            with nanokvm_control.desktop_activity():
+                                result = monitor_view.absolute(windows_read.monitor_call,self.native_action,name,args)
+                        else:
+                            result = self.tid_screen(args)
+                        monitor_view.timed_result(result, started, ready)
+                except (ValueError,OSError,KeyError,TypeError,ImportError,RuntimeError) as error:
+                    result = {"isError":True,"content":[{"type":"text","text":str(error)}]}
+                self.reply(200, {"jsonrpc":"2.0","id":message["id"],"result":result})
+                return
         if message.get("method") == "tools/call" and isinstance(params, dict) and params.get("name") in (
             "click_mouse", "move_mouse", "press_keys", "scroll_mouse", "type_text"
         ):
@@ -631,6 +749,8 @@ class MCPHandler(BaseHTTPRequestHandler):
         with closing(UnixHTTPConnection("localhost", timeout=120)) as connection:
             connection.request(self.command, "/api/mcp", data or None, headers)
             response = connection.getresponse()
+            if response.status==200 and message.get("method")=="tools/call":
+                self.lcd_request(message["params"]["name"])
             if message.get("method") == "tools/list" and response.status == 200:
                 self.reply_with_tool_list(message, response)
                 return
@@ -662,8 +782,18 @@ class MCPHandler(BaseHTTPRequestHandler):
         else:
             native = json.loads(response.read(MAX_REQUEST))
         if isinstance(native.get("result", {}).get("tools"), list):
+            if monitor_view.VISUAL_SCOPE.issubset(self.server.allowed):
+                native["result"]["tools"] = [monitor_view.visual_schema(t) for t in native["result"]["tools"]]
             native["result"]["tools"] = [t for t in native["result"]["tools"] + TOOLS
                                            if t["name"] in self.server.allowed]
+            if monitor_view.INSPECT_SCOPE.issubset(self.server.allowed):
+                native["result"]["tools"] = [
+                    dict(t, inputSchema=schema({"desktop": {
+                        "type": "boolean", "enum": [True],
+                        "description": "Include power, verified unlocked console and a fresh upright JPEG. "
+                                       "Inspect focus before visual input. Omit for inventory only."
+                    }})) if t["name"] == "monitor_list" else t
+                    for t in native["result"]["tools"]]
         self.reply(200, native, session)
 
     do_GET = do_POST = do_DELETE = handle_mcp

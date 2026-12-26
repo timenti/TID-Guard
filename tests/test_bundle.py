@@ -36,6 +36,13 @@ class ReleaseTests(unittest.TestCase):
                     if name.startswith('guard/web/'):
                         self.assertEqual(read(name), data[name])
                 device_bridge = read('storage/windows/HostBridge.cs')
+                shared = {n.removeprefix('windows/'): read('storage/windows/'+n.removeprefix('windows/Storage/'))
+                          for n in data if n.startswith('windows/Storage/')}
+                self.assertIn('Storage/Install-PortableKVM.ps1', shared)
+                self.assertIn('Storage/PortableKVM.Common.ps1', shared)
+                self.assertIn('Storage/PortableKVM.Mount.ps1', shared)
+                self.assertIn('Storage/Start-PortableKVM.ps1', shared)
+                self.assertIn('Storage/Uninstall-PortableKVM.ps1', shared)
                 self.assertIn(b'storage.example.org', read('storage/exchange_windows.py'))
                 self.assertIn(b'192.168.56.2', read('storage/exchange_windows.py'))
                 self.assertEqual(read('guard/monitor-network.conf'),
@@ -46,6 +53,8 @@ class ReleaseTests(unittest.TestCase):
             with zipfile.ZipFile(target / 'NanoKVM-Windows-Setup.zip') as win:
                 self.assertIn("Setup.cmd", win.namelist())
                 self.assertEqual(win.read("Storage/HostBridge.cs"), device_bridge)
+                for name, raw in shared.items():
+                    self.assertEqual(win.read(name), raw, name)
                 self.assertNotIn("Check.cmd", win.namelist())
                 for name in win.namelist():
                     if name in ('Housing.png','Drive.ico','drive-model.js'):

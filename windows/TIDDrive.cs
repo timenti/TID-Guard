@@ -24,8 +24,46 @@ using Microsoft.Win32.SafeHandles;
 using System.Runtime.InteropServices;
 
 
+#if TID_HOST
+[assembly: AssemblyTitle("TID Host")]
+[assembly: AssemblyVersion("0.8.4.0")]
+#else
 [assembly: AssemblyTitle("Tid Drive")]
 [assembly: AssemblyVersion("0.8.4.0")]
+[assembly: AssemblyFileVersion("0.8.4.4")]
+
+// A resume can start one fresh attested mount. Never replay a file operation.
+sealed class DriveWake {
+    bool locked, sleeping;
+    int failures;
+    public int RetryDelay(){
+        Pending=true;
+        if(failures<4)failures++;
+        return failures==1?5000:failures==2?15000:failures==3?30000:60000;
+    }
+    public void ResetDelay(){failures=0;}
+    public static string ActionFor(bool background,bool fresh,bool remembered,bool pending){
+        if(background && (fresh || !remembered || pending))return null;
+        return !fresh && remembered?"restore":"open";
+    }
+    public bool Pending { get; private set; }
+    public bool Awake { get {return !locked && !sleeping;} }
+    public void Pause(bool sleep,bool mounted,bool enabled) {
+        if(sleep)sleeping=true;else locked=true;
+        Pending=enabled && (Pending || mounted);
+    }
+    public void Wake(bool unlocked) {
+        if(unlocked)locked=false;
+        sleeping=false;
+    }
+    public void Cancel(){Pending=false;}
+    public bool Take(bool enabled,bool busy) {
+        if(!enabled)Cancel();
+        if(!Awake || busy || !Pending)return false;
+        Cancel();return true;
+    }
+}
+
 sealed class TIDDrive : Form {
     public sealed class Profile {
         public string id, endpoint, region, mode;
@@ -40,7 +78,7 @@ sealed class TIDDrive : Form {
         public string[] rights;
         public int revision;
         public string outcome;
-        public bool wait,expired,pending,tpm_required,tpm_verified,tpm_candidate;
+        public bool wait,expired,pending,tpm_required,tpm_verified,tpm_candidate,remembered,renew;
         public string challenge,salt,credential;
         public bool ek_required,ek_verified,ek_alias,ek_chain;
         public long approval_until,server_time;
@@ -48,6 +86,28 @@ sealed class TIDDrive : Form {
     #pragma warning restore 0649
     static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TID Guard","Remote");
     static readonly string FileName = Path.Combine(Root, "device.dpapi");
+    static readonly string LogPath=Path.Combine(Root,"connections.log");
+    // Only fixed event names. No network responses, account data, paths or exceptions.
+    enum DriveEvent {
+        Started, Quit, Sleep, Resume, Locked, Unlocked, SessionEnded, ManualStop,
+        SilentRestore, RetryScheduled, Renewed, TrustRequired, TrayReady, AutoDisabled, ProfileMissing,
+        WakeQueued, WakeSkipped, RetryStatus, RequestStarted, WakeRequest, WaitingForApproval,
+        Mounted, Disconnected, WorkerExited, DriveMissing, HeartbeatRetry, ApprovalRequired,
+        RequestTimeout, NoResponse, CheckFailed, GuardOnlineDiskOff, GuardOnlineDiskOn,
+        ApprovalExpired, TpmFailed, RequestFailed, WorkerStartFailed
+    }
+    static void Record(DriveEvent entry) {
+        try {
+            if(!Directory.Exists(Root))return;
+            var file=new FileInfo(LogPath);
+            if(file.Exists && file.Length>=131072){
+                if(File.Exists(LogPath+".1"))File.Replace(LogPath,LogPath+".1",null);
+                else File.Move(LogPath,LogPath+".1");
+            }
+            File.AppendAllText(LogPath,DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz")+"  "+
+                Application.ProductVersion+"  "+entry+Environment.NewLine,Encoding.UTF8);
+        }catch(IOException){}catch(UnauthorizedAccessException){}
+    }
     static readonly CngProvider Platform = new CngProvider("Microsoft Platform Crypto Provider");
     static readonly HttpClient Http = new HttpClient(new HttpClientHandler {AllowAutoRedirect=false,UseCookies=false}) {
         Timeout=TimeSpan.FromSeconds(10)
@@ -97,6 +157,7 @@ sealed class TIDDrive : Form {
         }
         using (var content=new StringContent(Json.Serialize(body),Encoding.UTF8,"application/json"))
         using (var result=await Http.PostAsync(p.endpoint+"/tid/device",content).ConfigureAwait(false)) {
+            if ((int)result.StatusCode>=500 && (int)result.StatusCode!=501)throw new HttpRequestException();
             if (!result.IsSuccessStatusCode) throw new InvalidOperationException("Guard отклонил запрос. Проверьте права и время на устройстве.");
             return Json.Deserialize<Reply>(await result.Content.ReadAsStringAsync().ConfigureAwait(false));
         }
@@ -380,7 +441,9 @@ sealed class TIDDrive : Form {
         string args="mount \":s3:kvm/Portable KVM\" "+drive+@" --config NUL --network-mode --volname \\"+Regex.Replace(new Uri(p.endpoint).IdnHost,@"[^a-zA-Z0-9._-]","-")+@"\KVM "+
             "--s3-provider Other --s3-profile tid --s3-env-auth --s3-endpoint "+p.endpoint+" --s3-region "+p.region+
             " --s3-force-path-style --s3-directory-markers --s3-no-check-bucket --s3-sign-accept-encoding=false"+
-            " --header-upload \"X-Amz-Meta-Nanokvm-Write-Policy: versioned-v1\" --vfs-cache-mode off --dir-cache-time 5s --no-console";
+            // Guard lists the provider's modification time in LastModified.
+            // Avoid a separate WAN HEAD per file without skipping upload checks.
+            " --header-upload \"X-Amz-Meta-Nanokvm-Write-Policy: versioned-v1\" --use-server-modtime --vfs-cache-mode off --dir-cache-time 5s --no-console";
         var start=new ProcessStartInfo(Path.Combine(Root,"rclone.exe"),args) { WorkingDirectory=Root,UseShellExecute=false,CreateNoWindow=true };
         var env=start.EnvironmentVariables;
         foreach (string key in env.Keys.Cast<string>().ToArray())
@@ -402,6 +465,10 @@ sealed class TIDDrive : Form {
     readonly Panel field=new CodeField {Left=30,Top=362,Width=247,Height=48,BackColor=Ink};
     CancellationTokenSource active;
     Process worker;
+    readonly DriveWake wake=new DriveWake();
+    readonly System.Windows.Forms.Timer wakeTimer=new System.Windows.Forms.Timer{Interval=2000};
+    string stopReason;
+    bool quitting;
     bool installing,installApproved;
     readonly DeviceArt art=new DeviceArt();
     readonly Button closeButton=new CloseKey();
@@ -483,6 +550,10 @@ sealed class TIDDrive : Form {
     int selected;
     string probe="";
     bool checking;
+    bool HasDrive(){
+        return mapped!=null && worker!=null && !worker.HasExited &&
+            Environment.GetLogicalDrives().Any(x=>String.Equals(x,mapped+"\\",StringComparison.OrdinalIgnoreCase));
+    }
     bool Dashboard {get{return installApproved && File.Exists(FileName) && !expiredScreen && (active==null || mapped!=null);}}
     void DashboardLayout(bool show){
         if(shortcuts[0]==null)return;
@@ -514,9 +585,9 @@ sealed class TIDDrive : Form {
             string info=mapped!=null?"Диск "+mapped:active!=null?"Подключение…":lastDriveState;
             driveSummary.Text=(kvmHost.Length==0?"Tid Drive":kvmHost)+"  ·  "+info;
             tray.Text=driveSummary.Text.Substring(0,Math.Min(63,driveSummary.Text.Length));
-            driveStart.Enabled=active==null&&!modal&&Dashboard;
-            driveStop.Enabled=active!=null&&!modal;
-            driveOpen.Enabled=mapped!=null;
+            driveStart.Enabled=active==null&&!modal&&!checking&&Dashboard;
+            driveStop.Enabled=(active!=null||wake.Pending)&&!modal;
+            driveOpen.Enabled=HasDrive();
         }
     }
     void Choose(int n){
@@ -536,13 +607,18 @@ sealed class TIDDrive : Form {
                         else key.DeleteValue("Tid Drive",false);
                     }else key.SetValue("RequestOnLaunch",enable?1:0,RegistryValueKind.DWord);
                 }
+                if(n==3&&!enable){
+                    wake.Cancel();wakeTimer.Stop();
+                    if(active==null)lastDriveState="Диск отключён.";
+                }
                 state.Text=n==2?(enable?"Запускать вместе с Windows":"Запускать вручную"):
-                    (enable?"При запуске запросим свайп на KVM":"Запрос только по кнопке «Подключить»");
+                    (enable?"Автоподключение для запомненного ПК":"Подключение только по кнопке");
             }catch{state.Text="Не удалось сохранить настройку Windows.";}
             SyncArt();return;
         }
         if(checking)return;
-        checking=true;probe="checking";SyncArt();
+        checking=true;connect.Enabled=active!=null;
+        probe="checking";state.Text="Проверяем связь с KVM…";SyncArt();
         string line;
         try{
             var p=LoadProfile();
@@ -554,19 +630,23 @@ sealed class TIDDrive : Form {
             await Attest(p,attempt,false);
             if(String.IsNullOrEmpty(answer.mode))throw new InvalidOperationException();
             bool ready=File.Exists(Path.Combine(Root,"rclone.exe"))&&HasDriver();
-            probe=ready&&answer.ek_verified?"ok":"failed";
+            bool mounted=HasDrive();
+            probe=ready&&answer.ek_verified&&answer.mode=="confirm"?(mounted?"ok":"offlineDisk"):"failed";
             line=answer.pending?"Запрос ждёт подтверждения на KVM":!ready?"Guard на связи. Проверьте WinFsp и Tid Drive.":answer.mode=="confirm"?
-                (answer.ek_verified?"TPM подтверждён   ·   "+watch.ElapsedMilliseconds+" мс":"При подключении потребуется проверка TPM"):"Нужно обновить режим входа на KVM";
+                (answer.ek_verified?(mounted?"Диск "+mapped+" подключён":"Диск отключён")+"   ·   TPM подтверждён   ·   "+watch.ElapsedMilliseconds+" мс":"При подключении потребуется проверка TPM"):"Нужно обновить режим входа на KVM";
         }catch(CryptographicException){probe="failed";line="Проверьте ключ устройства в Windows.";}
         catch(InvalidOperationException e){probe="failed";line=e.Message=="Нет свободной буквы для диска."?e.Message:"Guard отклонил запрос. Проверьте привязку.";}
         catch(FileNotFoundException){probe="failed";line="Нет привязки. Вставьте код из Storage.";}
         catch{probe="failed";line="Нет ответа. Проверьте сеть.";}
+        Record(probe=="ok"?DriveEvent.GuardOnlineDiskOn:probe=="offlineDisk"?DriveEvent.GuardOnlineDiskOff:DriveEvent.CheckFailed);
         checking=false;
+        if(IsDisposed)return;
+        connect.Enabled=true;
         if(!IsDisposed&&Dashboard&&selected==0)state.Text=line;
         SyncArt();
     }
     void BindDashboard(){
-        var labels=new[]{"Проверить связь","Права доступа","Автозапуск","Запрос при старте"};
+        var labels=new[]{"Проверить связь","Права доступа","Автозапуск","Автосвязь"};
         for(int i=0;i<4;i++){
             int n=i;
             var b=shortcuts[i]=new ActionKey(30+(i%2)*206,308+(i/2)*54,196,false){Text=labels[i],Glyph=i,Visible=false,AccessibleName=labels[i]};
@@ -608,12 +688,16 @@ sealed class TIDDrive : Form {
         var menu=new ContextMenuStrip{BackColor=Ink,ForeColor=Color.White,ShowImageMargin=false,RenderMode=ToolStripRenderMode.System};
         driveSummary=menu.Items.Add("Tid Drive",null,delegate{Reveal();});
         menu.Items.Add(new ToolStripSeparator());
-        driveOpen=menu.Items.Add("Открыть диск",null,delegate{if(mapped!=null)Process.Start("explorer.exe",mapped+"\\");else Reveal();});
+        driveOpen=menu.Items.Add("Открыть диск",null,delegate{if(HasDrive())Process.Start("explorer.exe",mapped+"\\");else Reveal();});
         menu.Items.Add("Проверить связь",null,async delegate{Reveal();await RunAction(0);});
+        menu.Items.Add("Журнал подключений",null,delegate{
+            try{Process.Start(Path.Combine(Environment.SystemDirectory,"notepad.exe"),"\""+LogPath+"\"");}
+            catch(Exception){Reveal();state.Text="Не удалось открыть журнал.";}
+        });
         menu.Items.Add("Проверить TPM Pluton",null,async delegate{Reveal();await CheckFactory();});
         menu.Items.Add("Права доступа",null,async delegate{Reveal();await RunAction(1);});
         driveStart=menu.Items.Add("Подключить",null,async delegate{Reveal();if(Dashboard&&active==null&&!modal)await Toggle();});
-        driveStop=menu.Items.Add("Отключить",null,delegate{if(!modal){Stop();Reveal();}});
+        driveStop=menu.Items.Add("Отключить",null,delegate{if(!modal){ManualStop();Reveal();}});
         menu.Items.Add("Выйти",null,delegate{Reveal();Close();});
         tray=new NotifyIcon{Icon=Icon,Text="Tid Drive",ContextMenuStrip=menu,Visible=true};
         tray.DoubleClick+=delegate{Reveal();};
@@ -662,7 +746,7 @@ sealed class TIDDrive : Form {
                 profile=LoadProfile();
                 var current=await Request(profile,"preferences",attempt);
                 sheet.Controls[1].Dispose();
-                LabelAt(sheet,"Каждое подключение подтверждается на KVM",74,45,11,false);
+                LabelAt(sheet,current.remembered?"KVM запомнила этот ПК":"Каждое подключение подтверждается на KVM",74,45,11,false);
                 string[] keys={"download","upload","mkdir","delete"};
                 string[] names={"Скачивание файлов","Загрузка файлов","Создание папок","Удаление файлов"};
                 var checks=new CheckBox[4];
@@ -780,7 +864,7 @@ sealed class TIDDrive : Form {
         if(setup){
             bool installed=File.Exists(Target);
             title.Text=installed?"Обновление Tid Drive":"Tid Drive";
-            state.Text="Версия 0.8.4";
+            state.Text="Версия "+Application.ProductVersion;
             details.Visible=true;connect.Width=340;
             details.Click+=delegate{Process.Start("https://github.com/timenti/TID-Guard/releases/tag/v0.8.4");};
             connect.Text=installed?"Обновить":"Установить";
@@ -825,13 +909,27 @@ sealed class TIDDrive : Form {
                 }
             }
         };
+        Record(DriveEvent.Started);
+        wakeTimer.Tick+=RetryAfterWake;
         SystemEvents.SessionSwitch+=OnSwitch;
         SystemEvents.PowerModeChanged+=OnPower;
-        FormClosing+=delegate {Stop();SystemEvents.SessionSwitch-=OnSwitch;SystemEvents.PowerModeChanged-=OnPower;};
-        ResetUI();
-        Shown+=async delegate {
-            if (File.Exists(FileName)) try {if(Option(3))await Toggle();else if(Environment.GetCommandLineArgs().Contains("--tray"))Hide();} catch {state.Text="Не удалось прочитать профиль Windows.\nВыберите «Забыть устройство» для новой привязки.";}
+        FormClosing+=delegate(object sender,FormClosingEventArgs e) {
+            if(e.Cancel)return;
+            quitting=true;wake.Cancel();wakeTimer.Dispose();Record(DriveEvent.Quit);
+            Stop();SystemEvents.SessionSwitch-=OnSwitch;SystemEvents.PowerModeChanged-=OnPower;
         };
+        ResetUI();
+    }
+    async void AutoConnect(){
+        if(quitting||IsDisposed||active!=null)return;
+        try {
+            if(!File.Exists(FileName)){Record(DriveEvent.ProfileMissing);return;}
+            if(!Option(3)){Record(DriveEvent.AutoDisabled);return;}
+            await Toggle(true);
+        }catch {
+            Record(DriveEvent.RequestFailed);
+            if(!IsDisposed)state.Text="Не удалось начать подключение. Проверьте настройки Tid Drive.";
+        }
     }
     async Task Install() {
         if(installing)return;
@@ -948,12 +1046,68 @@ sealed class TIDDrive : Form {
         state.Text=known?"Диск отключён":"Storage → Подключения → Диск в Проводнике\nНажмите «Получить код», затем «Скопировать код».";
     }
     void OnPower(object source,PowerModeChangedEventArgs e) {
-        if(e.Mode==PowerModes.Suspend&&!IsDisposed)BeginInvoke((Action)Stop);
+        if(e.Mode==PowerModes.Suspend)QueueTransition(DriveEvent.Sleep);
+        if(e.Mode==PowerModes.Resume)QueueTransition(DriveEvent.Resume);
     }
     void OnSwitch(object source,SessionSwitchEventArgs e) {
-        if (e.Reason==SessionSwitchReason.SessionLock || e.Reason==SessionSwitchReason.RemoteDisconnect ||
-            e.Reason==SessionSwitchReason.ConsoleDisconnect || e.Reason==SessionSwitchReason.SessionLogoff)
-            BeginInvoke((Action)Stop);
+        if(e.Reason==SessionSwitchReason.SessionLock)QueueTransition(DriveEvent.Locked);
+        else if(e.Reason==SessionSwitchReason.SessionUnlock)QueueTransition(DriveEvent.Unlocked);
+        else if(e.Reason==SessionSwitchReason.RemoteDisconnect || e.Reason==SessionSwitchReason.ConsoleDisconnect ||
+            e.Reason==SessionSwitchReason.SessionLogoff)QueueTransition(DriveEvent.SessionEnded);
+    }
+    void QueueTransition(DriveEvent kind) {
+        try {
+            if(IsHandleCreated&&!IsDisposed)BeginInvoke((Action)delegate{
+                if(quitting||IsDisposed)return;
+                Record(kind);
+                if(kind==DriveEvent.Resume||kind==DriveEvent.Unlocked){
+                    wake.Wake(kind==DriveEvent.Unlocked);
+                    if(wake.Awake&&wake.Pending&&!wakeTimer.Enabled){
+                        Record(DriveEvent.WakeQueued);
+                        wakeTimer.Interval=2000;
+                        wakeTimer.Start();
+                    }
+                    return;
+                }
+                wakeTimer.Stop();
+                if(kind==DriveEvent.SessionEnded)wake.Cancel();
+                else wake.Pause(kind==DriveEvent.Sleep,(mapped!=null||restoring)&&active!=null&&!active.IsCancellationRequested,Option(3));
+                if(active!=null){
+                    stopReason=kind==DriveEvent.Sleep?"Диск отключён на время сна.":
+                        kind==DriveEvent.Locked?"Диск отключён при блокировке Windows.":"Сеанс Windows завершён.";
+                    Stop();
+                }
+            });
+        }catch(InvalidOperationException){/* Window closed while Windows sent the event. */}
+    }
+    async void RetryAfterWake(object sender,EventArgs e) {
+        if(quitting||IsDisposed)return;
+        if(!wake.Take(Option(3)&&File.Exists(FileName),active!=null||checking||modal)){
+            if(!wake.Pending||!wake.Awake){wakeTimer.Stop();Record(DriveEvent.WakeSkipped);}
+            return;
+        }
+        wakeTimer.Stop();
+        await Toggle(true);
+    }
+    void ManualStop(){
+        wake.Cancel();wakeTimer.Stop();
+        Record(DriveEvent.ManualStop);
+        stopReason="Диск отключён.";
+        if(active==null){lastDriveState=stopReason;state.Text=stopReason;SyncArt();}
+        Stop();
+    }
+    // Wi-Fi can take a few seconds to come back. Only retry the status check.
+    static async Task<Reply> InitialStatus(Profile p,string mount,bool afterWake,CancellationToken token){
+        for(int i=0;;i++){
+            token.ThrowIfCancellationRequested();
+            try{return await Request(p,"status",mount);}
+            catch(Exception error){
+                if(!afterWake||i>=2||token.IsCancellationRequested||
+                   !(error is HttpRequestException||error is TaskCanceledException))throw;
+            }
+            Record(DriveEvent.RetryStatus);
+            await Task.Delay((i+1)*2000,token);
+        }
     }
     void Stop() {
         if (active!=null) active.Cancel();
@@ -998,8 +1152,14 @@ sealed class TIDDrive : Form {
     static async void CloseMount(Profile p,string mount) {
         try {await Request(p,"close",mount);} catch (Exception) { /* leases expire independently */ }
     }
-    async Task Toggle() {
-        if (active!=null) {Stop();return;}
+    bool restoring;
+    async Task Toggle(bool afterWake=false) {
+        if (active!=null) {ManualStop();return;}
+        if(checking || !wake.Awake || quitting)return;
+        wake.Cancel();wakeTimer.Stop();
+        if(!afterWake)wake.ResetDelay();
+        if(afterWake&&!File.Exists(FileName))return;
+        stopReason=null;probe="";
         if(art.Expired||expiredScreen){ResetUI();if(!File.Exists(FileName))return;}
         if(!File.Exists(FileName)&&String.IsNullOrWhiteSpace(invite.Text)){state.Text="Сначала вставьте код из Storage.";return;}
         field.Visible=paste.Visible=invite.Visible=remove.Visible=settings.Visible=false;
@@ -1010,17 +1170,27 @@ sealed class TIDDrive : Form {
         remove.Enabled=false;
         connect.Text="Отменить";
         string mount=RandomId(),message="Диск отключён.";
-        Profile p=null;bool fresh=!File.Exists(FileName),paired=false;
+        Profile p=null;bool fresh=!File.Exists(FileName),paired=false,retry=false;
+        restoring=afterWake;
         try {
-            state.Text="Связываемся с Guard…";
+            Record(afterWake?DriveEvent.WakeRequest:DriveEvent.RequestStarted);
+            state.Text=afterWake?"Восстанавливаем связь с KVM…":"Связываемся с Guard…";
             p=fresh?await Pair(mount):LoadProfile();
             kvmHost=new Uri(p.endpoint).IdnHost;
             token.ThrowIfCancellationRequested();
-            var info=await Request(p,"status",mount);
+            var info=await InitialStatus(p,mount,afterWake,token);
+            token.ThrowIfCancellationRequested();
+            var action=DriveWake.ActionFor(afterWake,fresh,info.remembered,info.pending);
+            if(action==null){
+                Record(DriveEvent.TrustRequired);
+                message=info.pending?"На KVM уже есть запрос.":"Выберите «Запомнить ПК» на KVM.";
+                return;
+            }
             if(!fresh&&!info.tpm_required)throw new InvalidOperationException("Подключите ноутбук заново для проверки TPM.");
             if(!fresh&&info.tpm_required){
                 state.Text="Проверяем TPM…";
                 if(!info.ek_verified){
+                    if(afterWake)throw new InvalidOperationException("Откройте Tid Drive для проверки TPM.");
                     state.Text="Подтвердите проверку TPM в Windows.";
                     await Factory(p,mount);
                     token.ThrowIfCancellationRequested();
@@ -1032,12 +1202,16 @@ sealed class TIDDrive : Form {
             if(p.mode!="confirm")throw new InvalidOperationException("Обновите Guard и подтвердите вход на KVM.");
             var deadline=DateTime.UtcNow.AddSeconds(60);
             string expectedCode=null;
+            if(action=="restore")Record(DriveEvent.SilentRestore);
             while (true) {
                 token.ThrowIfCancellationRequested();
-                var result=await Request(p,"open",mount);
+                var result=await Request(p,action,mount);
                 token.ThrowIfCancellationRequested();
+                if(action=="restore"&&(result.wait||!result.remembered))
+                    throw new InvalidOperationException("KVM не разрешила автоподключение.");
                 if(result.expired)throw new TimeoutException();
                 if (!result.wait) break;
+                if(expectedCode==null&&!fresh)Record(DriveEvent.WaitingForApproval);
                 if(result.approval_until>0){
                     long left=Math.Max(0,Math.Min(60,result.approval_until-result.server_time));
                     deadline=DateTime.UtcNow.AddSeconds(left);art.Countdown(left);
@@ -1062,13 +1236,27 @@ sealed class TIDDrive : Form {
             string letter=Letter();
             worker=StartDrive(p,mount,letter);
             for (int i=0;i<80 && !worker.HasExited && !Directory.Exists(letter+"\\");i++) await Task.Delay(250,token);
-            if (worker.HasExited || !Directory.Exists(letter+"\\")) throw new InvalidOperationException("Диск недоступен. Проверьте WinFsp и права в Guard.");
+            token.ThrowIfCancellationRequested();
+            if (worker.HasExited || !Directory.Exists(letter+"\\")) {
+                Record(DriveEvent.WorkerStartFailed);
+                // A network timeout can occur between attestation and the first S3 read.
+                // Check reachability before treating this as a persistent driver error.
+                if(afterWake){
+                    await Request(p,"status",mount);
+                    token.ThrowIfCancellationRequested();
+                }
+                throw new InvalidOperationException("Диск недоступен. Проверьте WinFsp и права в Guard.");
+            }
             connect.Text="Отключить"; title.Text="Диск "+letter;
             state.Text="Диск "+letter+" подключён. Дождитесь окончания копирования перед выходом или блокировкой.";
-            Process.Start("explorer.exe",letter+"\\");
-            mapped=letter;state.Text="Диск подключён";DashboardLayout(true);Hide();
+            mapped=letter;Record(DriveEvent.Mounted);
+            restoring=false;wake.ResetDelay();
+            state.Text="Диск подключён";DashboardLayout(true);Hide();
+            if(!afterWake)try{Process.Start("explorer.exe",letter+"\\");}
+            catch(System.ComponentModel.Win32Exception){Reveal();state.Text="Диск подключён. Откройте его в Проводнике.";}
             while (!worker.HasExited) {
                 await Task.Delay(15000,token);
+                if(!HasDrive()){Record(DriveEvent.DriveMissing);message="Диск недоступен в Windows.";retry=true;break;}
                 Reply status=null;
                 try {status=await Request(p,"status",mount);}
                 catch(Exception error) {
@@ -1076,22 +1264,47 @@ sealed class TIDDrive : Form {
                 }
                 if(status==null){
                     // Retry a read-only heartbeat once. Never replay a mount or a file operation.
+                    Record(DriveEvent.HeartbeatRetry);
                     await Task.Delay(1500,token);
                     if(worker.HasExited || mapped!=letter)break;
                     status=await Request(p,"status",mount);
                 }
                 token.ThrowIfCancellationRequested();
-                if (!status.ek_verified || !status.tpm_verified || status.mode!=p.mode || status.wait) {message="Нужно подтверждение KVM.";break;}
+                if (!status.ek_verified || !status.tpm_verified || status.mode!=p.mode || status.wait) {
+                    if(status.remembered && status.ek_verified && status.tpm_required && !status.wait && status.mode==p.mode){
+                        retry=true;message="Обновляем подключение.";
+                    }else{Record(DriveEvent.ApprovalRequired);message="Проверьте доступ на KVM.";}
+                    break;
+                }
+                if(status.renew&&status.remembered){
+                    await Attest(p,mount,false);
+                    token.ThrowIfCancellationRequested();
+                    Record(DriveEvent.Renewed);
+                }
             }
-        } catch (OperationCanceledException) { message="Подключение остановлено."; }
-          catch (System.ComponentModel.Win32Exception e) { message=e.NativeErrorCode==1223?"Проверка TPM отменена.":"Windows не смогла проверить TPM."; }
-          catch (CryptographicException) { message="Не удалось подтвердить TPM Pluton."; }
-          catch (TimeoutException) { message="Время подтверждения истекло. Повторите запрос."; }
-          catch (InvalidOperationException e) { message=art.Expired?"Время подтверждения истекло. Повторите запрос.":e.Message; }
-          catch (Exception) { message="Не удалось подключиться. Проверьте адрес, сеть и права."; }
+            if(worker.HasExited&&!token.IsCancellationRequested){Record(DriveEvent.WorkerExited);message="Диск отключён. Процесс диска завершился.";retry=true;}
+        } catch (OperationCanceledException) {
+              if(!token.IsCancellationRequested){Record(DriveEvent.RequestTimeout);message="KVM не ответила вовремя.";retry=true;}
+          }
+          catch (HttpRequestException) {Record(DriveEvent.NoResponse);message="Нет связи с KVM. Проверьте сеть.";retry=true;}
+          catch (System.ComponentModel.Win32Exception e) {Record(DriveEvent.RequestFailed);message=e.NativeErrorCode==1223?"Проверка TPM отменена.":"Не удалось запустить компонент Windows."; }
+          catch (CryptographicException) { Record(DriveEvent.TpmFailed);message="Не удалось подтвердить TPM Pluton."; }
+          catch (TimeoutException) { Record(DriveEvent.ApprovalExpired);message="Время подтверждения истекло. Повторите запрос."; }
+          catch (InvalidOperationException e) { Record(DriveEvent.RequestFailed);message=art.Expired?"Время подтверждения истекло. Повторите запрос.":e.Message; }
+          catch (Exception) {Record(DriveEvent.RequestFailed);message="Не удалось подключиться. Проверьте адрес, сеть и права."; }
         finally {
+            restoring=false;
+            if(retry && (afterWake||mapped!=null) && !token.IsCancellationRequested && stopReason==null &&
+                    !quitting && !IsDisposed && wake.Awake && Option(3) && File.Exists(FileName)){
+                wakeTimer.Interval=wake.RetryDelay();
+                wakeTimer.Start();
+                Record(DriveEvent.RetryScheduled);
+                message="Восстанавливаем подключение…";
+            }
+            if(stopReason!=null)message=stopReason;
+            if(mapped!=null)Record(DriveEvent.Disconnected);
             Stop();
-            mapped=null;
+            mapped=null;probe="";
             lastDriveState=message;
             if (worker!=null) {worker.Dispose();worker=null;}
             if (p!=null){
@@ -1100,9 +1313,11 @@ sealed class TIDDrive : Form {
             }
             active.Dispose();
             active=null;
-            if(!IsDisposed){
+            if(!IsDisposed&&!quitting){
                 if(message.StartsWith("Время подтверждения"))ShowExpiry(fresh&&!paired);
                 else {ResetUI();state.Text=message;}
+                if(!afterWake&&!Visible&&!wake.Pending&&stopReason==null&&tray!=null)
+                    tray.ShowBalloonTip(4500,"Tid Drive",message,ToolTipIcon.Info);
             }
         }
     }
@@ -1135,13 +1350,27 @@ sealed class TIDDrive : Form {
         bool first;
         using (var mutex=new Mutex(true,@"Local\TID-Drive-User",out first)) {
             using(var signal=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\TidDriveShow")){
-                if(!first){signal.Set();return 0;}
+                if(!first){if(!args.Contains("--tray"))signal.Set();return 0;}
                 try{SetProcessDpiAwarenessContext(new IntPtr(-4));}catch{}
                 Application.EnableVisualStyles();
                 var form=new TIDDrive();
                 using(var timer=new System.Windows.Forms.Timer{Interval=400}){
                     timer.Tick+=delegate{if(signal.WaitOne(0))form.Reveal();};
-                    timer.Start();Application.Run(form);
+                    timer.Start();
+                    if(!Installer && args.Contains("--tray") && File.Exists(FileName)){
+                        // The startup task may run with SW_HIDE. Start the message pump
+                        // and the drive independently of the first visible window.
+                        form.FormClosed+=delegate{Application.ExitThread();};
+                        var handle=form.Handle;
+                        form.BeginInvoke((Action)delegate{
+                            Record(DriveEvent.TrayReady);
+                            form.AutoConnect();
+                        });
+                        Application.Run();
+                    }else{
+                        if(!Installer)form.Shown+=delegate{form.AutoConnect();};
+                        Application.Run(form);
+                    }
                 }
             }
         }
@@ -1149,6 +1378,7 @@ sealed class TIDDrive : Form {
     }
 }
 
+#endif
 sealed class CodeField : Panel {
     public CodeField(){DoubleBuffered=true;}
     protected override void OnPaint(PaintEventArgs e) {
@@ -1309,6 +1539,9 @@ sealed class DeviceArt : Control {
         string label=timer?String.Format("{0:00}:{1:00}",n/60,n%60):progress>=0?progress+"%":"TID";
         if(timer&&digits.Length>0&&n>0)label=digits;
         string caption=timer?(n==0?"":digits.Length>0?String.Format("{0:00}:{1:00}",n/60,n%60):"ПОДТВЕРЖДЕНИЕ"):progress>=0?"УСТАНОВКА":"D R I V E";
+#if TID_HOST
+        if(!timer&&progress<0)caption="H O S T";
+#endif
         using(var face=new Font("Segoe UI Semibold",timer?25:progress>=0?27:30,GraphicsUnit.Pixel))
         using(var small=new Font("Segoe UI Semibold",9,GraphicsUnit.Pixel))
         using(var align=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center}){
@@ -1392,6 +1625,9 @@ static class OfflineModel {
             };
             web.NewWindowRequested+=delegate(object s,Microsoft.Web.WebView2.Core.CoreWebView2NewWindowRequestedEventArgs e){e.Handled=true;};
             var source=Encoding.UTF8.GetString(Embedded("model.js"));
+#if TID_HOST
+            source="window.tidHost=true;"+source;
+#endif
             string html=@"<!doctype html><meta charset=utf-8><meta http-equiv='Content-Security-Policy' content=""default-src 'none'; script-src 'unsafe-inline';style-src 'unsafe-inline';img-src data:""><style>
 html,body,.tid-cinema{width:100%;height:100%;overflow:hidden;margin:0;background:#000}
 .tid-cinema{touch-action:none;cursor:grab;outline:none}

@@ -274,6 +274,15 @@ def check(root,device=True):
         return [im.tobytes() for im in frames[:3]]
     first,second=preview('123456'),preview('987654')
     assert first[0]!=second[0] and first[1:]==second[1:]
+    def owner_pc(packet):
+        if packet['action']=='show':
+            return dict(ok=True,device=dict(row,state='pending',initial_pair=True,approval_until=time.time()+60),
+                        code='123456',count=1,index=0,request=False)
+        return local(packet)
+    inputs=iter([[(240,140)],[(240,140)],[(42,100),(154,100),(260,100),(290,100)]])
+    device_panel.manage(NS(client=NS(_rpc=owner_pc)),NS(show=render),NS(rearm=lambda:None),c,ui,request_only=True)
+    assert replies==[dict(op='devices',action='approve',id='synthetic',version=7,remember=True)]
+    replies.clear()
     def proposal(packet):
         if packet['action']=='show':
             return dict(ok=True,device=dict(row,approval_until=time.time()+60),code='123456',
@@ -310,12 +319,13 @@ def check(root,device=True):
             if replies:
                 assert replies[0][0]=='volume_rights' and replies[0][1]['volume']==volume
                 assert replies[0][1]['rights']==['delete','mkdir','overwrite','upload']
-    for command in ('disconnect','block','approve','revoke'):
+    for command in ('disconnect','block','approve','revoke','remember','forget_trust'):
         for yes in (True,False):
             calls=[]
             def rpc(cmd,**data):
                 if cmd=='show':
-                    return dict(device=dict(row,state='blocked' if command=='approve' else 'active'),connected=True)
+                    return dict(device=dict(row,state='blocked' if command=='approve' else 'active',
+                                            remembered=command=='forget_trust',can_remember=True),connected=True)
                 calls.append(cmd)
             with patch.object(touch_ui,'choose_row',side_effect=[command,'back']),patch.object(touch_ui,'confirm',return_value=yes):
                 device_panel.client_menu(rpc,row['id'],display,None,c,ui)

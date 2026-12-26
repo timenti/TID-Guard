@@ -170,7 +170,10 @@ class PhysicalBroker:
                     async with self.gateway.http.post(url,headers=cfg.exchange_headers,json=packet,allow_redirects=False) as response:
                         result=await response.json() if response.status==200 else {"ok":False}
                 elif packet == {"op":"desk_notice"} and uid==0:
-                    result = {"ok":True,"notice":self.gateway.visitors.desk_notice()}
+                    feed=self.gateway.lcd_events
+                    result = {"ok":True,"notice":self.gateway.visitors.desk_notice(),
+                              "activity":list(feed.values())}
+                    feed.clear()
                 elif isinstance(packet, dict) and packet.get("op") in ("session", "sessions", "disconnect","disconnect_all"):
                     result = await self.local_session(packet, uid)
                 else:

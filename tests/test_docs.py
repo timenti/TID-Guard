@@ -63,4 +63,4 @@ class Docs(unittest.TestCase):
         rows = [r for r in read(DOCS / "TOOLS.md").splitlines() if r.startswith("| ") and "`" in r]
         commands = {c for r in rows for c in re.findall(r"`([a-z_]+)`", r.split("|")[-2])}
         private = {c for r in rows if r.startswith("| Частная ") for c in re.findall(r"`([a-z_]+)`", r)}
-        self.assertEqual((len(commands), len(commands - private)), (45, 41))
+        self.assertEqual((len(commands), len(commands - private)), (47, 43))

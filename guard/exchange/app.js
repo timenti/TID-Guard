@@ -292,8 +292,8 @@ function hostName(){
 function renderWindowsStatus(){
   const online=livePC().length>0;
   $('windows-status').textContent=online?hostName():'Нет связи с ПК';
-  $('usb-hint').textContent=online?'Выберите диск или откройте все накопители.':'Проверьте питание, USB и запуск Portable KVM в Windows.';
-  $('windows-open').disabled=!online;$('usb-install').hidden=online;
+  $('usb-hint').textContent=online?'Выберите диск или откройте все накопители.':'Проверьте USB и запустите TID Host на подключённом ПК.';
+  $('windows-open').disabled=!online;$('usb-install').hidden=online||!state.owner;
   $('host-connect-button').hidden=!state.owner||online;
   $('windows-hosts').replaceChildren(...livePC().map(v=>{
     const button=actionButton(v.name,()=>openVolume(v.id),{iconName:'drive'});
@@ -1024,7 +1024,7 @@ async function renderDevices(fields,config) {
     const extra=el(old?'div':'details',undefined,'guide');
     if(!old)extra.append(el('summary','Диски и права'));
     if(kind==='windows'&&!old){
-      box.append(note('Нужен Microsoft Pluton на AMD. При привязке подтвердите запрос Windows, затем сверяйте код на KVM.'));
+      box.append(note('Нужен Microsoft Pluton на AMD. Подтвердите проверку Windows и сверьте код на KVM.'));
     }
     const grid=el('div',undefined,'access-grid');extra.append(grid);
     function checks(title,choices,defaults){
@@ -1071,7 +1071,7 @@ async function renderDevices(fields,config) {
     const card=el('article'),description=el('div',undefined,'device-description'),controls=el('div',undefined,'device-actions');
     const status=el('span',row.connected?(row.kind==='phone'?'Недавно активно':'В сети'):names[row.state],'device-status');
     if(row.connected)status.classList.add('online');
-    const mode=row.kind==='phone'?'S3':row.tpm_pinned?(row.ek_verified?'TPM подтверждён':'Проверьте TPM в Tid Drive'):row.state==='active'?'Подключите заново для проверки TPM':'Свайп на KVM';
+    const mode=row.kind==='usb'?'Диск по USB · Права на KVM':row.kind==='phone'?'S3':row.tpm_pinned?(row.ek_verified?(row.remembered?'Автоподключение · TPM':'TPM подтверждён'):'Проверьте TPM в Tid Drive'):row.state==='active'?'Подключите заново для проверки TPM':'Свайп на KVM';
     const title=el('div',undefined,'device-title');title.append(el('strong',row.name),status);
     description.append(title,note([mode,row.ip,row.last_seen?new Date(row.last_seen*1000).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):''].filter(Boolean).join(' · ')));
     const scope=el('details',undefined,'device-scope');
@@ -1088,7 +1088,7 @@ async function renderDevices(fields,config) {
       const act=(label,action)=>button(label,()=>{
         controls.replaceChildren(button('Отмена',paint),button(label+'?',async()=>{await call({action,id:row.id,version:row.version});await reload();}));
       });
-      if(state.owner&&['active','blocked'].includes(row.state))controls.append(button('Настроить',()=>editor(row.kind,row)));
+      if(state.owner&&row.kind!=='usb'&&['active','blocked'].includes(row.state))controls.append(button('Настроить',()=>editor(row.kind,row)));
       if(row.state==='active')controls.append(act('Заблокировать','block'));
       if(row.state==='blocked')controls.append(note('Возобновить на KVM'));
       controls.append(act('Отозвать','revoke'));

@@ -1,6 +1,9 @@
 ﻿[CmdletBinding()]
 param(
     [string]$BundlePath,
+    [object]$UsbDiskProfile,
+    [object]$HostGrant,
+    [scriptblock]$ShowCode,
     [switch]$ConsumeBundle,
     [switch]$NoStart,
     [switch]$NoAutostart,
@@ -28,7 +31,7 @@ function Test-KvmWinFsp {
     return $false
 }
 
-function Get-KvmDependency($Spec, [string]$Name, [string]$Packages, [long]$ProgressSize=0) {
+function Get-KvmDependency($Spec, [string]$Name, [string]$Packages, [long]$ProgressSize=0, [string]$OfflineDirectory=(Join-Path $PSScriptRoot 'packages')) {
     $url = [string](Get-KvmProperty $Spec 'url' '')
     $uri = Assert-KvmHttpsUrl $url
     $expected = ([string](Get-KvmProperty $Spec 'sha256' '')).ToLowerInvariant()
@@ -47,8 +50,12 @@ function Get-KvmDependency($Spec, [string]$Name, [string]$Packages, [long]$Progr
     $partial = $destination + '.partial-' + [Guid]::NewGuid().ToString('N')
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     try {
+        $offline = Join-Path $OfflineDirectory ([IO.Path]::GetFileName($destination))
         $curl = Join-Path $env:WINDIR 'System32\curl.exe'
-        if (Test-Path -LiteralPath $curl) {
+        if ([IO.File]::Exists($offline)) {
+            # Verify the local copy below, just like an HTTPS download.
+            [IO.File]::Copy($offline, $partial, $false)
+        } elseif (Test-Path -LiteralPath $curl) {
             $download = Start-KvmProcess $curl @('--fail', '--location', '--retry', '2', '--connect-timeout', '10', '--max-time', '180', '--proto', '=https', '--proto-redir', '=https', '--silent', '--show-error', '--output', $partial, $url)
             if ($ProgressSize -gt 0) {
                 while (!$download.WaitForExit(220)) {
@@ -188,6 +195,18 @@ if ($SystemPhase) {
 
 Assert-KvmOrdinaryUser
 if (-not [Environment]::Is64BitOperatingSystem) { throw 'This connector package requires 64-bit Windows 10 or later.' }
+if ($null -ne $HostGrant) {
+    if (!$WithMonitors -or !$ShowCode -or $BundlePath -or $UsbDiskProfile -or !(Get-KvmProperty $HostGrant 'host') -or
+        (Get-KvmProperty $HostGrant 'usb_drive') -or (Get-KvmProperty $HostGrant 's3')) { throw 'Invalid host grant.' }
+    $bundle=$HostGrant
+} elseif ($null -ne $UsbDiskProfile) {
+    # TID Host passes the approved USB credential only in memory. A disk-only
+    # connection cannot configure a bridge, export roots or install monitors.
+    if ($WithMonitors -or $BundlePath -or $ConsumeBundle -or (Get-KvmProperty $UsbDiskProfile 'host') -or
+        !$UsbDiskProfile.s3.usb_id -or $UsbDiskProfile.s3.endpoint -cne (Get-KvmUsbEndpoint $UsbDiskProfile) -or
+        !(Get-KvmUsbAdapter (Get-KvmUsbLink $UsbDiskProfile))) { throw 'Invalid local disk profile.' }
+    $bundle = $UsbDiskProfile
+} else {
 if (-not $BundlePath) {
     Add-Type -AssemblyName System.Windows.Forms
     $picker = New-Object Windows.Forms.OpenFileDialog
@@ -201,11 +220,13 @@ if (-not $BundlePath) {
 $BundlePath = [IO.Path]::GetFullPath($BundlePath)
 Assert-KvmNoReparsePath $BundlePath
 $bundle = Read-KvmJson $BundlePath
+}
 Assert-KvmBundle $bundle
 $appRoot = Get-KvmRoot
 Initialize-KvmDirectories $appRoot
 $profilePath = Join-Path $appRoot 'profile.dpapi'
 $oldProfile = if (Test-Path -LiteralPath $profilePath) { Read-KvmProtectedJson $profilePath } else { $null }
+if ($UsbDiskProfile -and $null -ne $oldProfile) { throw 'An existing profile requires the update path.' }
 $devices = @()
 if ($WithMonitors) {
     # Never import a shared S3 key from a USB pairing package.
@@ -214,6 +235,9 @@ if ($WithMonitors) {
         $prior = @($oldProfile.devices | Where-Object { $_.device_id -eq $bundle.device_id })
         if ($prior.Count -eq 1 -and (Get-KvmProperty $prior[0] 's3')) {
             $bundle | Add-Member -NotePropertyName s3 -NotePropertyValue $prior[0].s3
+            if ($HostGrant -and (Get-KvmProperty $prior[0] 'usb_drive')) {
+                $bundle|Add-Member -NotePropertyName usb_drive -NotePropertyValue $prior[0].usb_drive
+            }
         }
     }
 }
@@ -221,7 +245,23 @@ if ($null -ne $oldProfile) { $devices = @($oldProfile.devices | Where-Object { [
 if (@($devices | Where-Object { [string]$_.label -eq [string]$bundle.label }).Count -gt 0) { throw 'Another device already uses this label. Give the new device a unique name in Storage.' }
 $dependencies = Get-KvmProperty $bundle 'dependencies'
 if ($null -eq $dependencies) { throw 'This pairing file has no pinned Windows dependencies.' }
-$hasDrive = ($null -ne (Get-KvmProperty $bundle 's3')) -or @($devices | Where-Object { Get-KvmProperty $_ 's3' }).Count -gt 0
+$pairUsb = !$HostGrant -and !$UsbDiskProfile -and $null -ne (Get-KvmProperty $bundle 'usb_drive')
+if ($pairUsb) {
+    $bundle.PSObject.Properties.Remove('s3')
+    if (@($devices | Where-Object { Get-KvmProperty $_ 's3' }).Count) { throw 'Another KVM drive is configured.' }
+    if ($null -ne $oldProfile) {
+        $prior = @($oldProfile.devices | Where-Object { $_.device_id -eq $bundle.device_id })
+        if ($prior.Count -eq 1 -and (Get-KvmProperty (Get-KvmProperty $prior[0] 's3') 'usb_id') -and
+            $prior[0].usb_drive.certificate -ceq $bundle.usb_drive.certificate) {
+            $bundle | Add-Member -NotePropertyName s3 -NotePropertyValue $prior[0].s3
+            if ($HostGrant -and (Get-KvmProperty $prior[0] 'usb_drive')) {
+                $bundle|Add-Member -NotePropertyName usb_drive -NotePropertyValue $prior[0].usb_drive
+            }
+            $pairUsb = $false
+        }
+    }
+}
+$hasDrive = $pairUsb -or ($null -ne (Get-KvmProperty $bundle 's3')) -or @($devices | Where-Object { Get-KvmProperty $_ 's3' }).Count -gt 0
 $winfspPath = ''
 if ($hasDrive) {
     $rcloneArchive = Get-KvmDependency (Get-KvmProperty $dependencies 'rclone') 'rclone' (Join-Path $appRoot 'packages')
@@ -243,7 +283,7 @@ if ($null -ne $hostConfig) {
         $roots = @(Get-KvmApprovedRoots $mountDrive)
         if ($roots.Count -eq 0) { throw 'No ready local Windows disks can be shared.' }
         $hostConfig | Add-Member -NotePropertyName roots -NotePropertyValue $roots -Force
-    } elseif (@(Get-KvmProperty $hostConfig 'roots' @()).Count -eq 0) { throw 'The host pairing does not approve any Windows disks.' }
+    } elseif (!$HostGrant -and !(Get-KvmProperty $hostConfig "tid_host" $false) -and @(Get-KvmProperty $hostConfig 'roots' @()).Count -eq 0) { throw 'The host pairing does not approve any Windows disks.' }
     foreach ($rootEntry in @($hostConfig.roots)) {
         if (-not [string](Get-KvmProperty $rootEntry 'volumeSerial' '')) { throw 'Each approved Windows root must include its volume identity.' }
         Assert-KvmNoReparsePath ([string]$rootEntry.path)
@@ -256,7 +296,11 @@ if ($null -ne $hostConfig) {
         Add-Type -AssemblyName System.Windows.Forms
         $paths = @($hostConfig.roots | ForEach-Object { $_.path }) -join ', '
         $message = "Allow NanoKVM to access these Windows drives over USB? $paths`nStart at sign-in and extend the NanoKVM HDMI desktop automatically if duplicated?"
-        if ([Windows.Forms.MessageBox]::Show($message, 'NanoKVM', 'OKCancel', 'Question') -ne 'OK') {
+        if ($HostGrant) {
+            # Exact selection confirmed in TID Host, then approved on the device.
+        } elseif ($ShowCode) {
+            & $ShowCode ('ROOTS '+(@($hostConfig.roots|ForEach-Object {$_.path.Substring(0,2)}) -join ' '))
+        } elseif ([Windows.Forms.MessageBox]::Show($message, 'NanoKVM', 'OKCancel', 'Question') -ne 'OK') {
             throw 'Installation cancelled.'
         }
     }
@@ -264,6 +308,11 @@ if ($null -ne $hostConfig) {
     if ($hasDrive) { $excluded += ($mountDrive + '\') }
     $hostConfig | Add-Member -NotePropertyName exclude_paths -NotePropertyValue $excluded -Force
     $hostConfig | Add-Member -NotePropertyName state_directory -NotePropertyValue (Join-Path $appRoot ('runtime\host-' + (Get-KvmStableId ([string]$hostConfig.host_id)))) -Force
+}
+if ($pairUsb) {
+    Connect-KvmUsbDrive $bundle $ShowCode
+    Assert-KvmBundle $bundle
+    if ($ShowCode) { & $ShowCode 'INSTALL' }
 }
 Stop-KvmForInstall $appRoot
 $backup = Join-Path $appRoot ('previous\' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ'))
@@ -321,7 +370,7 @@ try {
         if ($WithMonitors) {
             $elevatedArguments += @('-WithMonitors', '-MonitorTokenFile', $MonitorTokenFile, '-InstallerSid', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
         }
-        $systemProcess = Start-Process -FilePath $powershell -ArgumentList (($elevatedArguments | ForEach-Object { ConvertTo-KvmProcessArgument $_ }) -join ' ') -Verb RunAs -Wait -PassThru
+        $systemProcess = Start-Process -FilePath $powershell -ArgumentList (($elevatedArguments | ForEach-Object { ConvertTo-KvmProcessArgument $_ }) -join ' ') -Verb RunAs -WindowStyle Hidden -Wait -PassThru
         if (-not (Test-Path -LiteralPath $resultPath)) { throw 'Windows did not finish the driver/firewall setup.' }
         $systemResult = Read-KvmJson $resultPath
         if (-not $systemResult.ok) { throw ('Windows setup failed: ' + [string]$systemResult.error) }

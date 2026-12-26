@@ -105,12 +105,15 @@ def directory(desk,display,touch,nav,screen,section='devices'):
             def count(kind):
                 n=sum(1 for r in rows if r['kind']==kind and r['connected'])
                 return str(n)+' в сети' if n else 'Нет активных'
-            group=choose('Доступ к файлам',[('windows','TID Drive','laptop',count('windows')),('phone','Телефоны','phone',count('phone'))])
+            groups=[('windows','TID Drive','laptop',count('windows')),('phone','Телефоны','phone',count('phone'))]
+            if any(r['kind']=='usb' for r in rows):
+                groups.append(('usb','Диск по USB','laptop',count('usb')))
+            group=choose('Доступ к файлам',groups)
             if group=='back':
                 files=False
                 continue
             def clients(saved=False):
-                title='Сохранённые' if saved else ('TID Drive' if group=='windows' else 'Телефоны')
+                title='Сохранённые' if saved else {'windows':'TID Drive','usb':'Диск по USB','phone':'Телефоны'}[group]
                 while True:
                     subset=[r for r in call('directory')['clients'] if r['kind']==group]
                     items=[]
@@ -119,7 +122,7 @@ def directory(desk,display,touch,nav,screen,section='devices'):
                         status='Заблокировано' if r['state']=='blocked' else 'В сети' if r['connected'] else 'Вне сети'
                         if sum(t['name']==r['name'] and bool(t['connected'])==bool(r['connected']) for t in subset)>1:
                             status+=' · '+(r['ip'] if r.get('ip') and r['ip']!='127.0.0.1' and sum(t.get('ip')==r['ip'] for t in subset)==1 else r['id'][-4:])
-                        items.append((r['id'],r['name'],'laptop' if group=='windows' else 'phone',status))
+                        items.append((r['id'],r['name'],'phone' if group=='phone' else 'laptop',status))
                     if not saved and any(not r['connected'] for r in subset):
                         items.append(('saved','Сохранённые','clock','Устройства вне сети'))
                     choice=choose(title,items)
@@ -195,8 +198,14 @@ def client_menu(rpc,selected,display,touch,nav,screen):
         if reply.get('request') or row['state']=='pending':return 'pending'
         active=row['state']=='active'
         actions=[('drives','Диски и права','disk','Доступ по накопителям')]
+        if active and row.get('remembered'):
+            actions.append(('forget_trust','Отключить диск' if reply.get('connected') else 'Убрать автосвязь',
+                            'exit','Далее только со свайпом'))
+        elif active and row.get('can_remember'):
+            actions.append(('remember','Запомнить ПК','laptop','Подключать без свайпа'))
         if reply.get('connected') and row['kind']=='windows':
-            actions.append(('disconnect','Отключить диск','exit','Привязка останется'))
+            if not row.get('remembered'):
+                actions.append(('disconnect','Отключить диск','exit','Привязка останется'))
         actions.extend([('block' if active else 'approve','Заблокировать' if active else 'Разблокировать','ban' if active else 'person','Привязка останется'),
                         ('revoke','Забыть устройство','trash','Удалить привязку')])
         act=choose_row(nav,display,touch,screen,row['name'],actions,position=pos)
@@ -216,8 +225,9 @@ def client_menu(rpc,selected,display,touch,nav,screen):
                 name=next(label for v,label,_ in options if v==key)
                 edit_volume(nav,display,touch,screen,rpc,device,key,name.split(' · ')[-1])
             continue
-        prompt={'block':'Заблокировать?','approve':'Разблокировать?','disconnect':'Отключить диск?','revoke':'Забыть устройство?'}[act]
-        if confirm(nav,display,touch,screen,prompt,row['name'],act=='approve'):
+        prompt={'block':'Заблокировать?','approve':'Разблокировать?','disconnect':'Отключить диск?',
+                'remember':'Подключать без свайпа?','forget_trust':'Отключить автосвязь?','revoke':'Забыть устройство?'}[act]
+        if confirm(nav,display,touch,screen,prompt,row['name'],act in ('approve','remember')):
             rpc(act,id=row['id'],version=row['version'])
             if act=='revoke':return
 
@@ -279,13 +289,19 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False,reque
                 if pending:
                     proposed=change or row
                     purpose='Изменение прав' if change or result.get('editing') else 'Подключение'
-                    icon='laptop' if row['kind']=='windows' else 'phone'
+                    if row.get('initial_pair'):purpose='Автоподключение'
+                    if row['kind']=='usb':purpose='TID Host' if row.get('usb_host') else 'Диск по USB'
+                    icon='phone' if row['kind']=='phone' else 'laptop'
                     if page:
                         heading(screen,d,purpose,row['name'],icon)
-                        if page==1:permission_summary(d,proposed['rights'])
+                        if page==1 and row.get('usb_host'):
+                            text(d,8,90,'Мониторы и диски ПК',300,18,bold=True)
+                        elif page==1:permission_summary(d,proposed['rights'])
                         buttons=[('review_back',BACK,''),
                                  ('volumes',SECONDARY,'Диски'),
                                  ('approve',PRIMARY,'Применить' if change or result.get('editing') else 'Разрешить')]
+                        if row.get('initial_pair'):buttons[-1]=('approve',PRIMARY,'Запомнить ПК')
+                        if row.get('usb_host'):buttons=[b for b in buttons if b[0]!='volumes']
                         if page>1:
                             volume=row['volumes'][page-2]
                             text(d,8,70,'Диск %d / %d'%(page-1,len(row['volumes'])),300,16,GRAY)
@@ -307,7 +323,10 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False,reque
                         buttons=[b for b in buttons if b[0] not in ('storage','next')]
                         text(d,8,22,'Права доступа',205,18,bold=True)
                     text(d,8,65,row['name'],205,20,bold=True)
-                    text(d,8,96,MODES[row['mode']]+'   ·   Права  ›',205,16,GRAY)
+                    if row.get('usb_host'):
+                        buttons=[b for b in buttons if b[0] not in ('edit','page')]
+                        text(d,8,96,'TID Host · USB',205,16,GRAY)
+                    else:text(d,8,96,('Без свайпа' if row.get('remembered') else MODES[row['mode']])+'   ·   Права  ›',205,16,GRAY)
                     if page:
                         d.rectangle((2,44,218,118),fill='black')
                         volume=row['volumes'][page-1]
@@ -327,6 +346,7 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False,reque
                     if end:
                         left=max(0,min(60,int(end-time.time()+.999)))
                         action='Применить' if decision=='approve' and (change or result.get('editing')) else LABELS[decision]
+                        if decision=='approve' and row.get('initial_pair'):action='Запомнить ПК'
                         if decision=='revoke':action='Отказать'
                         return slide_frame(screen,purpose,row['name'],gesture.x,decision=='approve',left,action,icon)
                     return slide_frame(screen,LABELS[decision],row['name'],gesture.x,decision in ('approve','rights'))
@@ -406,6 +426,7 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False,reque
             if decision:
                 if action=='slide':
                     extra=dict(mode=mode,rights=sorted(rights)) if decision=='rights' else {}
+                    if decision=='approve' and row.get('initial_pair'):extra['remember']=True
                     rpc(decision,id=row['id'],version=row['version'],**extra)
                     if request_only or (selected and decision=='revoke'):return
                     editing=False

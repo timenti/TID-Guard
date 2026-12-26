@@ -11,26 +11,27 @@ function TimentiDesktopMonitors({selected, select}) {
   function remember(data) {
     last.current = JSON.stringify(data);
     setInventory(data);
-    select(data.mode);
+    select(data.mode, data.rotation ?? 0, data.projection);
   }
 
   function onOpenChange(open) {
     ++request.current;
     setVisible(open);
     if (open && !pending.current) {
-      setMessage('');
-      setInventory(null);
-      last.current = '';
+      // The server rechecks the revision on selection. Keep the last
+      // confirmed list visible while refreshing it over the video channel.
+      if (last.current !== 'offline') setMessage('');
       void refresh();
     }
   }
 
   Z.useEffect(()=>{
-    if (!visible) return;
     const poll=()=>{
       if (!document.hidden && !pending.current && !loading.current) void refresh();
     };
-    const timer=setInterval(poll,2000);
+    // An MCP switch can change the HDMI orientation with this menu closed.
+    if (!visible && !last.current) poll();
+    const timer=setInterval(poll,visible ? 2000 : 3000);
     document.addEventListener('visibilitychange',poll);
     return ()=>{
       clearInterval(timer);

@@ -15,6 +15,7 @@ jobs:
           sh -n install.sh
           sh -n tid
           node --check demo/device.js
+          node tests/mcp-desktop.mjs
           PYTHONPATH=server python3 -B -m unittest discover -v -s tests
       - run: |
           python3 -m venv "$RUNNER_TEMP/tid-test-env"
@@ -44,6 +45,8 @@ jobs:
         shell: powershell
         run: |
           & windows/Remote-Drive.ps1 -BuildOnly "$env:RUNNER_TEMP/TIDDrive.exe"
+          & tests/drive-wake.ps1 -Executable "$env:RUNNER_TEMP/TIDDrive.exe"
+          & tests/usb-drive.ps1
           & tests/drive-layout.ps1 -Executable "$env:RUNNER_TEMP/TIDDrive.exe"
           $errors = $null
           $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path windows/windows-monitor-agent.ps1),[ref]$null,[ref]$errors)

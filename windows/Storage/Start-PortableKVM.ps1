@@ -24,6 +24,8 @@ $hostProcesses = @{}
 $mountProcess = $null
 $nextMountAttempt = [DateTime]::MinValue
 $mountFailures = 0
+$readProbe = @{}
+$usbDrives = @($profile.devices | Where-Object { Get-KvmProperty (Get-KvmProperty $_ 's3') 'usb_id' })
 $nextHostAttempt = @{}
 $stopPath = Join-Path $appRoot 'runtime\stop.request'
 $openPath = Join-Path $appRoot 'runtime\open-storage.request'
@@ -67,10 +69,27 @@ try {
             Start-Sleep -Seconds 2
             continue
         }
-        if (!$hasDrive) {
+        if ($usbDrives.Count -and !(Get-KvmUsbAdapter (Get-KvmUsbLink $usbDrives[0]))) {
+            $readProbe.worker = -1
+            $state.phase = 'usb-disconnected'
+            $state.detail = ''
+            $nextMountAttempt = [DateTime]::MinValue
+            if ($mountProcess -and !$mountProcess.HasExited) {
+                if (Stop-KvmMountIfIdle $profile $state.mount.process) {
+                    $mountProcess = $null
+                    $state.mount = $null
+                } else {
+                    $state.mount.status = 'draining'
+                    $state.detail = 'Pending writes retained until the same KVM reconnects.'
+                }
+            } else { $state.mount = $null }
+        } elseif (!$hasDrive) {
             $state.phase = 'host-only'
             $state.mount = $null
         } elseif ($null -eq $mountProcess -or $mountProcess.HasExited) {
+            $readProbe.worker = -1
+            $state.phase = 'retrying'
+            if ($state.mount) { $state.mount.status = 'stopped' }
             if ([DateTime]::UtcNow -ge $nextMountAttempt) {
                 try {
                     $profile.drive = Get-KvmDriveLetter ([string]$profile.drive)
@@ -89,9 +108,16 @@ try {
                 }
             }
         } else {
-            $driveReady = Test-Path -LiteralPath ([string]$profile.drive + '\')
-            if ($driveReady) {
-                $state.phase = 'running'; $state.mount.status = 'mounted'; $mountFailures = 0
+            $state.mount.status = Get-KvmRootStatus $readProbe ([string]$profile.drive + '\') $mountProcess.Id
+            if ($state.mount.status -ne 'mounted') {
+                $state.phase = 'connecting'
+                $state.detail = ''
+                if ($state.mount.status -in @('timeout','unavailable')) {
+                    $state.phase = 'retrying'
+                    $state.detail = 'Cannot read the drive root. Retrying without disconnecting the USB bridge.'
+                }
+            } else {
+                $state.phase = 'running'; $state.detail = ''; $mountFailures = 0
                 if ($OpenExplorer -and $profile.drive) { Start-Process explorer.exe -ArgumentList ([string]$profile.drive + '\'); $OpenExplorer = $false }
                 if ($OpenStorage -or (Test-Path -LiteralPath $openPath)) {
                     $storageApp = Join-Path $appRoot 'bin\StorageApp.exe'
@@ -107,7 +133,7 @@ try {
         $hostStates = @()
         foreach ($device in @($profile.devices)) {
             $hostConfig = Get-KvmProperty $device 'host'
-            if ($null -eq $hostConfig) { continue }
+            if ($null -eq $hostConfig -or @(Get-KvmProperty $hostConfig "roots").Count -eq 0) { continue }
             $hostId = [string]$hostConfig.host_id
             $hostProcess = $hostProcesses[$hostId]
             $adapter = Get-KvmUsbAdapter $hostConfig

@@ -38,6 +38,16 @@
 !/tests/
 !/tests/hotkeys.mjs
 !/tests/explorer.cjs
+!/tests/drive-wake.ps1
+!/tests/usb-drive.ps1
+!/tests/host-layout.ps1
+!/tests/mcp-desktop.mjs
+!/tools/mcp-desktop.mjs
+!/tests/monitor-lifecycle.ps1
+!/tests/monitor-upgrade.ps1
+!/tools/host_iso.py
+!/tools/host_usb.py
+!/tools/install_host_media.sh
 !/tests/test_*.py
 !/demo/
 !/demo/index.html
