@@ -13,8 +13,8 @@ from release_public import PUBLIC
 from release_signature import SIGNATURE
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 from tools.build_update import release,helper
-TAG='v0.9.5'
-CURRENT='v0.9.4'
+TAG='v0.9.6'
+CURRENT='v0.9.5'
 def entry():
     return dict(tag_name=TAG,draft=False,prerelease=False,html_url=client.WEB+'tag/'+TAG,assets=[
         dict(name=name,state='uploaded',browser_download_url=client.WEB+'download/'+TAG+'/'+name)
@@ -525,6 +525,32 @@ class LcdStart(unittest.TestCase):
             self.s.release()
         self.assertEqual([x.args for x in self.os.kill.call_args_list],[(12,3),(12,2)])
         self.assertFalse(self.s.owner.exists())
+
+    def test_only_host_shutdown_covers_stock(self):
+        for state in ('running','degraded','starting','stopping'):
+            with self.subTest(state=state):
+                self._boot()
+                self.s.owner.write_text('12 start')
+                self.s.subprocess.run.return_value.stdout=state+'\n'
+                self.os.kill.reset_mock()
+                self.paused=True
+                self.s.release()
+                self.assertEqual(self.s.POWER.read_text(),'4' if state=='stopping' else '0')
+                self.assertFalse(self.s.owner.exists())
+                self.assertEqual([x.args for x in self.os.kill.call_args_list],
+                                 [(12,2)] if state=='stopping' else [(12,3),(12,2)])
+                self.assertFalse(self.paused)
+
+    def test_shutdown_unknown_state_and_isolation_keep_light(self):
+        import subprocess
+        self._boot()
+        self.s.ISOLATION.write_bytes(b'closed')
+        self.assertFalse(self.s.shutdown_cover())
+        self.s.subprocess.run.assert_not_called()
+        self._boot()
+        self.s.subprocess.run.side_effect=subprocess.TimeoutExpired('state',.6)
+        self.assertFalse(self.s.shutdown_cover())
+        self.assertEqual(self.s.POWER.read_text(),'0')
 
     def test_native_exit_and_failure(self):
         for result in ('success','exit-code'):

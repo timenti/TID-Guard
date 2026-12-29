@@ -162,6 +162,22 @@ def cover_start():
         reveal('startup-error')
         return False
 
+def shutdown_cover():
+    # ExecStopPost is also used for a deliberate return to the vendor UI.
+    # Only a committed host shutdown may blank it without a restore timer.
+    if not os.environ.get('INVOCATION_ID'):return False
+    try:
+        if ISOLATION.read_bytes()!=b'local-open-v1\n':return False
+        state=subprocess.run(['systemctl','is-system-running'],stdout=subprocess.PIPE,
+                             text=True,timeout=.6).stdout.strip()
+        if state!='stopping' or POWER.read_text().strip()!='0':return False
+        POWER.write_text('4')
+        if POWER.read_text().strip()!='4':return False
+        print('TID display covered for shutdown',flush=True)
+        return True
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return False
+
 def release():
     reveal('stopped')
     if not owner.exists():return
@@ -170,6 +186,12 @@ def release():
     try:
         if identity(pid)[0]==started:
             if _reserve(pid,started):
+                owner.unlink(missing_ok=True)
+                return
+            if shutdown_cover():
+                # Return the paused process to its own stopping unit without
+                # forcing kvmcomm to spawn a fresh menu on the way down.
+                signal_ui(pid,started,signal.SIGCONT)
                 owner.unlink(missing_ok=True)
                 return
             # Recreate just the display to discard queued events before returning to stock.

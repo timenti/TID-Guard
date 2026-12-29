@@ -196,12 +196,14 @@ def read_home(nav,touch,timeout,feed):
     if feed.socket in ready:feed.drain(time.monotonic())
     return nav.read(touch,0) if touch.fd in ready or any(fd in ready for fd in nav.fds) else ([],[])
 
+BOOT_COVER=Path('/run/tid-panel-boot-cover')
+
 def first_light():
-    # Delay one physical refresh after the complete framebuffer write.
-    if Path('/run/tid-panel-boot-cover').is_file():
-        from screen import reveal
-        time.sleep(.06)
-        reveal()
+    if not BOOT_COVER.is_file():return False
+    from screen import reveal
+    time.sleep(.06)
+    reveal()
+    return not BOOT_COVER.exists()
 
 def startup_touch(display):
     """Only before the clock. Never retry a gesture, approval or input session."""
@@ -360,9 +362,7 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
     flow=navigation(nav)
     flow.clear()
     animation=0
-    first_frame=True
     def present(now,change=None):
-        nonlocal first_frame
         if update_stage:image=progress.frame(update_stage,now,cfg['icons'])
         elif splashing:
             image=progress.splash(now-started)
@@ -385,9 +385,6 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
         if just_icon:
             if previous!=image:display.show_icon(image,previous)
         else:display.show(image)
-        if first_frame:
-            first_light()
-            first_frame=False
         # Signal readiness once per transition, after writing the full
         # verification frame. No persistent state or writes on idle ticks.
         if change is not None and update_stage==('verifying',RELEASE):
@@ -409,6 +406,7 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
     refresh=0
     web=0
     wake=0
+    cold=False
     started=until=0.
     if sleeping:
         from preferences import _time_allowed
@@ -423,11 +421,16 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
             initial=progress.frame(stage,time.monotonic(),cfg['icons'])
         elif opening and cfg['icons']:
             initial=progress.splash(0.)
-            started=time.monotonic()
-            until=started+STARTUP_SECONDS
         else:
             initial=clock(minute,0,0,0)
         display.show(initial)
+        # Light the actual first frame before the first potentially slow RPC.
+        # Only a cold, uncovered splash can outlive a temporarily offline desk.
+        cold=first_light()
+        if opening and not stage and cfg['icons']:
+            started=time.monotonic()
+            until=started+STARTUP_SECONDS
+            if cold:print('TID boot splash visible',flush=True)
         if not (stage or until):
             # A first-boot update is healthy only after the actual clock frame.
             try:trial.replace(trial.with_suffix('.frame'))
@@ -525,7 +528,7 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
         show_clock=sleeping and not desk.card
         update_idle.report(now,bool(show_clock and not desk.log and not count and not tx and not desk.offline))
         update_stage=progress.observe(now) if show_clock and not desk.log else None
-        if not show_clock or desk.log or update_stage or desk.offline or count or tx:
+        if not show_clock or desk.log or update_stage or (desk.offline and not cold) or count or tx:
             until=0.
         splashing=now<until
         moving=splashing or bool(update_stage and cfg['icons'])
@@ -557,7 +560,7 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
                 blend=bool(cfg['transition'] and last and (desk.card or old_card) and not desk.urgent()
                            and not (old_card and last[1][0] in (0,3)))
                 if last==('splash',) or (last and last[0]=='update' and last[1][0] in ('installed','failed')):
-                    blend=bool(cfg['transition'] and view[0]=='clock' and not (count or tx or desk.offline))
+                    blend=bool(cfg['transition'] and view[0]=='clock' and not (count or tx or (desk.offline and not cold)))
                     if blend:
                         # Fade through black even if a slow first poll skipped
                         # the tail of the animation. No extra presented frame.
