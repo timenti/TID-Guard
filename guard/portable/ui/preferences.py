@@ -1,5 +1,6 @@
 """Local panel preferences. Never edits the vendor's recovery or access settings."""
 import json,os,tempfile,time
+from functools import lru_cache
 from pathlib import Path
 from tid_ui import header,label,group,rule,put,arrow,toggle,WHITE,MUTED,BACK
 from lcd_engine import bar_segment
@@ -121,7 +122,7 @@ SECURITY=[('guests','Вход и права гостей','people'),
           ('storage','Доступ к дискам','devices'),
           ('sessions','Активные сеансы','sessions')]
 
-RELEASE='v0.9.3'
+RELEASE='v0.9.4'
 UPDATER=Path('/usr/local/libexec/tid-release.pyz')
 def updates_module():
     if not UPDATER.is_file() or UPDATER.is_symlink():return None
@@ -132,6 +133,27 @@ def updates_module():
     import tid_update_ui
     tid_update_ui.install_icon()
     return tid_update_ui
+
+@lru_cache(maxsize=1)
+def _ribbon():
+    # One cross-section per quarter pixel of spread. Interpolating this small
+    # table avoids line joints, flicker and a supersampled full-screen redraw.
+    from math import exp
+    from PIL import Image
+    profile=Image.new('L',(97,544))
+    levels=(63,96,152,247,187,115,82,55)
+    for x in range(profile.width):
+        for i,peak in enumerate(levels):
+            y=272+x*(i-3.5)/3.5
+            for j in range(int(y)-7,int(y)+8):
+                gray=round(peak*exp(-((j-y)**2)/(10 if i==3 else 6)))
+                if gray:profile.putpixel((x,j),max(gray,profile.getpixel((x,j))))
+    def fade(x):
+        t=max(0.,min(1.,(x-55)/36))
+        return round(255*t*t*(3-2*t))
+    row=bytes(map(fade,range(92)))
+    return profile,Image.frombytes('L',(92,88),row*88)
+
 
 # This renderer lives in the signed panel, including on devices that keep the
 # original updater. It only observes the existing status file. The manager
@@ -177,7 +199,7 @@ class UpdateView:
     def _wordmark():
         # Guard's tid-shell.js home() on the 320 x 172 display. Render the
         # vector mark once, including the open stem on D and its cubic curves.
-        from PIL import Image,ImageDraw,ImageFilter
+        from PIL import Image,ImageDraw
         mask=Image.new('L',(800,288))
         pen=ImageDraw.Draw(mask)
         def poly(points):
@@ -196,30 +218,52 @@ class UpdateView:
              bezier((90,18),(90,11),(86,8),(79,8))+[(58,8)])
         glyph=Image.new('L',(320,172))
         glyph.paste(mask.resize((124,45),Image.Resampling.LANCZOS),(98,54))
-        glow=glyph.filter(ImageFilter.GaussianBlur(6))
         face=Image.new('RGB',glyph.size)
-        face.paste('#737e93',mask=glow)
-        face.paste('#f2f6ff',mask=glyph)
+        face.paste('#f6f8fc',mask=glyph)
         return face
 
+    # Render only the margins. The field behind the wordmark stays RGB zero.
+    # Shared by the foreground launcher, the updater and the artwork exporter.
+    period=4.
     @staticmethod
-    def _waves(frame,now):
-        from math import sin,cos
-        from PIL import Image,ImageDraw,ImageChops
-        # Only the two edges move. Fade out before reaching the mark.
-        for left in (0,220):
-            strip=Image.new('L',(300,312))
-            d=ImageDraw.Draw(strip)
-            xvals=[(x*3,2.25*(x+left)) for x in range(0,105,4)]
-            for i in range(-8,9):
-                pts=[(x,round(153+4/3*(8*i+25*sin(u/86+now*1.6+i*.16)+
-                      13*cos(u/49-now*.95-i*.08)))) for x,u in xvals]
-                d.line(pts,fill=round(255*(.55-.035*abs(i))),width=2)
-            mask=strip.resize((100,104),Image.Resampling.LANCZOS)
-            ramp=Image.frombytes('L',(100,1),bytes(
-                max(0,min(255,round(255*(99-(99-x if left else x))/33))) for x in range(100)))
-            mask=ImageChops.multiply(mask,ramp.resize(mask.size,Image.Resampling.NEAREST))
-            frame.paste('#bbcbE3',(left,25,left+100,129),mask)
+    def _waves(frame,now,center=76):
+        from math import sin,cos,tau
+        from PIL import Image
+        profile,fade=_ribbon()
+        phase=tau*(now%UpdateView.period)/UpdateView.period
+        for right in (False,True):
+            # One moving spine with a strictly positive width. The strands
+            # never cross, even when the two sides change direction.
+            mesh=[]
+            angle=phase+(.72 if right else 0)
+            for x in range(0,93,2):
+                t=x/92
+                a=5.1*t-angle
+                spine=sin(a)*14+cos(3.2*t+angle)*4
+                width=13+6*cos(a-1.6)+1.5*sin(4*t+2*angle)
+                u=width*4+.5
+                v=272.5-176+(4 if right else -4)*spine
+                if x:
+                    mesh.append(((x-2,0,x,88),(px,py,px,py+352,u,v+352,u,v)))
+                px,py=u,v
+            mask=profile.transform((92,88),Image.Transform.MESH,mesh,Image.Resampling.BILINEAR)
+            mask.paste(0,mask=fade)
+            if right:mask=mask.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            x=228 if right else 0
+            frame.paste('#e6efff',(x,center-44,x+92,center+44),mask)
+
+    def splash(self,now,service=False):
+        # The service artwork is export-only. It must not be inferred from
+        # connectivity, failed startup or an update error.
+        if self.logo is None:self.logo=self._wordmark()
+        center=60 if service else 86
+        frame=self.logo.crop((0,76-center,320,248-center))
+        self._waves(frame,now,center)
+        if service:
+            from lcd_ink import pen
+            from lcd_engine import face
+            label(pen(frame),face,160,127,'Сервисный режим',294,27,True,'#ffffff','m')
+        return frame
 
     def frame(self,stage,now,animate):
         from PIL import ImageDraw

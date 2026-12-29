@@ -13,8 +13,8 @@ from release_public import PUBLIC
 from release_signature import SIGNATURE
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 from tools.build_update import release,helper
-TAG='v0.9.3'
-CURRENT='v0.9.2'
+TAG='v0.9.4'
+CURRENT='v0.9.3'
 def entry():
     return dict(tag_name=TAG,draft=False,prerelease=False,html_url=client.WEB+'tag/'+TAG,assets=[
         dict(name=name,state='uploaded',browser_download_url=client.WEB+'download/'+TAG+'/'+name)
@@ -126,6 +126,29 @@ class ClockTests(unittest.TestCase):
         with patch.dict(sys.modules,{'panel':unittest.mock.Mock(),'tid_ui':unittest.mock.Mock(),
                     'lcd_engine':unittest.mock.Mock(),'touch_ui':unittest.mock.Mock()}):
             exec(compile(data['guard/panel/preferences.py'],'preferences.py','exec'),cls.p.__dict__)
+    def test_panel_intro_loop(self):
+        from PIL import ImageChops
+        view=self.p.UpdateView(None)
+        first=view.splash(0)
+        self.assertEqual(first.size,(320,172))
+        self.assertEqual(first,view.splash(view.period))
+        self.assertNotEqual(first,view.splash(.5))
+        self.assertIsNone(first.crop((0,0,320,42)).getbbox())
+        self.assertIsNone(first.crop((0,130,320,172)).getbbox())
+        frames=set()
+        mark=(92,0,228,172)
+        prev=None
+        for i in range(round(60*view.period)):
+            current=view.splash(i/60)
+            self.assertEqual(current.crop(mark),first.crop(mark))
+            self.assertTrue(current.crop((0,0,92,172)).getbbox())
+            self.assertTrue(current.crop((228,0,320,172)).getbbox())
+            frames.add(r.digest(current.tobytes()))
+            if prev is not None:
+                self.assertIsNotNone(ImageChops.difference(prev,current).getbbox())
+            prev=current
+        self.assertEqual(len(frames),240)
+
     def test_update_overlay_with_original_loader(self):
         from types import SimpleNamespace
         import time

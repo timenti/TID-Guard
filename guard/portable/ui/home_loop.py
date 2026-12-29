@@ -12,6 +12,8 @@ from panel import Gesture
 MENU_IDLE=4.8  # Leave a little headroom for drawing before the five-second mark.
 JOURNAL_IDLE=60
 WEB_INTERVAL=.19
+STARTUP_SECONDS=1.6
+_first_open=True
 
 
 @lru_cache(maxsize=1)
@@ -233,6 +235,9 @@ def startup_touch(display):
     raise ApprovalError('uncertain_touch_state')
 
 def choose(focus,desk,sleeping=False):
+    # A resumed desktop (USR), child app or ReturnHome is not a new launch.
+    global _first_open
+    launch,_first_open=_first_open and sleeping,False
     display=touch=None
     try:
         display=Framebuffer()
@@ -250,10 +255,10 @@ def choose(focus,desk,sleeping=False):
                 return desk.urgent()
             nav.pending_alert=pending
             while True:
-                try:return run(focus,desk,nav,display,touch,sleeping)
+                try:return run(focus,desk,nav,display,touch,sleeping,launch=launch)
                 except ReturnHome:
                     touch.rearm()
-                    focus,sleeping=-1,False
+                    focus,sleeping,launch=-1,False,False
     finally:
         if touch:touch.close()
         if display:display.close()
@@ -282,7 +287,7 @@ class UpdateIdle:
         self.clear,self.last=clear,now
 
 
-def run(focus,desk,nav,display,touch,sleeping):
+def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
     from touch_ui import Timeline
     from guard_history import FILE
     from panel import Screen,wrap
@@ -349,6 +354,12 @@ def run(focus,desk,nav,display,touch,sleeping):
     animation=0
     def present(now,change=None):
         if update_stage:image=progress.frame(update_stage,now,cfg['icons'])
+        elif splashing:
+            image=progress.splash(now-started)
+            if cfg['transition'] and until-now<fade.duration:
+                from lcd_engine import eased
+                gain=eased((until-now)/fade.duration)
+                image=image.point([round(i*gain) for i in range(256)]*3)
         else:image=clock(minute,count,devices,tx) if show_clock else desk.paint(focus)
         if home_visible:
             indicator.paint(image)
@@ -379,17 +390,29 @@ def run(focus,desk,nav,display,touch,sleeping):
     refresh=0
     web=0
     wake=0
+    started=until=0.
     if sleeping:
-        # A fresh Desk has no cached account or device state. Draw the clock
-        # before any local RPC, then refresh just the badges after the poll.
+        from preferences import _time_allowed
+        # Paint before the first local RPC. No sleeps, no extra render loop.
         nav.last-=idle
         minute=int(time.time()//60)
-        initial=clock(minute,0,0,0)
-        display.show(initial)
-        # A first-boot update is healthy only after the actual clock frame.
         trial=Path('/run/tid-panel/wlan-r265d1.trial')
-        try:trial.replace(trial.with_suffix('.frame'))
-        except OSError:pass
+        opening=(launch and not desk.card and not desk.log and not trial.exists()
+                 and _time_allowed())
+        stage=progress.observe(time.monotonic()) if opening else None
+        if stage:
+            initial=progress.frame(stage,time.monotonic(),cfg['icons'])
+        elif opening and cfg['icons']:
+            initial=progress.splash(0.)
+            started=time.monotonic()
+            until=started+STARTUP_SECONDS
+        else:
+            initial=clock(minute,0,0,0)
+        display.show(initial)
+        if not (stage or until):
+            # A first-boot update is healthy only after the actual clock frame.
+            try:trial.replace(trial.with_suffix('.frame'))
+            except OSError:pass
         fade.frame(initial,time.monotonic(),False)
     while True:
         now=time.monotonic()
@@ -483,7 +506,10 @@ def run(focus,desk,nav,display,touch,sleeping):
         show_clock=sleeping and not desk.card
         update_idle.report(now,bool(show_clock and not desk.log and not count and not tx and not desk.offline))
         update_stage=progress.observe(now) if show_clock and not desk.log else None
-        moving=bool(update_stage and progress.active and cfg['icons'])
+        if not show_clock or desk.log or update_stage or desk.offline or count or tx:
+            until=0.
+        splashing=now<until
+        moving=splashing or bool(update_stage and progress.active and cfg['icons'])
         home_visible=not (show_clock or desk.card or desk.log)
         if not home_visible:indicator.poll=0
         changed=home_visible and indicator.update(now,lcd_route.read_route,cfg['icons'])
@@ -492,6 +518,7 @@ def run(focus,desk,nav,display,touch,sleeping):
             home_refresh=now+3
         view=('clock',minute,count,devices,tx) if show_clock else desk.view()
         if update_stage:view=('update',update_stage)
+        elif splashing:view=('splash',)
         buttons=desk.buttons()
         if view!=last:
             leave.reset()
@@ -510,8 +537,16 @@ def run(focus,desk,nav,display,touch,sleeping):
                 # Never cross-fade a confirmation or a view from another menu.
                 blend=bool(cfg['transition'] and last and (desk.card or old_card) and not desk.urgent()
                            and not (old_card and last[1][0] in (0,3)))
+                if last==('splash',):
+                    blend=bool(cfg['transition'] and view[0]=='clock' and not (count or tx or desk.offline))
+                    if blend:
+                        # Fade through black even if a slow first poll skipped
+                        # the tail of the animation. No extra presented frame.
+                        from PIL import Image
+                        fade.frame(Image.new('RGB',fade.last.size),now,False)
                 animation=present(now,blend)
-            touch.rearm()
+            # Do not discard a wake event that arrived during the first poll.
+            if not splashing:touch.rearm()
             now=time.monotonic()
             delay=fade.duration if fade.source is not None else 0 if show_clock else .16 if desk.card else .05
             nav.reset(view,now,max(0,focus),focus>=0,delay)
@@ -557,7 +592,7 @@ def run(focus,desk,nav,display,touch,sleeping):
         if show_clock:
             from clockface import layout
             hit=next(((x,y) for kind,x,y,_ in events if kind=='down'),None)
-            if not update_stage and hit and 4<=hit[1]<=36:
+            if not update_stage and not splashing and hit and 4<=hit[1]<=36:
                 for i,(x,w) in enumerate(layout(count,devices,tx)):
                     if w and x<=hit[0]<x+w:
                         if i==0:
