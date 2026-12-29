@@ -13,8 +13,8 @@ from release_public import PUBLIC
 from release_signature import SIGNATURE
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 from tools.build_update import release,helper
-TAG='v0.9.6'
-CURRENT='v0.9.5'
+TAG='v0.9.7'
+CURRENT='v0.9.6'
 def entry():
     return dict(tag_name=TAG,draft=False,prerelease=False,html_url=client.WEB+'tag/'+TAG,assets=[
         dict(name=name,state='uploaded',browser_download_url=client.WEB+'download/'+TAG+'/'+name)
@@ -68,7 +68,7 @@ class Releases(unittest.TestCase):
             sig.chmod(0o600)
             self.assertEqual(m.local_release(CURRENT),(TAG,self.raw,sig.read_bytes()))
             self.assertIsNone(m.local_release(TAG))
-            self.assertIsNone(m.local_release('v0.9.6'))
+            self.assertIsNone(m.local_release('v0.9.8'))
             with patch.object(m,'report') as report,patch.object(m,'installed',return_value=CURRENT),patch.object(m.tx,'usr_open'),patch.object(m.client,'latest',side_effect=AssertionError):
                 m.run('check','',None)
                 report.assert_called_with('available',TAG)
@@ -417,6 +417,59 @@ class LcdStart(unittest.TestCase):
                     self.s.display_wait(.13)
             self.assertEqual(self.s.POWER.read_text(),'0')
             self.assertFalse(marker.exists())
+
+    def _early(self):
+        self._boot().write_bytes(b'0')
+        (self.s.RUN/'tid-usr').mkdir()
+        (self.s.RUN/'tid-usr/permit').touch()
+        self.s.FRAME.write_text('fb_jd9853')
+
+    def test_require_complete_desk(self):
+        self._early()
+        self.os.listdir.return_value=['0','1','2','3']
+        self.os.readlink.side_effect=lambda name:('/dev/fb0' if name[-1]=='3' else '/dev/input/event'+name[-1])
+        def probe(line):
+            with patch('builtins.open',side_effect=[io.BytesIO(b'line /dev/fb0\n'),io.BytesIO(line)]):
+                return self.s._desk_ready(12)
+        self.assertTrue(probe(b' gpio-98 ( |LinuxKeyMonitor3 ) in  hi\n'))
+        self.assertFalse(probe(b' gpio-98 ( |LinuxKeyMonitor3 ) in  lo\n'))
+        self.os.listdir.return_value=['0','2','3']
+        self.assertFalse(probe(b' gpio-98 ( |LinuxKeyMonitor3 ) in  hi\n'))
+
+    def test_early_enter(self):
+        from unittest.mock import Mock
+        self._early()
+        app=Mock()
+        app.main.return_value=0
+        with patch.object(sys,'argv',[]),patch.object(self.s,'_desk_ready',return_value=True):
+            with self.assertRaises(SystemExit) as result:self.s.take_display(app)
+        self.assertEqual(result.exception.code,0)
+        self.assertLess(self.now,.4)
+        self.assertTrue(self.paused and self.s.owner.exists())
+        self.os.execv.assert_not_called()
+        app.main.assert_called_once_with()
+
+    def test_early_failure_releases(self):
+        from unittest.mock import Mock
+        self._early()
+        app=Mock()
+        app.main.side_effect=RuntimeError('app failure')
+        with patch.object(sys,'argv',[]),patch.object(self.s,'_desk_ready',return_value=True):
+            with self.assertRaisesRegex(RuntimeError,'app failure'):self.s.take_display(app)
+        self.assertFalse(self.paused or self.s.owner.exists())
+
+    def test_uncertain_desk_waits(self):
+        self._early()
+        with patch.object(self.s,'_desk_ready',return_value=False):
+            self.s.ready_display(True)
+        self.assertGreaterEqual(self.now,3)
+
+    def test_prepared_without_permission_uses_normal_path(self):
+        self._early()
+        (self.s.RUN/'tid-usr/permit').unlink()
+        self.s.take_display(object())
+        self.assertGreaterEqual(self.now,3)
+        self.os.execv.assert_called_once()
 
     def _handoff(self):
         target=self.s.owner.parent

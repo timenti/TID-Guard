@@ -198,6 +198,20 @@ def read_home(nav,touch,timeout,feed):
 
 BOOT_COVER=Path('/run/tid-panel-boot-cover')
 
+_prepared_view=None
+
+def prepare_boot():
+    # Pure imports and CPU work during the driver's start. Use the same
+    # renderer for the first frame and its continuation in the normal loop.
+    global _prepared_view
+    from preferences import UpdateView
+    from hardware import encode_physical
+    import wifi_panel,home25,lcd_route
+    view=UpdateView(None)
+    initial=view.splash(0.)
+    encode_physical(initial,16)
+    _prepared_view=view,initial
+
 def first_light():
     if not BOOT_COVER.is_file():return False
     from screen import reveal
@@ -305,7 +319,14 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
     try:maintenance=updates_module()
     except Exception:maintenance=None
     from preferences import UpdateView
-    progress=UpdateView(maintenance)
+    global _prepared_view
+    prepared,_prepared_view=_prepared_view,None
+    if launch and prepared is not None:
+        progress,prepared_image=prepared
+        progress.module=maintenance
+    else:
+        progress=UpdateView(maintenance)
+        prepared_image=None
     update_idle=UpdateIdle(maintenance,RELEASE,UPDATER)
     update_idle.report(time.monotonic(),False)
     import lcd_route
@@ -420,7 +441,7 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
         if stage:
             initial=progress.frame(stage,time.monotonic(),cfg['icons'])
         elif opening and cfg['icons']:
-            initial=progress.splash(0.)
+            initial=prepared_image if prepared_image is not None else progress.splash(0.)
         else:
             initial=clock(minute,0,0,0)
         display.show(initial)

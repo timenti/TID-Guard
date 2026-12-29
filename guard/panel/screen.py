@@ -10,10 +10,15 @@ def identity(pid):
     fields=(p/'stat').read_text().split(') ')[1].split()
     return fields[19],fields[0]
 def free(pid):
-    for p in Path('/proc').glob('[0-9]*'):
+    # Linux already returns the resolved directory via the /proc cwd link.
+    # Do not stat every ancestor of every process three times during startup.
+    for name in os.listdir('/proc'):
+        if not name.isdigit():continue
+        path='/proc/'+name
         try:
-            if int((p/'stat').read_text().rsplit(') ',1)[1].split()[1])==pid:return False
-            if str((p/'cwd').resolve(strict=True)).startswith('/userapp/'):return False
+            with open(path+'/stat','rb') as f:
+                if int(f.read().rsplit(b') ',1)[1].split()[1])==pid:return False
+            if os.readlink(path+'/cwd').startswith('/userapp/'):return False
         except (ValueError,OSError,IndexError):continue
     return True
 def signal_ui(pid,started,sig):
@@ -156,6 +161,8 @@ def cover_start():
         with pending.open('xb') as f:f.write(b'0')
         POWER.write_text('4')
         if POWER.read_text().strip()!='4':raise OSError('blank unavailable')
+        global _dark_at
+        _dark_at=round(time.monotonic(),3)
         print('TID display covered',flush=True)
         return True
     except (OSError,ValueError,subprocess.SubprocessError):
@@ -216,12 +223,68 @@ def display_wait(seconds):
             reveal('driver')
         time.sleep(min(left,.05))
 
-def ready_display():
+_dark_at=None
+_loaded_at=None
+
+def _open_boot():
+    try:
+        permit=RUN/'tid-usr/permit'
+        return (time.monotonic()<40 and (RUN/COVER).is_file()
+                and permit.is_file() and not permit.is_symlink()
+                and not ISOLATION.is_symlink() and ISOLATION.read_bytes()==b'local-open-v1\n')
+    except OSError:return False
+
+def _desk_ready(pid):
+    # Only the observed Desk hardware gets the fast path. Open descriptors
+    # are proof of driver init, not permission to stop a different process.
+    if not _open_boot():return False
+    try:
+        if FRAME.read_text().strip()!='fb_jd9853':return False
+        fds='/proc/'+str(pid)+'/fd/'
+        names={os.readlink(fds+n) for n in os.listdir(fds)}
+        if not {'/dev/fb0','/dev/input/event0','/dev/input/event1','/dev/input/event2'}<=names:
+            return False
+        with open('/proc/'+str(pid)+'/maps','rb') as maps:
+            if not any(row.rstrip().endswith(b' /dev/fb0') for row in maps):return False
+        import re
+        with open('/sys/kernel/debug/gpio','rb') as lines:
+            return any(re.match(rb'^\s*gpio-98\s+\(\s*\|LinuxKeyMonitor3\s*\)\s+in\s+hi\b',row)
+                       for row in lines)
+    except (OSError,ValueError,ImportError):return False
+
+def _prepare():
+    # The same isolated interpreter, signed panel modules and main() as
+    # execv. Never open hardware, inputs or sockets during preparation.
+    global _loaded_at
+    if FRAME.exists() or not sys.flags.isolated:return None
+    if Path(__file__).resolve().parent!=Path(PANEL).parent:return None
+    try:
+        folder=str(Path(PANEL).parent)
+        sys.path.insert(0,folder)
+        import main
+        if Path(main.__file__).resolve()!=Path(PANEL):return None
+        sys.modules['tid_home']=main
+        sys.path.insert(0,folder+'/apps/Guard')
+        import desk,home_loop
+        home_loop.prepare_boot()
+        _loaded_at=round(time.monotonic(),3)
+        print('TID panel prepared',flush=True)
+        return main
+    except Exception as exc:
+        print('TID cold preparation skipped',type(exc).__name__,flush=True)
+        return None
+
+def ready_display(early=False):
     # A compositor can be replaced while pidof, /proc and the panel service
     # start up. Never reuse the previous process identity or extend the budget.
     deadline=time.monotonic()+53
     candidate=None
+    stable=0.
     while time.monotonic()<deadline:
+        fast=early and _open_boot()
+        if fast and not FRAME.exists():
+            display_wait(.04)
+            continue
         ids=subprocess.run(['pidof','kvm_ui'],stdout=subprocess.PIPE,text=True).stdout.split()
         if len(ids)==1:
             pid=int(ids[0])
@@ -234,25 +297,36 @@ def ready_display():
             if state in 'RS':
                 if candidate!=(pid,started):
                     candidate=(pid,started)
-                    display_wait(3)
+                    stable=time.monotonic()+3
+                    display_wait(.065 if fast else 3)
+                    continue
+                if time.monotonic()<stable and not (fast and _desk_ready(pid)):
+                    display_wait(min(.06,max(0,stable-time.monotonic())))
                     continue
                 if free(pid):
                     return candidate
                 display_wait(.5)
                 continue
         candidate=None
-        display_wait(1)
+        display_wait(.055 if fast else 1)
     raise RuntimeError('LCD busy' if candidate else 'LCD not ready')
 
 def enter():
     if _adopt():return
+    # If the backlight driver registers with the screen, do the CPU work
+    # beforehand. Once the backlight exists, arm its recovery timer first.
+    warm=not POWER.exists() and time.monotonic()<14 and os.environ.get('INVOCATION_ID')
+    prepared=_prepare() if warm else None
     covered=cover_start()
-    try:take_display()
+    try:
+        if covered and not warm:prepared=_prepare()
+        take_display(prepared if covered else None)
     finally:
         if covered:reveal('startup-failed')
 
-def take_display():
-    pid,started=ready_display()
+def take_display(prepared=None):
+    transferred=False
+    pid,started=ready_display(prepared is not None)
     if identity(pid)[0]!=started or not free(pid):raise RuntimeError('LCD busy')
     owner.write_text(str(pid)+' '+started)
     try:
@@ -270,13 +344,20 @@ def take_display():
             if free(pid):break
             if attempt==5:raise RuntimeError('LCD busy')
             time.sleep(.08)
-        os.execv(sys.executable,[sys.executable,'-IB','/userapp/TID/main.py'])
+        if prepared is None or not _open_boot():
+            os.execv(sys.executable,[sys.executable,'-IB',PANEL])
+        else:
+            print('TID display acquired, dark',_dark_at,'loaded',_loaded_at,flush=True)
+            sys.argv=[PANEL]
+            # Like exec, a successful entry leaves release to ExecStopPost.
+            result=prepared.main()
+            transferred=True
+            raise SystemExit(result)
     finally:
-        # A successful exec replaces us. On failure resume the same foreground
-        # application without killing it. Normal TID exit still uses release().
-        try:signal_ui(pid,started,signal.SIGCONT)
-        except (ProcessLookupError,FileNotFoundError,ValueError):pass
-        owner.unlink(missing_ok=True)
+        if not transferred:
+            try:signal_ui(pid,started,signal.SIGCONT)
+            except (ProcessLookupError,FileNotFoundError,ValueError):pass
+            owner.unlink(missing_ok=True)
 if __name__=='__main__':
     if len(sys.argv)==3 and sys.argv[1]=='expire':expire(sys.argv[2])
     elif sys.argv[1:]==['uncover']:reveal('timer')

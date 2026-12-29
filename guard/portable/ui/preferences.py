@@ -122,7 +122,7 @@ SECURITY=[('guests','Вход и права гостей','people'),
           ('storage','Доступ к дискам','devices'),
           ('sessions','Активные сеансы','sessions')]
 
-RELEASE='v0.9.6'
+RELEASE='v0.9.7'
 UPDATER=Path('/usr/local/libexec/tid-release.pyz')
 def updates_module():
     if not UPDATER.is_file() or UPDATER.is_symlink():return None
