@@ -10,6 +10,7 @@ assets/architecture.svg
 assets/cover.png
 assets/guard.gif
 assets/login.gif
+assets/releases/0.9.3.png
 assets/updates.png
 docs/ARCHITECTURE.md
 docs/BUILD.md
@@ -134,6 +135,7 @@ tools/maintenance/transaction.py
 tools/maintenance/update_preference.py
 tools/maintenance/windows26.ps1
 tools/mcp-desktop.mjs
+tools/release_notes.py
 tools/render-drive.cjs
 tools/smoke.py
 tools/source-list.txt

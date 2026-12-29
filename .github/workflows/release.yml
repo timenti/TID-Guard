@@ -1,13 +1,43 @@
 name: Publish existing release tag
 on:
   push:
-    branches: ['publish/v*']
+    branches: ['publish/v*', 'notes/v*']
 permissions:
   contents: read
 
 jobs:
+  notes:
+    # Explicit, notes-only edits. Keep the existing tag, files and signature.
+    if: github.repository == 'timenti/TID-Guard' && !github.event.deleted && startsWith(github.ref_name, 'notes/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate illustration and bilingual release text
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#notes/}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$GITHUB_SHA" = "$(git rev-parse origin/main)"
+          git merge-base --is-ancestor "refs/tags/$tag" HEAD
+          python3 -IB tools/release_notes.py "${tag#v}" "$GITHUB_SHA" > "$RUNNER_TEMP/notes.md"
+      - name: Update the existing description only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#notes/}"
+          run=$(gh run list --workflow check.yml --commit "$GITHUB_SHA" --branch main --event push --limit 1 --json conclusion --jq '.[0].conclusion')
+          test "$run" = success
+          gh release edit "$tag" --notes-file "$RUNNER_TEMP/notes.md"
   drive:
-    if: github.repository == 'timenti/TID-Guard' && !github.event.deleted
+    if: github.repository == 'timenti/TID-Guard' && !github.event.deleted && startsWith(github.ref_name, 'publish/v')
     runs-on: windows-latest
     timeout-minutes: 5
     steps:
@@ -28,7 +58,7 @@ jobs:
           retention-days: 1
   publish:
     needs: drive
-    if: github.repository == 'timenti/TID-Guard' && !github.event.deleted
+    if: github.repository == 'timenti/TID-Guard' && !github.event.deleted && startsWith(github.ref_name, 'publish/v')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -56,7 +86,7 @@ jobs:
           git merge-base --is-ancestor "$commit" HEAD
           run=$(gh run list --workflow check.yml --commit "$commit" --branch "$tag" --event push --limit 1 --json conclusion --jq '.[0].conclusion')
           test "$run" = success
-          awk -v v="$version" '/^## / {active=($2==v);next} active' docs/RELEASES.md > "$RUNNER_TEMP/notes.md"
+          python3 -IB tools/release_notes.py "$version" "$commit" > "$RUNNER_TEMP/notes.md"
           title=$(awk -v v="$version" '$1=="##" && $2==v {print substr($0,4)}' docs/RELEASES.md)
           test -s "$RUNNER_TEMP/notes.md" && test -n "$title"
           mkdir "$RUNNER_TEMP/assets"

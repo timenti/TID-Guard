@@ -18,6 +18,8 @@
 
 ## New in 0.9.3
 
+![Clock sync and the new update display](assets/releases/0.9.3.png)
+
 Open **Settings → Date and time** on the KVM to check the clock and request synchronization, even when you cannot sign in to Guard. The display shows the current update stage. Touching the panel or turning the dial immediately resets the automatic update idle period.
 
 The panel now has a release page on compatible installations. Scan the code with your phone to read the notes for that exact version. Automatic updates start off. The updater verifies the signature, checks the installed code and keeps a local copy before switching versions. An independent five-minute timer starts before the first write.

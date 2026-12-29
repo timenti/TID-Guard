@@ -6,23 +6,41 @@
 
 ## 0.9.3 · Часы и обновление с экрана / Clock and on-device updates
 
-**Русский**
+![Установка обновления и синхронизация часов на дисплее TID · Update progress and clock sync](../assets/releases/0.9.3.png)
 
-- В **Настройки → Дата и время** можно сверить часы и запросить синхронизацию с настроенными источниками времени. Вход в браузере для этого не требуется. Проверка кодов Guard осталась прежней.
-- Во время обновления по краям логотипа TID движутся волны. Полоса внизу показывает этап установки. Она заполняется до конца только после подтверждения. При переходе с 0.9.2 новый экран появляется после перезапуска панели.
-- При касании, повороте колёсика или паузе в работе панели отсчёт пяти минут простоя начинается заново.
-- В мастере первой установки появилась проверка места под программы и резерв Storage. Версия в обоих описаниях приложения теперь совпадает с версией в настройках.
+### Русский
 
-**Обновление с 0.9.2**. Закончите передачу файлов и оставьте питание включённым. Откройте **Настройки → Обновления → Проверить обновления**. Для совместимой установки сверяются 28 файлов, заменяются два файла панели. Сохраняются настройки, привязки и установленный проверяющий модуль. Если проверка не проходит, не переустанавливайте систему поверх действующей. [Инструкция и откат](https://github.com/timenti/TID-Guard/blob/v0.9.3/docs/UPDATES.md).
+**Часы можно сверить до входа в Guard.** Если время на КВМ расходится с телефоном, откройте **Настройки → Дата и время → Синхронизировать**. Панель запросит свежие данные у службы времени. Дождитесь сообщения «Время обновлено». Для входа используйте новый код из приложения.
 
-**English**
+#### Что изменилось
 
-- **Settings → Date and time** shows the device clock and requests synchronization from the configured time sources. No browser sign-in is required. Guard code verification is unchanged.
-- The display pairs the TID wave animation with a progress bar driven by actual update stages. Only confirmed updates fill the bar. On the first upgrade from 0.9.2 the new view appears after the panel restarts.
-- Touch, dial input and a paused display loop reset the five-minute idle period for automatic updates.
-- Initial setup checks space for the application and the Storage reserve. Both application manifests use the same release number as Settings.
+- **Обновление на экране.** Под логотипом TID отображаются текущий этап и полоса прогресса. Она заполняется до конца только после успешной проверки служб. При переходе с 0.9.2 новый экран появляется после перезапуска панели.
+- **Автообновление.** Касание экрана, поворот колёсика или пауза в работе панели запускают отсчёт пяти минут простоя заново.
+- **Первая установка.** Мастер заранее проверяет место под программы и резерв Storage. Версия в описании приложения совпадает с версией в настройках.
 
-**Upgrading from 0.9.2**. Finish file transfers and keep the device powered. Select **Settings → Updates → Check for updates**. The compatible upgrade checks 28 files and replaces two panel files. Settings, device bindings and the installed verifier stay in place. If verification fails, keep the current installation intact. [Instructions and rollback](https://github.com/timenti/TID-Guard/blob/v0.9.3/docs/UPDATES.en.md).
+#### Как обновиться с 0.9.2
+
+Завершите передачу файлов. Выберите **Настройки → Обновления → Проверить обновления → Обновить**. Оставьте питание включённым. Установщик сверит 28 файлов и заменит два файла панели. Настройки, привязки и установленный модуль проверки подписи сохранятся.
+
+**После установки** откройте «Обновления» и проверьте версию **0.9.3**. Затем сверьте часы и убедитесь, что сайт и MCP на связи. [Инструкция и откат](https://github.com/timenti/TID-Guard/blob/v0.9.3/docs/UPDATES.md)
+
+---
+
+### English
+
+**You can now sync the clock before signing in to Guard.** If the KVM and your phone show different times, select **Settings → Date and time → Synchronize** on the device. Wait for the panel to confirm the new time, then sign in with a fresh code from your authenticator.
+
+#### What changed
+
+- **Update display.** The TID logo sits above the current stage and a progress bar. The bar fills completely only after the services pass their checks. When upgrading from 0.9.2, the new view appears after the panel restarts.
+- **Automatic updates.** Touching the screen, turning the dial or pausing the panel resets the five-minute idle period.
+- **First installation.** Setup checks available space for programs and the Storage reserve. Application metadata now matches the version shown in Settings.
+
+#### Upgrading from 0.9.2
+
+Finish file transfers. Select **Settings → Updates → Check for updates → Update**. Keep the device powered. The installer checks 28 files and replaces two panel files. Your settings, device bindings and installed signature verifier stay in place.
+
+**After installation** check for **0.9.3** under Updates. Verify the clock, website and MCP connection. [Instructions and rollback](https://github.com/timenti/TID-Guard/blob/v0.9.3/docs/UPDATES.en.md)
 
 ## 0.9.2 · Восстановление связи после перезапуска Guard / Guard restart recovery
 

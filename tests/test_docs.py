@@ -46,6 +46,21 @@ class Docs(unittest.TestCase):
             self.assertTrue(d["w"] > 0 and d["h"] > 0 and d["html"].startswith("<svg "))
         ElementTree.parse(ROOT / "assets/architecture.svg")
 
+    def test_current_release_artwork(self):
+        import runpy
+        from PIL import Image
+        compiler = runpy.run_path(str(ROOT / "tools/release_notes.py"))
+        version = compiler["HEADER"].search(read(DOCS / "RELEASES.md"))[1]
+        commit = "3" * 40
+        body = compiler["render"](version, commit)
+        self.assertIn(f"/{commit}/assets/releases/{version}.png)", body)
+        self.assertNotIn("\n## ", body)
+        with Image.open(ROOT / f"assets/releases/{version}.png") as preview:
+            self.assertEqual(preview.format, "PNG")
+            preview.verify()
+        with self.assertRaises(ValueError):
+            compiler["render"](version, "main")
+
     def test_release_links(self):
         version = re.search(r"^## (\d+\.\d+\.\d+) ·", read(DOCS / "RELEASES.md"), re.M)[1]
         base = f"https://github.com/timenti/TID-Guard/releases/download/v{version}"
