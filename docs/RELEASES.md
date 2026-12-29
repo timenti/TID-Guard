@@ -4,19 +4,19 @@
 
 # Изменения по версиям
 
-## 0.9.1 · Восстановление связи после перезапуска Guard / Guard restart recovery
+## 0.9.2 · Восстановление связи после перезапуска Guard / Guard restart recovery
 
 **Русский**
 
-Первый переход на подписанные обновления мог откатиться, пока VPN восстанавливал маршрут после перезапуска Guard. Установщик 0.9.1 ждёт готовности до двух минут и продолжает сразу после восстановления. Он сверяет исходный маршрут, сайт, MCP и службы. Пятиминутный таймер отката остаётся включённым.
+Первый переход на подписанные обновления мог откатиться, пока VPN восстанавливал маршрут после перезапуска Guard. Установщик 0.9.2 ждёт готовности до двух минут и продолжает сразу после восстановления. Он сверяет исходный маршрут, сайт, MCP и службы. Пятиминутный таймер отката остаётся включённым.
 
-Для первого перехода используйте TID-Release.pyz из этого выпуска. Если предыдущая попытка прервалась, сначала проверьте завершение отката. На уже обновлённой 0.9.0 через меню меняется только версия панели. Сам установщик обновляется отдельно. [Инструкция](https://github.com/timenti/TID-Guard/blob/v0.9.1/docs/UPDATES.md)
+Для первого перехода используйте TID-Release.pyz из этого выпуска. Если предыдущая попытка прервалась, сначала проверьте завершение отката. На уже обновлённой 0.9.0 через меню меняется только версия панели. Сам установщик обновляется отдельно. [Инструкция](https://github.com/timenti/TID-Guard/blob/v0.9.2/docs/UPDATES.md)
 
 **English**
 
-Guard restarts its dependent VPN service. The first upgrade could roll back while the route was still coming up. The 0.9.1 installer waits up to two minutes for readiness, checks the original route, website, MCP and services, and keeps the five-minute rollback timer.
+Guard restarts its dependent VPN service. The first upgrade could roll back while the route was still coming up. The 0.9.2 installer waits up to two minutes for readiness, checks the original route, website, MCP and services, and keeps the five-minute rollback timer.
 
-Use the 0.9.1 TID-Release.pyz for the first transition. If an earlier attempt failed, verify that rollback completed first. A panel upgrade from 0.9.0 changes only the version marker. The trusted installer is maintained separately. [Guide](https://github.com/timenti/TID-Guard/blob/v0.9.1/docs/UPDATES.en.md)
+Use the 0.9.2 TID-Release.pyz for the first transition. If an earlier attempt failed, verify that rollback completed first. A panel upgrade from 0.9.0 changes only the version marker. The trusted installer is maintained separately. [Guide](https://github.com/timenti/TID-Guard/blob/v0.9.2/docs/UPDATES.en.md)
 
 ## 0.9.0 · Обновления TID Guard / Signed updates
 

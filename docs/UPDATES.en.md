@@ -23,20 +23,20 @@ The timer runs while the device is powered. Inspect an interrupted transaction l
 
 ## First transition
 
-Use the 0.9.1 installer for the first transition. An in-panel upgrade from 0.9.0 checks 28 files and changes only the panel version. It retains the installed verifier. After a failed first attempt, verify rollback with the backup’s `status` command before trying again.
+Use the 0.9.2 installer for the first transition. An in-panel upgrade from 0.9.0 checks 28 files and changes only the panel version. It retains the installed verifier. After a failed first attempt, verify rollback with the backup’s `status` command before trying again.
 
 An existing ARM64 installation needs a compatible program inventory, systemd, Python with cryptography, a local TID panel and a trusted copy of the release manager. A version number alone cannot establish compatibility.
 
-Get TID-Release.pyz from the [release](https://github.com/timenti/TID-Guard/releases/tag/v0.9.1). Compare its SHA-256 with a trusted independent copy before running any code. The verifier belongs to the installation. A new archive cannot replace its trust root. The command below stages a local plan and checks compatibility. Run it from a private root-owned directory.
+Get TID-Release.pyz from the [release](https://github.com/timenti/TID-Guard/releases/tag/v0.9.2). Compare its SHA-256 with a trusted independent copy before running any code. The verifier belongs to the installation. A new archive cannot replace its trust root. The command below stages a local plan and checks compatibility. Run it from a private root-owned directory.
 
 ```sh
-/usr/bin/python3 -IBu TID-Release.pyz preview v0.9.1
+/usr/bin/python3 -IBu TID-Release.pyz preview v0.9.2
 ```
 
 Only after a successful preview, with a working local recovery option, place the verified manager at `/usr/local/libexec/tid-release.pyz` with root ownership and mode 0755. Never replace an existing verifier without checking its identity. The first transition must run independently of the web terminal. The operator can follow the progress locally.
 
 ```sh
-systemd-run --collect --unit=tid-release-task --property=RuntimeMaxSec=540s /usr/bin/python3 -IBu /usr/local/libexec/tid-release.pyz first v0.9.1
+systemd-run --collect --unit=tid-release-task --property=RuntimeMaxSec=540s /usr/bin/python3 -IBu /usr/local/libexec/tid-release.pyz first v0.9.2
 journalctl -u tid-release-task --no-pager
 ```
 

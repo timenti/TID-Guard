@@ -30,7 +30,7 @@ def encode(v):return json.dumps(v,sort_keys=True,separators=(',',':')).encode('a
 LEGACY='ee6239bd90b11d6adbd618ac15ba8ded5a3802dc0d688218c0ba2376c7813853'
 def check_baseline(build,actual,expected):
     if actual==expected:return
-    require(build=='v0.9.1' and set(actual)==KEYS and digest(encode(actual))==LEGACY,'unsupported installation')
+    require(build=='v0.9.2' and set(actual)==KEYS and digest(encode(actual))==LEGACY,'unsupported installation')
 def packed(rows):
     out=io.BytesIO()
     with zipfile.ZipFile(out,'w') as z:

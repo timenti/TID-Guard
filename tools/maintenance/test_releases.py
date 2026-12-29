@@ -13,7 +13,7 @@ from release_public import PUBLIC
 from release_signature import SIGNATURE
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 from tools.build_update import release,helper
-TAG='v0.9.1'
+TAG='v0.9.2'
 CURRENT='v0.9.0'
 def entry():
     return dict(tag_name=TAG,draft=False,prerelease=False,html_url=client.WEB+'tag/'+TAG,assets=[
@@ -44,7 +44,7 @@ class Releases(unittest.TestCase):
             r.verified(self.raw,SIGNATURE,b'\x31'*32,TAG,{},None)
         self.assertEqual(client.download(CURRENT,TAG,None,lambda url,*_:SIGNATURE if url.endswith('.sig') else self.raw)[0],self.raw)
     def test_rejects_old_versions_and_foreign_redirects(self):
-        for tag in (CURRENT,'v0.8.4','v0.8.3','v0.9.1-rc','v0.09.1','latest'):
+        for tag in (CURRENT,'v0.8.4','v0.8.3','v0.9.2-rc','v0.09.1','latest'):
             with self.assertRaises(ValueError):client.download(CURRENT,tag,None,lambda *_:self.fail())
         for url in ('http://github.com/x','https://example.invalid','https://github.com.other.test/'):
             with self.assertRaises(ValueError):client.allowed(url)
@@ -70,7 +70,7 @@ class Releases(unittest.TestCase):
         with self.assertRaises(ValueError):r.check_baseline(TAG,changed,baseline)
         with patch.object(r,'LEGACY',r.digest(r.encode(changed))):
             r.check_baseline(TAG,changed,baseline)
-            with self.assertRaises(ValueError):r.check_baseline('v0.9.2',changed,baseline)
+            with self.assertRaises(ValueError):r.check_baseline('v0.9.3',changed,baseline)
     @unittest.skipUnless(sys.platform=='linux','Linux service API')
     def test_restart_after_guard(self):
         import transaction as t
