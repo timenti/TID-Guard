@@ -10,6 +10,14 @@ Starting with 0.9.3, open **Settings → Date and time** on the physical display
 
 The panel asks the [standard NanoKVM Pro time service](https://github.com/sipeed/NanoKVM-Pro/blob/3b45b354118570fbf8257e13237ae1d793c78c39/server/utils/chrony.go) for fresh measurements from its configured sources. Wait while corrections are in progress. If no reply arrives, check connectivity and reopen the page. USR isolation blocks this request. Once the clocks agree, wait for a fresh code and enter it only in Guard.
 
+## Single panel update starting with 0.9.4
+
+The signed package covers 29 program files. The panel launcher, home loop and settings share one backup, panel restart and rollback timer. The updater waits for the current panel process to report a rendered verification frame and for the normal health checks to pass. Keep power connected. No boot partition is part of this package.
+
+An installation using the original 28-file verifier needs a one-time administrator upgrade to the trusted verifier with the same publisher key. The old verifier rejects the new archive. A network package cannot replace its own verifier. Upgrading the panel to 0.9.3 did not update that verifier. Both supported 0.9.3 launcher variants are checked against complete program inventories.
+
+For an unpublished build, an administrator can stage the normal signed pair in the updater's private incoming directory. The regular Check and Update controls use that pair for a manual installation. Automatic updates only consult the public stable catalogue. A local candidate has no public release notes until publication.
+
 ## On-device updates
 
 Close files on shared volumes and finish transfers. Leave the KVM powered and connected. Stay near the device for the first upgrade.

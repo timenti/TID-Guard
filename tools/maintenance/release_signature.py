@@ -1,3 +1,3 @@
 """Detached signature for the stable archive. Generated outside CI."""
-SIGNED_TAG='v0.9.3'
-SIGNATURE=bytes.fromhex("622e725a8228f2687a76f5f1d855ec449ec48caa8a17e23fc84117ee32dd76e73d318ab4a380cd645003d0fd77a71e5f12636da17a4d269cb1d907192334bb0f")
+SIGNATURE=bytes.fromhex("de89777e0a8d1dae59ad972cc9ba0fc307fcfd06f6675d1836b13c5db03ce05846f7d1a1d7e2bb556259867eda5d200933d5d7973c068162b6c98dc513dda800")
+SIGNED_TAG='v0.9.4'

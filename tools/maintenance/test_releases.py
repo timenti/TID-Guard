@@ -30,6 +30,68 @@ class Releases(unittest.TestCase):
             self.assertEqual(json.loads(z.read('manifest.json'))['build'],TAG)
         self.assertEqual(helper(),helper())
 
+    def test_screen_in_the_same_archive(self):
+        with zipfile.ZipFile(io.BytesIO(self.raw)) as z:
+            meta=json.loads(z.read('manifest.json'))
+            self.assertEqual(len(meta['after']),29)
+            self.assertEqual({k for k in r.KEYS if meta['before'][k]!=meta['after'][k]},
+                             {'panel/screen.py','panel/home_loop.py','panel/preferences.py'})
+            self.assertEqual(z.read('program/panel/screen.py'),
+                             (Path(__file__).parents[2]/'guard/panel/screen.py').read_bytes())
+            older={**meta['before'],'panel/screen.py':'1ec532833e275e03fe6bfa8e54e952277ddf0cd2522e47d78aa6fc2b2f8912dd'}
+            r.check_baseline(TAG,older,meta['before'])
+            for k in r.KEYS:
+                with self.assertRaises(ValueError):
+                    r.check_baseline(TAG,{**older,k:'1'*64},meta['before'])
+            with self.assertRaises(ValueError):
+                r.check_baseline('v0.9.5',older,meta['before'])
+            with self.assertRaises(ValueError):
+                r.check_baseline(TAG,{},{})
+
+    @unittest.skipUnless(sys.platform=='linux','Linux service API')
+    def test_local_signed_update(self):
+        import release_manager as m
+        import os
+        if os.geteuid()!=0:self.skipTest('root-owned staging fixture')
+        key=Ed25519PrivateKey.generate()
+        pub=key.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+        with TemporaryDirectory() as d,patch.object(m.tx,'STORE',Path(d)),patch.object(m,'PUBLIC',pub):
+            self.assertIsNone(m.local_release(CURRENT))
+            inbox=Path(d)/'incoming'
+            inbox.mkdir(mode=0o700)
+            raw=inbox/client.ASSET
+            sig=inbox/(client.ASSET+'.sig')
+            raw.write_bytes(self.raw)
+            sig.write_bytes(key.sign(r.KEY+self.raw))
+            raw.chmod(0o600)
+            sig.chmod(0o600)
+            self.assertEqual(m.local_release(CURRENT),(TAG,self.raw,sig.read_bytes()))
+            self.assertIsNone(m.local_release(TAG))
+            self.assertIsNone(m.local_release('v0.9.5'))
+            with patch.object(m,'report') as report,patch.object(m,'installed',return_value=CURRENT),patch.object(m.tx,'usr_open'),patch.object(m.client,'latest',side_effect=AssertionError):
+                m.run('check','',None)
+                report.assert_called_with('available',TAG)
+                with self.assertRaisesRegex(ValueError,'selection changed'):m.run('install','v9.0.0',None)
+            raw.write_bytes(self.raw+b'!')
+            with self.assertRaises(InvalidSignature):m.local_release(CURRENT)
+            raw.chmod(0o644)
+            with self.assertRaisesRegex(ValueError,'private package file'):m.local_release(CURRENT)
+            raw.unlink()
+            raw.symlink_to(sig)
+            with self.assertRaisesRegex(ValueError,'private package file'):m.local_release(CURRENT)
+
+    @unittest.skipUnless(sys.platform=='linux','Linux service API')
+    def test_frame_matches_running_process(self):
+        import release_manager as m
+        with TemporaryDirectory() as d,patch.object(m.tx,'ctl',return_value='204'):
+            marker=Path(d)/'frame'
+            with patch.object(m,'Path',return_value=marker):
+                for value in (None,CURRENT+' 204',TAG+' 203'):
+                    if value:marker.write_text(value)
+                    with self.assertRaisesRegex(ValueError,'panel not ready'):m.panel_started(TAG)
+                marker.write_text(TAG+' 204')
+                m.panel_started(TAG)
+
     def test_update_panel_layout_version(self):
         from tools import bundle
         import tomllib

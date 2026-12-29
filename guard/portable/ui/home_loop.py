@@ -375,6 +375,12 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
         if just_icon:
             if previous!=image:display.show_icon(image,previous)
         else:display.show(image)
+        # Signal readiness once per transition, after writing the full
+        # verification frame. No persistent state or writes on idle ticks.
+        if change is not None and update_stage==('verifying',RELEASE):
+            try:
+                Path('/run/tid-panel/verified-frame').write_text(RELEASE+' '+str(os.getpid()),'ascii')
+            except OSError:pass
         # Skip missed frames instead of accumulating work after a slow draw.
         # Back off dynamically on small boards, including conversion and write.
         cost=max(0,time.monotonic()-now)

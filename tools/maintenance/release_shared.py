@@ -7,7 +7,7 @@ KEYS=frozenset("""
 guard/exchange/app.js guard/exchange/index.html guard/guard_auth.py guard/guest_policy.py guard/web/assets/guard.css
 mcp/mcp-extra.py mcp/monitor_view.py mcp/nanokvm_control.py mcp/nanokvm_hid_reset.py mcp/nanokvm_transfer.py
 mcp/rotate-transfers-v1.py mcp/windows_read.py panel/apps/Guard/editor.py panel/apps/Guard/hardware.py
-panel/wifi_check.py panel/preferences.py panel/home_loop.py portable/base-deps.json storage/exchange_usb_guard.py storage/web/app.js
+panel/wifi_check.py panel/screen.py panel/preferences.py panel/home_loop.py portable/base-deps.json storage/exchange_usb_guard.py storage/web/app.js
 storage/windows/Build-StorageApp.ps1 storage/windows/HostBridge.cs storage/windows/Install-PortableKVM.ps1
 storage/windows/PortableKVM.Common.ps1 storage/windows/PortableKVM.Mount.ps1 storage/windows/Start-PortableKVM.ps1
 storage/windows/StorageApp.cs storage/windows/Uninstall-PortableKVM.ps1
@@ -28,8 +28,14 @@ def encode(v):return json.dumps(v,sort_keys=True,separators=(',',':')).encode('a
 # First managed installation only. Pin the complete pre-0.9.0 set as a unit.
 # No mixing files from two different releases to pass a preflight.
 LEGACY='ee6239bd90b11d6adbd618ac15ba8ded5a3802dc0d688218c0ba2376c7813853'
+# Some 0.9.3 installations were updated from 0.9.2 with the original
+# 28-file installer. Pin their entire normalized 29-file baseline, not just
+# a list of interchangeable LCD executables.
+PANEL_UPGRADE_093='245efb1587bad0c84fc2a1c11d95c4d7c7099aa01078ace2cd135265878cfc34'
 def check_baseline(build,actual,expected):
+    require(set(actual)==set(expected)==KEYS,'scope')
     if actual==expected:return
+    if build=='v0.9.4' and digest(encode(actual))==PANEL_UPGRADE_093:return
     require(build=='v0.9.2' and set(actual)==KEYS and digest(encode(actual))==LEGACY,'unsupported installation')
 def packed(rows):
     out=io.BytesIO()

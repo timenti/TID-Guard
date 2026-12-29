@@ -23,7 +23,14 @@ def inactive():
             0<=time.time()-IDLE.stat().st_mtime<10 and IDLE.read_bytes()==b'idle')
 def runner(archive,command,timeout=100):
     subprocess.run(['/usr/bin/python3','-IBu',str(archive),command],check=True,timeout=timeout)
-def stable(tool,deadline):
+def panel_started(tag):
+    # A running service alone doesn't mean the physical renderer opened.
+    p=Path('/run/tid-panel/verified-frame')
+    pid=tx.ctl('show','-p','MainPID','--value','tid-panel.service',timeout=4)
+    require(pid.isdecimal() and int(pid)>1 and p.is_file() and not p.is_symlink()
+            and p.stat().st_size<=64 and p.read_text('ascii')==tag+' '+pid,'panel not ready')
+
+def stable(tool,deadline,tag=None):
     # A single transient green result does not commit the release.
     consecutive=0
     while time.monotonic()<deadline:
@@ -32,6 +39,7 @@ def stable(tool,deadline):
             remaining=deadline-time.monotonic()
             if remaining<=0:return False
             runner(tool,'status',min(42,remaining))
+            if tag:panel_started(tag)
             if time.monotonic()>=deadline:return False
             consecutive+=1
             if consecutive>=3:return True
@@ -58,6 +66,33 @@ def stage(raw,signature,tag,manager):
     tool=tx.STORE/('change-'+name+'-'+data.digest(blob)[:12])/'update.zip'
     return item,tool
 
+def local_release(current):
+    """Owner-provisioned signed package for a manual update without GitHub."""
+    import io,stat
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    inbox=tx.STORE/'incoming'
+    try:info=inbox.lstat()
+    except FileNotFoundError:return None
+    require(stat.S_ISDIR(info.st_mode) and not info.st_uid and not info.st_mode&0o077
+            and inbox.resolve()==inbox,'private package directory')
+    def read(name,limit):
+        p=inbox/name
+        st=p.lstat()
+        require(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and not st.st_uid
+                and not st.st_mode&0o077 and 0<st.st_size<=limit,'private package file')
+        return p.read_bytes()
+    signature=read(client.ASSET+'.sig',64)
+    raw=read(client.ASSET,4*1024*1024)
+    # Authenticate before parsing. stage() repeats this against the exact
+    # installation, with the same scope, route and rollback as a download.
+    Ed25519PublicKey.from_public_bytes(PUBLIC).verify(signature,data.KEY+raw)
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        meta=z.getinfo('manifest.json')
+        require(0<meta.file_size<=65536,'manifest')
+        tag=json.loads(z.read(meta))['build']
+    if client.version(tag)<=client.version(current):return None
+    return tag,raw,signature
+
 def run(action,requested,manager):
     tx.usr_open()
     auto=action=='auto'
@@ -66,7 +101,8 @@ def run(action,requested,manager):
     if action in ('preview','first'):
         require(b"RELEASE=" not in PANEL.read_bytes(),'already managed')
     report('checking')
-    tag=client.latest(current,tx.usr_open)
+    local=local_release(current) if action in ('check','install') else None
+    tag=local[0] if local else client.latest(current,tx.usr_open)
     if not tag:
         report('current')
         return
@@ -78,7 +114,7 @@ def run(action,requested,manager):
         report('deferred',tag)
         return
     report('loading',tag)
-    raw,signature=client.download(current,tag,tx.usr_open)
+    raw,signature=local[1:] if local else client.download(current,tag,tx.usr_open)
     tx.usr_open()
     item,tool=stage(raw,signature,tag,manager)
     try:
@@ -109,7 +145,7 @@ def run(action,requested,manager):
     report('verifying',tag)
     # Reserve 45 s for the confirm subprocess, plus its 30 s safety margin.
     deadline=min(time.monotonic()+102,float((tool.parent/'armed').read_bytes())-75)
-    if not stable(tool,deadline) or installed()!=tag:
+    if not stable(tool,deadline,tag) or installed()!=tag:
         report('returning',tag)
         raise RuntimeError('unconfirmed release')
     runner(tool,'confirm',45)
