@@ -104,6 +104,22 @@ def health():
     need(all(k in s for k in ('tid.lcd.activity.v1','tid.monitor.control.v1')),'listeners')
     code="import sys;sys.path.insert(0,'/userapp/TID');from wifi_check import run_check;print(*run_check(0.))"
     need(subprocess.check_output(['/usr/bin/python3','-IB','-c',code],timeout=13,text=True).strip()=='ok ok','channel')
+
+def await_restart(end):
+    # tid-portable is PartOf the Guard unit. Its route disappears while Guard
+    # restarts, then reappears before the VPN and both channels are ready.
+    # Reserve time for three independent status checks and confirmation.
+    stop=min(time.monotonic()+120,end-105)
+    for attempt in range(41):
+        usr_open()
+        try:
+            health()
+            return
+        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+            usr_open()
+            if attempt==40 or time.monotonic()+3>=stop:raise
+            time.sleep(3)
+
 def sync(path):
     if os.name=='posix':
         fd=os.open(str(path),os.O_DIRECTORY|os.O_RDONLY)
@@ -276,15 +292,7 @@ class Change:
         try:
             self.write(False)
             if PRODUCT_PLAN:
-                # Restarting the Guard and the MCP worker can take several seconds.
-                for attempt in range(10):
-                    try:
-                        health()
-                        break
-                    except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
-                        usr_open()
-                        if attempt==9 or time.monotonic()>end-80:raise
-                        time.sleep(3)
+                await_restart(end)
             self.verify(True)
             self.mark('ready')
         except BaseException:

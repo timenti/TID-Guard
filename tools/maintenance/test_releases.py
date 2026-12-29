@@ -13,8 +13,8 @@ from release_public import PUBLIC
 from release_signature import SIGNATURE
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 from tools.build_update import release,helper
-TAG='v0.9.0'
-CURRENT='v0.8.4'
+TAG='v0.9.1'
+CURRENT='v0.9.0'
 def entry():
     return dict(tag_name=TAG,draft=False,prerelease=False,html_url=client.WEB+'tag/'+TAG,assets=[
         dict(name=name,state='uploaded',browser_download_url=client.WEB+'download/'+TAG+'/'+name)
@@ -44,7 +44,7 @@ class Releases(unittest.TestCase):
             r.verified(self.raw,SIGNATURE,b'\x31'*32,TAG,{},None)
         self.assertEqual(client.download(CURRENT,TAG,None,lambda url,*_:SIGNATURE if url.endswith('.sig') else self.raw)[0],self.raw)
     def test_rejects_old_versions_and_foreign_redirects(self):
-        for tag in ('v0.8.4','v0.8.3','v0.9.1-rc','v0.09.1','latest'):
+        for tag in (CURRENT,'v0.8.4','v0.8.3','v0.9.1-rc','v0.09.1','latest'):
             with self.assertRaises(ValueError):client.download(CURRENT,tag,None,lambda *_:self.fail())
         for url in ('http://github.com/x','https://example.invalid','https://github.com.other.test/'):
             with self.assertRaises(ValueError):client.allowed(url)
@@ -63,6 +63,27 @@ class Releases(unittest.TestCase):
         with self.assertRaises(ValueError):
             r.compile_common({},dict.fromkeys(r.KEYS|{'settings/devices'}),TAG)
         for k in r.KEYS:self.assertFalse(k.endswith(('.db','.pem','.key','.env','.dpapi')))
+    def test_baseline(self):
+        baseline=json.loads((Path(__file__).parent/'release_base.json').read_bytes())
+        r.check_baseline(TAG,baseline,baseline)
+        changed={**baseline,'panel/home_loop.py':'0'*64}
+        with self.assertRaises(ValueError):r.check_baseline(TAG,changed,baseline)
+        with patch.object(r,'LEGACY',r.digest(r.encode(changed))):
+            r.check_baseline(TAG,changed,baseline)
+            with self.assertRaises(ValueError):r.check_baseline('v0.9.2',changed,baseline)
+    @unittest.skipUnless(sys.platform=='linux','Linux service API')
+    def test_restart_after_guard(self):
+        import transaction as t
+        # Missing route, then a pending route, then healthy after 57 seconds.
+        with patch.object(t,'usr_open'),patch.object(t.time,'sleep') as sleep,patch.object(t,'health',side_effect=[FileNotFoundError()]*7+[RuntimeError('route unsettled')]*12+[None]):
+            t.await_restart(t.time.monotonic()+300)
+            self.assertEqual(sleep.call_count,19)
+        with patch.object(t,'usr_open'),patch.object(t.time,'sleep') as sleep,patch.object(t,'health',side_effect=RuntimeError('offline')):
+            with self.assertRaisesRegex(RuntimeError,'offline'):t.await_restart(t.time.monotonic()+105)
+            sleep.assert_not_called()
+        with patch.object(t,'usr_open',side_effect=[None,RuntimeError('USR closed')]),patch.object(t.time,'sleep') as sleep,patch.object(t,'health',side_effect=FileNotFoundError()):
+            with self.assertRaisesRegex(RuntimeError,'USR closed'):t.await_restart(t.time.monotonic()+300)
+            sleep.assert_not_called()
     def test_status(self):
         if sys.platform!='linux':self.skipTest('Linux service API')
         import release_manager as m

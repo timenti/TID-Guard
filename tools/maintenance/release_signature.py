@@ -1,2 +1,2 @@
 """Detached signature for the stable archive. Generated outside CI."""
-SIGNATURE=bytes.fromhex("ec9ffe244c0b78b5666e2718635ea5f56af0e5275769ea56e5539ed73356c7d8f0e8eb2268b717183764d0f2382adde38f858f90d1b98dc68dfceda027bb8d0b")
+SIGNATURE=bytes.fromhex("f47736123267e07268c6e7914a58e10b65b3a10f436b2af57a75e442e19e6c3053338f448f94317be148cc9be1106cb07479c9fa3201f00c01ac7b9a95a7220a")

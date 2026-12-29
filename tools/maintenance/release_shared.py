@@ -24,6 +24,13 @@ def require(a,why):
     if not a:raise ValueError(why)
 def digest(b):return hashlib.sha256(b).hexdigest()
 def encode(v):return json.dumps(v,sort_keys=True,separators=(',',':')).encode('ascii')
+
+# First managed installation only. Pin the complete pre-0.9.0 set as a unit.
+# No mixing files from two different releases to pass a preflight.
+LEGACY='ee6239bd90b11d6adbd618ac15ba8ded5a3802dc0d688218c0ba2376c7813853'
+def check_baseline(build,actual,expected):
+    if actual==expected:return
+    require(build=='v0.9.1' and set(actual)==KEYS and digest(encode(actual))==LEGACY,'unsupported installation')
 def packed(rows):
     out=io.BytesIO()
     with zipfile.ZipFile(out,'w') as z:
@@ -63,7 +70,7 @@ def compile_common(before,after,build):
 def for_device(raw,build,inventory,read):
     """For verified artifacts only. Also used offline by the release builder."""
     require(len(raw)<=4*1024*1024 and inventory['schema']==1 and not inventory['links'],'layout')
-    data={};sites=set()
+    data={};sites=set();actual={}
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
         expected={'program/'+k for k in KEYS}|{'manifest.json'}
         require(len(z.namelist())==len(expected) and set(z.namelist())==expected,'unexpected archive entries')
@@ -75,7 +82,7 @@ def for_device(raw,build,inventory,read):
             orig=read(k); entry=inventory['files'][k]
             require(entry[:2]==[digest(orig),len(orig)] and entry[2] in (0o400,0o600,0o644,0o755) and entry[3:]==[0,0,1],'inventory drift '+k)
             old,local=normalize(k,orig)
-            require(digest(old)==m['before'][k],'unsupported program '+k)
+            actual[k]=digest(old)
             new=z.read('program/'+k)
             require(digest(new)==m['after'][k],'payload')
             if k in ORIGINS:
@@ -88,6 +95,7 @@ def for_device(raw,build,inventory,read):
             require(LOCAL not in new and b'.example.test' not in new,'placeholder')
             if k.endswith('.py'):compile(new,k,'exec')
             data[k]=new
+    check_baseline(build,actual,m['before'])
     require(len(sites)==1,'inconsistent local origins')
     for n,h in json.loads(data['portable/base-deps.json']).items():
         name='panel/'+n

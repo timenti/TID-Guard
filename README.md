@@ -4,7 +4,7 @@
 
 <h1 align="center">TID Guard для NanoKVM Pro</h1>
 <p align="center">Следите за загрузкой ПК по HDMI, приглашайте гостей и выбирайте, какие диски доступны удалённо. Управление доступом остаётся на экране КВМ.</p>
-<p align="center"><a href="https://github.com/timenti/TID-Guard/releases/tag/v0.9.0"><b>Версия 0.9.0</b></a>　·　<a href="docs/SUITE.md">Первая установка</a>　·　<a href="docs/UPDATES.md">Обновление</a>　·　<a href="docs/TOOLS.md">Каталог MCP</a></p>
+<p align="center"><a href="https://github.com/timenti/TID-Guard/releases/tag/v0.9.1"><b>Версия 0.9.1</b></a>　·　<a href="docs/SUITE.md">Первая установка</a>　·　<a href="docs/UPDATES.md">Обновление</a>　·　<a href="docs/TOOLS.md">Каталог MCP</a></p>
 
 ## С чего начать
 
@@ -16,7 +16,9 @@
 | Подключить ChatGPT для наблюдения или управления | [Профили MCP](docs/SETUP.md) | Личный туннель и подходящий профиль |
 | Сохранить настройки при переходе на новую версию | [Проверка совместимости](docs/UPDATES.md) | Поддерживаемая версия и доверенный установщик |
 
-## Что изменилось в 0.9.0
+## Что изменилось в 0.9.1
+
+При первом обновлении КВМ ждёт восстановления VPN после перезапуска Guard. Как только прежний маршрут, сайт и MCP готовы, проверка продолжается.
 
 На совместимой КВМ откройте **Настройки → Обновления**. В строке версии выберите **Что нового** и наведите камеру телефона на QR. Откроется описание конкретного выпуска. Автообновление изначально выключено.
 
@@ -35,7 +37,7 @@
 
 ## Загрузки
 
-[Исходный архив](https://github.com/timenti/TID-Guard/releases/download/v0.9.0/tid-guard-0.9.0.tar.gz) · [Контрольные суммы](https://github.com/timenti/TID-Guard/releases/download/v0.9.0/SHA256SUMS) · [TID Drive для Windows](https://github.com/timenti/TID-Guard/releases/download/v0.9.0/TIDDrive.exe) · [Десять схем в одном файле](https://github.com/timenti/TID-Guard/releases/download/v0.9.0/TID-Architecture.html)
+[Исходный архив](https://github.com/timenti/TID-Guard/releases/download/v0.9.1/tid-guard-0.9.1.tar.gz) · [Контрольные суммы](https://github.com/timenti/TID-Guard/releases/download/v0.9.1/SHA256SUMS) · [TID Drive для Windows](https://github.com/timenti/TID-Guard/releases/download/v0.9.1/TIDDrive.exe) · [Десять схем в одном файле](https://github.com/timenti/TID-Guard/releases/download/v0.9.1/TID-Architecture.html)
 
 ## Руководства
 
