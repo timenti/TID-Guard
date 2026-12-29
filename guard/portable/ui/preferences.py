@@ -169,6 +169,7 @@ class UpdateView:
         self.poll=self.end=0
         self.stage=self.base=self.logo=None
         self.active=False
+        self.last_good=0.
 
     def observe(self,now):
         if self.module is None:return None
@@ -176,12 +177,18 @@ class UpdateView:
             import re
             try:item=self.module.read_result()
             except (OSError,ValueError,TypeError):item={}
+            if not isinstance(item,dict):item={}
             state,tag=item.get('state'),item.get('tag','')
             if not isinstance(state,str):state=''
             if type(item.get('stamp')) is int and time.time()-item['stamp'] < -5:state=''
             if not isinstance(tag,str) or not re.fullmatch(r'v[0-9]{1,4}(?:\.[0-9]{1,4}){2}',tag):tag=''
+            if not state and self.active and 0<=now-self.last_good<.65:
+                # A transient read cannot end the animation or signal success.
+                self.poll=now+.10
+                return self.stage
             if state in self.titles and state in self.module.LABELS:
                 self.stage=state,tag
+                self.last_good=now
                 self.active=True
             elif self.active:
                 self.active=False
@@ -256,13 +263,13 @@ class UpdateView:
         # The service artwork is export-only. It must not be inferred from
         # connectivity, failed startup or an update error.
         if self.logo is None:self.logo=self._wordmark()
-        center=60 if service else 86
+        center=72 if service else 86
         frame=self.logo.crop((0,76-center,320,248-center))
         self._waves(frame,now,center)
         if service:
             from lcd_ink import pen
             from lcd_engine import face
-            label(pen(frame),face,160,127,'Сервисный режим',294,27,True,'#ffffff','m')
+            label(pen(frame),face,160,127,'Сервисный режим',306,17,False,'#c7c9cf','m')
         return frame
 
     def frame(self,stage,now,animate):
@@ -282,11 +289,18 @@ class UpdateView:
             self.base=stage,frame
             self.began=now
             self.target=self.milestones.get(state,0)/6
-            self.origin=min(getattr(self,'value',0),self.target)
+            # A process rejoining an install must not start its bar at zero.
+            self.origin=min(getattr(self,'value',self.target),self.target)
         frame=self.base[1].copy()
-        if animate and state not in ('installed','failed'):self._waves(frame,now)
+        elapsed=max(0.,now-self.began)
+        if animate and state!='failed':
+            self._waves(frame,now)
+            if elapsed<.15 and state not in ('applying','verifying'):
+                # Fade only the changing caption. Keep the mark and bar fixed.
+                frame.paste(frame.crop((0,114,320,143)).point(
+                    [round(i*(.32+.68*elapsed/.15)) for i in range(256)]*3),(0,114))
         # Interpolate only up to the last stage actually reported by TID.
-        weight=min(1,max(0,(now-self.began)/.42)) if animate and state!='installed' else 1
+        weight=min(1,elapsed/.42) if animate else 1
         self.value=self.origin+(self.target-self.origin)*(1-(1-weight)**3)
         d=ImageDraw.Draw(frame)
         d.rounded_rectangle((36,147,283,150),radius=2,fill='#303035')
@@ -294,6 +308,12 @@ class UpdateView:
         if w:d.rounded_rectangle((36,147,35+w,150),radius=min(w//2,2),fill=WHITE)
         if state in ('returning','failed'):
             d.rounded_rectangle((36,147,283,150),radius=2,fill='#673733')
+        if animate and self.end and not self.active and state in ('installed','failed'):
+            from lcd_engine import eased
+            remaining=max(0.,self.end-now)
+            if remaining<.18:
+                gain=eased(remaining/.18)
+                frame=frame.point([round(i*gain) for i in range(256)]*3)
         return frame
 
 
@@ -301,16 +321,22 @@ def update_settings(module,options,nav,display,touch,animate):
     from lcd_engine import frame_delay
     motion=UpdateView(module)
     def show(title,items,**kwargs):
-        if not kwargs.get('refresh'):return options(title,items,**kwargs)
-        # Re-evaluate the menu as soon as the manager publishes a new phase.
-        # A tap only dismisses this view, never starts a second job.
-        until=time.monotonic()+kwargs['refresh']
+        refresh=kwargs.get('refresh',0)
+        if not refresh and not (motion.active or motion.end>time.monotonic()):
+            return options(title,items,**kwargs)
         start=time.monotonic()
+        motion.poll=0
         initial=motion.observe(start)
+        finishing=not refresh and initial and not motion.active
+        if not refresh and not initial:return options(title,items,**kwargs)
+        until=motion.end if finishing else start+(refresh or .20)
+        if not initial:motion.poll=start+.10
         touch.rearm()
         while True:
             now=time.monotonic()
-            if now>=until or motion.observe(now)!=initial:return 'refresh'
+            if now>=until or motion.observe(now)!=initial:
+                if finishing:return options(title,items,**kwargs)
+                return 'refresh'
             check_alert(nav)
             display.show(motion.frame(initial or ('starting',''),now,animate))
             cost=time.monotonic()-now

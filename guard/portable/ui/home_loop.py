@@ -509,7 +509,7 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
         if not show_clock or desk.log or update_stage or desk.offline or count or tx:
             until=0.
         splashing=now<until
-        moving=splashing or bool(update_stage and progress.active and cfg['icons'])
+        moving=splashing or bool(update_stage and cfg['icons'])
         home_visible=not (show_clock or desk.card or desk.log)
         if not home_visible:indicator.poll=0
         changed=home_visible and indicator.update(now,lcd_route.read_route,cfg['icons'])
@@ -537,7 +537,7 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
                 # Never cross-fade a confirmation or a view from another menu.
                 blend=bool(cfg['transition'] and last and (desk.card or old_card) and not desk.urgent()
                            and not (old_card and last[1][0] in (0,3)))
-                if last==('splash',):
+                if last==('splash',) or (last and last[0]=='update' and last[1][0] in ('installed','failed')):
                     blend=bool(cfg['transition'] and view[0]=='clock' and not (count or tx or desk.offline))
                     if blend:
                         # Fade through black even if a slow first poll skipped

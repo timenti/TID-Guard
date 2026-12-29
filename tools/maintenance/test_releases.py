@@ -176,6 +176,17 @@ class ClockTests(unittest.TestCase):
         self.assertNotIn('returning',view.milestones)
         self.assertEqual(view.milestones['installed'],max(view.milestones.values()))
 
+    def test_rejoining_progress_and_brief_status_gap(self):
+        from types import SimpleNamespace
+        state=dict(state='applying',tag=TAG)
+        view=self.p.UpdateView(SimpleNamespace(LABELS={'applying':'apply'},read_result=lambda:dict(state)))
+        self.assertEqual(view.observe(1),('applying',TAG))
+        state.clear()
+        self.assertEqual(view.observe(1.3),('applying',TAG))
+        self.assertIsNone(view.observe(1.8))
+        self.assertFalse(view.active)
+        state.update(state='installed',tag=TAG)
+        self.assertIsNone(view.observe(3))
     def test_tracking(self):
         p=self.p
         line='C0000201,192.0.2.1,2,100.500,0.02,0,0,0,0,0,0.2,0.01,8,Normal'
@@ -267,13 +278,148 @@ class LcdStart(unittest.TestCase):
         def sleep(seconds):self.now+=seconds
         self.clock.monotonic.side_effect=lambda:self.now
         self.clock.sleep.side_effect=sleep
-        fake('subprocess').run.return_value.stdout='12'
+        import subprocess
+        sub=fake('subprocess')
+        sub.run.return_value.stdout='12'
+        sub.run.return_value.returncode=0
+        sub.SubprocessError=subprocess.SubprocessError
         fake('signal',new=SimpleNamespace(SIGSTOP=1,SIGCONT=2,SIGTERM=3))
         self.paused=False
         def signal(pid,action):self.paused=action==1
         self.os.kill.side_effect=signal
+        def at_exec(*args):self.paused_at_exec=self.paused
+        self.os.execv.side_effect=at_exec
+        fake('RUN',new=screen.owner.parent)
+        fake('ISOLATION',new=screen.RUN/'isolation')
+        fake('RESULT',new=screen.RUN/'release-status.json')
         self.identity=fake('identity',side_effect=lambda pid:('start','T' if self.paused else 'R'))
         self.free=fake('free',return_value=True)
+
+    def _handoff(self):
+        target=self.s.owner.parent
+        self.identity.side_effect=lambda pid:('1234','T' if self.paused else 'R')
+        self.s.owner.write_text('12 1234')
+        self.os.environ={'SERVICE_RESULT':'success'}
+        self.paused=True
+        p=patch.object(self.s,'_updating',return_value=True)
+        p.start()
+        self.addCleanup(p.stop)
+        self.s.release()
+        self.assertFalse(self.s.owner.exists())
+        self.os.kill.assert_not_called()
+        ticket,=target.glob('tid-panel-return-*')
+        return ticket.name.split('-')[-1]
+
+    def test_handoff_requires_live_task_and_open_display(self):
+        import json
+        self.clock.time.return_value=500
+        permit=self.s.RUN/'tid-usr/permit'
+        permit.parent.mkdir()
+        permit.touch()
+        self.s.ISOLATION.write_bytes(b'local-open-v1\n')
+        for state,stamp,expected in [('applying',499,True),('returning',500,True),
+                                     ('checking',500,False),('installed',500,False),
+                                     ('applying',199,False),('applying',600,False)]:
+            self.s.RESULT.write_text(json.dumps(dict(state=state,stamp=stamp)))
+            self.assertEqual(self.s._updating(),expected)
+        self.s.RESULT.write_text('broken')
+        self.assertFalse(self.s._updating())
+        self.s.RESULT.write_text(json.dumps(dict(state='applying',stamp=500)))
+        self.s.subprocess.run.return_value.returncode=3
+        self.assertFalse(self.s._updating())
+        self.s.subprocess.run.return_value.returncode=0
+        self.s.ISOLATION.write_bytes(b'closed')
+        self.assertFalse(self.s._updating())
+        self.s.ISOLATION.write_bytes(b'local-open-v1\n')
+        permit.unlink()
+        self.assertFalse(self.s._updating())
+
+    def test_recovery_timer_inactive(self):
+        self.os.environ={'SERVICE_RESULT':'success'}
+        self.paused=True
+        self.s.subprocess.run.return_value.returncode=3
+        with patch.object(self.s,'_updating',return_value=True):
+            self.assertFalse(self.s._reserve(12,'start'))
+        self.assertEqual(self.s.subprocess.run.call_count,2)
+        self.assertFalse(list(self.s.RUN.glob('tid-panel-return-*')))
+
+    def test_handoff_expired_or_exec_failed(self):
+        ticket=self._handoff()
+        self.now=9
+        self.assertFalse(self.s._adopt())
+        self.s.expire(ticket)
+        self.os.kill.assert_called_once_with(12,2)
+        self.os.kill.reset_mock()
+        ticket=self._handoff()
+        self.os.execv.side_effect=OSError('exec failed')
+        with self.assertRaises(OSError):self.s._adopt()
+        self.s.expire(ticket)
+        self.os.kill.assert_called_once_with(12,2)
+        self.assertFalse(self.s.owner.exists())
+
+    def test_update_handoff_keeps_same_screen(self):
+        ticket=self._handoff()
+        self.s.enter()
+        self.os.execv.assert_called_once()
+        self.assertEqual(self.now,0)
+        # Mock exec returns. The test sees the failure cleanup only. There
+        # must be no release before exec, nor when the old timer later fires.
+        self.assertTrue(self.paused_at_exec)
+        self.os.kill.reset_mock()
+        self.s.expire(ticket)
+        self.os.kill.assert_not_called()
+
+    def test_update_resume_lost(self):
+        ticket=self._handoff()
+        self.s.expire('0'*20)
+        self.os.kill.assert_not_called()
+        self.s.expire(ticket)
+        self.s.expire(ticket)
+        self.os.kill.assert_called_once_with(12,2)
+
+    def test_update_busy_screen(self):
+        ticket=self._handoff()
+        self.free.return_value=False
+        self.assertFalse(self.s._adopt())
+        self.os.execv.assert_not_called()
+        self.s.expire(ticket)
+        self.os.kill.assert_called_once_with(12,2)
+
+    def test_update_display_replaced(self):
+        ticket=self._handoff()
+        self.identity.side_effect=lambda pid:('other','T')
+        self.assertFalse(self.s._adopt())
+        self.s.expire(ticket)
+        self.os.kill.assert_not_called()
+        self.os.execv.assert_not_called()
+
+    def test_recovery_timer_unavailable(self):
+        self.s.owner.write_text('12 start')
+        self.os.environ={'SERVICE_RESULT':'success'}
+        self.paused=True
+        with patch.object(self.s,'_updating',return_value=True):
+            self.s.subprocess.run.side_effect=OSError('no timer')
+            self.s.release()
+        self.assertEqual([x.args for x in self.os.kill.call_args_list],[(12,3),(12,2)])
+        self.assertFalse(self.s.owner.exists())
+
+    def test_native_exit_and_failure(self):
+        for result in ('success','exit-code'):
+            self.os.kill.reset_mock()
+            self.s.owner.write_text('12 start')
+            self.os.environ={'SERVICE_RESULT':result}
+            self.paused=True
+            with patch.object(self.s,'_updating',return_value=result!='success'):
+                self.s.release()
+            self.assertEqual([x.args for x in self.os.kill.call_args_list],[(12,3),(12,2)])
+
+    def test_update_respects_isolation(self):
+        ticket=self._handoff()
+        with patch.object(self.s,'_updating',return_value=False):
+            self.assertFalse(self.s._adopt())
+        self.os.execv.assert_not_called()
+        self.s.expire(ticket)
+        self.os.kill.assert_called_once_with(12,2)
 
     def test_transient_helper_after_pause(self):
         self.free.side_effect=[True,True,False,False,True]
