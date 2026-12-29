@@ -30,28 +30,60 @@ def release():
             finally:signal_ui(pid,started,signal.SIGCONT)
     except (ProcessLookupError,FileNotFoundError,ValueError):pass
     owner.unlink(missing_ok=True)
-def enter():
-    for _ in range(50):
+def ready_display():
+    # A compositor can be replaced while pidof, /proc and the panel service
+    # start up. Never reuse the previous process identity or extend the budget.
+    deadline=time.monotonic()+53
+    candidate=None
+    while time.monotonic()<deadline:
         ids=subprocess.run(['pidof','kvm_ui'],stdout=subprocess.PIPE,text=True).stdout.split()
         if len(ids)==1:
             pid=int(ids[0])
-            started,state=identity(pid)
-            if state in 'RS':break
+            try:
+                started,state=identity(pid)
+            except (FileNotFoundError,ProcessLookupError):
+                candidate=None
+                time.sleep(.25)
+                continue
+            if state in 'RS':
+                if candidate!=(pid,started):
+                    candidate=(pid,started)
+                    time.sleep(3)
+                    continue
+                if free(pid):
+                    return candidate
+                time.sleep(.5)
+                continue
+        candidate=None
         time.sleep(1)
-    else:raise RuntimeError('LCD not ready')
-    time.sleep(3)
+    raise RuntimeError('LCD busy' if candidate else 'LCD not ready')
+
+def enter():
+    pid,started=ready_display()
+    if identity(pid)[0]!=started or not free(pid):raise RuntimeError('LCD busy')
+    owner.write_text(str(pid)+' '+started)
     try:
-        if identity(pid)[0]!=started or not free(pid):raise RuntimeError('LCD busy')
-        owner.write_text(str(pid)+' '+started)
         signal_ui(pid,started,signal.SIGSTOP)
         for _ in range(50):
-            if identity(pid)==(started,'T'):break
+            current,state=identity(pid)
+            if current!=started:raise ProcessLookupError
+            if state=='T':break
             time.sleep(.02)
         else:raise RuntimeError('LCD busy')
-        if not free(pid):raise RuntimeError('LCD busy')
+        # A helper already exiting when the display was paused may still own
+        # the LCD for a few frames. Do not start TID over another application.
+        for attempt in range(6):
+            if identity(pid)!=(started,'T'):raise RuntimeError('LCD changed')
+            if free(pid):break
+            if attempt==5:raise RuntimeError('LCD busy')
+            time.sleep(.08)
         os.execv(sys.executable,[sys.executable,'-IB','/userapp/TID/main.py'])
     finally:
-        release()
+        # A successful exec replaces us. On failure resume the same foreground
+        # application without killing it. Normal TID exit still uses release().
+        try:signal_ui(pid,started,signal.SIGCONT)
+        except (ProcessLookupError,FileNotFoundError,ValueError):pass
+        owner.unlink(missing_ok=True)
 if __name__=='__main__':
     if sys.argv[1:]==['release']:release()
     elif sys.argv[1:]==['enter']:enter()

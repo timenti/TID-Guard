@@ -2,6 +2,10 @@
 
 # A first session with NanoKVM Pro
 
+> **Initial setup scope.** The installer uses `/opt/tid-suite` and creates the `tid-web`, `tid-storage` and `tid-s3` services. It does not register the USR isolation service, the VPN service or the trusted updater. Files in an archive do not activate these features. Check each on compatible hardware before relying on it for recovery.
+
+Before creating users or writing files, setup checks available space on each volume. Allow more than 2 GiB free on the data volume in addition to the application, Windows installer, databases and personal files. Storage refuses uploads with HTTP 507 when the reserve would be exhausted.
+
 ## Console
 
 Connect power and a trusted network. Run an HDMI cable from the computer's output to the KVM input. Connect the HID data port to the computer for keyboard and mouse control. Check that the stock console shows the expected display. Keep a local recovery path while setting up remote access.
@@ -12,12 +16,12 @@ Connect power and a trusted network. Run an HDMI cable from the computer's outpu
 | MCP only | You need a personal connection to ChatGPT | An installation without an existing agent |
 | In-place update | A compatible TID installation already works | [The update guide](UPDATES.en.md) |
 
-Download the [0.9.2 source archive](https://github.com/timenti/TID-Guard/releases/download/v0.9.2/tid-guard-0.9.2.tar.gz) and [SHA256SUMS](https://github.com/timenti/TID-Guard/releases/download/v0.9.2/SHA256SUMS) from the same release. From the directory containing both files, check the archive before unpacking it.
+Download the [0.9.3 source archive](https://github.com/timenti/TID-Guard/releases/download/v0.9.3/tid-guard-0.9.3.tar.gz) and [SHA256SUMS](https://github.com/timenti/TID-Guard/releases/download/v0.9.3/SHA256SUMS) from the same release. From the directory containing both files, check the archive before unpacking it.
 
 ```sh
-grep '  tid-guard-0.9.2.tar.gz$' SHA256SUMS | sha256sum -c - &&
-tar -xzf tid-guard-0.9.2.tar.gz &&
-cd TID-Guard-0.9.2 &&
+grep '  tid-guard-0.9.3.tar.gz$' SHA256SUMS | sha256sum -c - &&
+tar -xzf tid-guard-0.9.3.tar.gz &&
+cd TID-Guard-0.9.3 &&
 sh install.sh --suite --stage ../tid-preview
 ```
 

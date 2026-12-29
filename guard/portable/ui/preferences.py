@@ -121,7 +121,7 @@ SECURITY=[('guests','Вход и права гостей','people'),
           ('storage','Доступ к дискам','devices'),
           ('sessions','Активные сеансы','sessions')]
 
-RELEASE='v0.9.2'
+RELEASE='v0.9.3'
 UPDATER=Path('/usr/local/libexec/tid-release.pyz')
 def updates_module():
     if not UPDATER.is_file() or UPDATER.is_symlink():return None
@@ -133,6 +133,150 @@ def updates_module():
     tid_update_ui.install_icon()
     return tid_update_ui
 
+# This renderer lives in the signed panel, including on devices that keep the
+# original updater. It only observes the existing status file. The manager
+# remains the sole authority for checks, writes, confirmation and rollback.
+class UpdateView:
+    titles={'starting':'Запуск обновления','checking':'Проверка обновлений',
+            'loading':'Загрузка обновления','backup':'Резервная копия',
+            'applying':'Установка обновления','verifying':'Проверка служб',
+            'returning':'Восстановление','installed':'Обновление завершено',
+            'failed':'Ошибка обновления'}
+    def __init__(self,module):
+        self.module=module
+        self.poll=self.end=0
+        self.stage=self.base=self.logo=None
+        self.active=False
+
+    def observe(self,now):
+        if self.module is None:return None
+        if now>=self.poll:
+            import re
+            try:item=self.module.read_result()
+            except (OSError,ValueError,TypeError):item={}
+            state,tag=item.get('state'),item.get('tag','')
+            if not isinstance(state,str):state=''
+            if type(item.get('stamp')) is int and time.time()-item['stamp'] < -5:state=''
+            if not isinstance(tag,str) or not re.fullmatch(r'v[0-9]{1,4}(?:\.[0-9]{1,4}){2}',tag):tag=''
+            if state in self.titles and state in self.module.LABELS:
+                self.stage=state,tag
+                self.active=True
+            elif self.active:
+                self.active=False
+                self.end=now+2.4
+                self.stage=(state,tag) if state in ('installed','failed') else None
+            self.poll=now+(.20 if self.active else .75)
+        return self.stage if self.active or now<self.end else None
+
+    # Milestones, not a byte estimate. Completion requires the manager's
+    # installed event. Interruptions never advance the bar to the end.
+    milestones={'starting':0,'checking':1,'loading':2,'backup':3,
+                'applying':4,'verifying':5,'installed':6}
+
+    @staticmethod
+    def _wordmark():
+        # Guard's tid-shell.js home() on the 320 x 172 display. Render the
+        # vector mark once, including the open stem on D and its cubic curves.
+        from PIL import Image,ImageDraw,ImageFilter
+        mask=Image.new('L',(800,288))
+        pen=ImageDraw.Draw(mask)
+        def poly(points):
+            pen.polygon([(round(x*8),round(y*8)) for x,y in points],fill=255)
+        def bezier(a,b,c,d):
+            def pos(t,i):
+                r=1-t
+                return a[i]*r**3+3*b[i]*r*r*t+3*c[i]*r*t*t+d[i]*t**3
+            return [(pos(i/32,0),pos(i/32,1)) for i in range(33)]
+        poly([(3,0),(41,0),(38,8),(25,8),(25,36),(15,36),(15,8),(0,8)])
+        poly([(44,0),(54,0),(54,36),(44,36)])
+        poly([(61,0)]+bezier((79,0),(92,0),(100,6),(100,18))+
+             bezier((100,18),(100,30),(92,36),(79,36))+
+             [(61,36),(61,14),(71,14),(71,28)]+
+             bezier((79,28),(86,28),(90,25),(90,18))+
+             bezier((90,18),(90,11),(86,8),(79,8))+[(58,8)])
+        glyph=Image.new('L',(320,172))
+        glyph.paste(mask.resize((124,45),Image.Resampling.LANCZOS),(98,54))
+        glow=glyph.filter(ImageFilter.GaussianBlur(6))
+        face=Image.new('RGB',glyph.size)
+        face.paste('#737e93',mask=glow)
+        face.paste('#f2f6ff',mask=glyph)
+        return face
+
+    @staticmethod
+    def _waves(frame,now):
+        from math import sin,cos
+        from PIL import Image,ImageDraw,ImageChops
+        # Only the two edges move. Fade out before reaching the mark.
+        for left in (0,220):
+            strip=Image.new('L',(300,312))
+            d=ImageDraw.Draw(strip)
+            xvals=[(x*3,2.25*(x+left)) for x in range(0,105,4)]
+            for i in range(-8,9):
+                pts=[(x,round(153+4/3*(8*i+25*sin(u/86+now*1.6+i*.16)+
+                      13*cos(u/49-now*.95-i*.08)))) for x,u in xvals]
+                d.line(pts,fill=round(255*(.55-.035*abs(i))),width=2)
+            mask=strip.resize((100,104),Image.Resampling.LANCZOS)
+            ramp=Image.frombytes('L',(100,1),bytes(
+                max(0,min(255,round(255*(99-(99-x if left else x))/33))) for x in range(100)))
+            mask=ImageChops.multiply(mask,ramp.resize(mask.size,Image.Resampling.NEAREST))
+            frame.paste('#bbcbE3',(left,25,left+100,129),mask)
+
+    def frame(self,stage,now,animate):
+        from PIL import ImageDraw
+        import lcd_engine as lcd
+        from lcd_ink import pen
+        from lcd_style import RED
+        state,tag=stage
+        if self.logo is None:self.logo=self._wordmark()
+        if self.base is None or self.base[0]!=stage:
+            frame=self.logo.copy()
+            d=pen(frame)
+            caption=self.titles[state]
+            if tag and state in ('applying','installed'):caption+=' '+tag
+            tone=RED if state in ('failed','returning') else MUTED
+            label(d,lcd.face,160,127,caption,306,15,False,tone,'m')
+            self.base=stage,frame
+            self.began=now
+            self.target=self.milestones.get(state,0)/6
+            self.origin=min(getattr(self,'value',0),self.target)
+        frame=self.base[1].copy()
+        if animate and state not in ('installed','failed'):self._waves(frame,now)
+        # Interpolate only up to the last stage actually reported by TID.
+        weight=min(1,max(0,(now-self.began)/.42)) if animate and state!='installed' else 1
+        self.value=self.origin+(self.target-self.origin)*(1-(1-weight)**3)
+        d=ImageDraw.Draw(frame)
+        d.rounded_rectangle((36,147,283,150),radius=2,fill='#303035')
+        w=round(248*self.value)
+        if w:d.rounded_rectangle((36,147,35+w,150),radius=min(w//2,2),fill=WHITE)
+        if state in ('returning','failed'):
+            d.rounded_rectangle((36,147,283,150),radius=2,fill='#673733')
+        return frame
+
+
+def update_settings(module,options,nav,display,touch,animate):
+    from lcd_engine import frame_delay
+    motion=UpdateView(module)
+    def show(title,items,**kwargs):
+        if not kwargs.get('refresh'):return options(title,items,**kwargs)
+        # Re-evaluate the menu as soon as the manager publishes a new phase.
+        # A tap only dismisses this view, never starts a second job.
+        until=time.monotonic()+kwargs['refresh']
+        start=time.monotonic()
+        initial=motion.observe(start)
+        touch.rearm()
+        while True:
+            now=time.monotonic()
+            if now>=until or motion.observe(now)!=initial:return 'refresh'
+            check_alert(nav)
+            display.show(motion.frame(initial or ('starting',''),now,animate))
+            cost=time.monotonic()-now
+            delay=max(.002,frame_delay(cost,False)-cost) if animate else .12
+            events,turns=nav.read(touch,min(delay,max(0,until-time.monotonic())))
+            if 'click' in turns or any(k=='down' and t>=start for k,x,y,t in events):
+                return 'back'
+    module.run(show,RELEASE,UPDATER)
+
+
 def settings_rows(cfg,ssid,route,brightness):
     # This same definition drives both the controller and the offline review.
     enabled=int(cfg['transition'])+int(cfg['icons'])
@@ -140,6 +284,7 @@ def settings_rows(cfg,ssid,route,brightness):
             ('vpn','VPN','vpn',route),
             ('screen','Экран','sun',str(brightness)+' %'),
             ('motion','Анимации','motion',('Выкл.','Частично','Вкл.')[enabled]),
+            ('time','Дата и время','clock'),
             ('security','Безопасность','shield'),('log','Журнал','log')]+([('updates','Обновления','updates')] if updates_module() else [])
 
 def delay_rows(seconds):
@@ -162,8 +307,11 @@ def settings(nav,display,touch,ui,cfg,position=None):
         res=parent or options('Настройки',settings_rows(cfg,Wifi().home()[0],lcd_route.menu_name(),level()))
         parent=None
         if res=='back':return
+        if res=='time':
+            time_settings(nav,display,touch,ui,pos)
+            continue
         if res=='updates':
-            updates_module().run(options,RELEASE,UPDATER)
+            update_settings(updates_module(),options,nav,display,touch,cfg['icons'])
             continue
         if res in ('wifi','vpn'):return res
         if res=='screen':
@@ -189,4 +337,146 @@ def settings(nav,display,touch,ui,cfg,position=None):
                 pos['return_page']='log'
                 pos['browse_log']=journal
                 return selected
+
+
+# The management action stays on the physical panel. Only Chrony's own
+# configured sources are used. No new server, clock step or network route.
+def _time_allowed():
+    permit=Path('/run/tid-usr/permit')
+    state=Path('/var/lib/tid-usr/isolation')
+    try:
+        return (not permit.is_symlink() and permit.is_file() and not state.is_symlink()
+                and state.read_bytes()==b'local-open-v1\n')
+    except OSError:
+        return False
+
+def _chrony(measure=False):
+    import subprocess
+    binary=next((p for p in ('/usr/bin/chronyc','/usr/sbin/chronyc') if os.access(p,os.X_OK)),None)
+    if not binary:raise FileNotFoundError('chronyc')
+    args=['burst','4/4'] if measure else ['-n','-c','tracking']
+    if measure and not _time_allowed():raise PermissionError('isolation')
+    result=subprocess.run([binary,*args],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL,timeout=2,check=True,env={'LC_ALL':'C'})
+    line=result.stdout.decode('ascii').strip()
+    if measure:
+        if line!='200 OK':raise ValueError('request refused')
+        return
+    return _clock_sample(line)
+
+def _clock_sample(line):
+    # chronyc -c tracking uses epoch seconds and an unscaled clock correction.
+    # The refid and server address are never stored or shown.
+    import math
+    fields=line.split(',')
+    if len(fields)!=14 or '\n' in line:raise ValueError('tracking format')
+    stratum=int(fields[2])
+    ref,offset,delay,dispersion=map(float,(fields[3],fields[4],fields[10],fields[11]))
+    if not all(map(math.isfinite,(ref,offset,delay,dispersion))) or dispersion<0:
+        raise ValueError('tracking values')
+    if (fields[13]!='Normal' or not 1<=stratum<=15 or ref<=0 or
+            fields[0].upper() in ('00000000','7F7F0101')):
+        return None
+    return ref,abs(offset)+abs(delay)/2+dispersion
+
+def _valid_clock(sample,now,window):
+    return sample is not None and -1<=now-sample[0]<=window and sample[1]<1
+
+def _measure_clock(before,stop,progress):
+    import subprocess
+    if not _time_allowed():return 'blocked'
+    if stop.is_set():return 'cancelled'
+    _chrony(True)
+    end=time.monotonic()+24
+    waiting='timeout'
+    while not stop.wait(.8) and time.monotonic()<end:
+        if not _time_allowed():return 'blocked'
+        try:sample=_chrony()
+        except (OSError,ValueError,subprocess.SubprocessError):continue
+        if sample is None or (before and sample[0]==before[0]):continue
+        if time.monotonic()>=end:break
+        if _valid_clock(sample,time.time(),30):return 'updated'
+        if sample[1]>=1:
+            waiting='adjusting'
+            progress('adjusting')
+    return waiting
+
+_CLOCK_LOCK=None
+def time_settings(nav,display,touch,ui,pos):
+    import subprocess,threading
+    from queue import SimpleQueue,Empty
+    global _CLOCK_LOCK
+    if _CLOCK_LOCK is None:_CLOCK_LOCK=threading.Lock()
+    stop=threading.Event()
+    events=SimpleQueue()
+    state='checking'
+    busy=True
+    def worker(sync):
+        if not _CLOCK_LOCK.acquire(blocking=False):
+            events.put(('busy',False))
+            return
+        try:
+            before=_chrony()
+            if sync:
+                status=_measure_clock(before,stop,lambda msg:events.put((msg,True)))
+            elif not _time_allowed():status='blocked'
+            elif _valid_clock(before,time.time(),3600):status='ok'
+            elif before and before[1]>=1:status='adjusting'
+            else:status='unknown'
+        except (OSError,ValueError,subprocess.SubprocessError):
+            status='unavailable'
+        finally:
+            _CLOCK_LOCK.release()
+        events.put((status,False))
+    def start(sync):
+        try:threading.Thread(target=worker,args=(sync,),daemon=True).start()
+        except RuntimeError:events.put(('unavailable',False))
+    def changes(anchor,offset):
+        nonlocal state,busy
+        was_enabled=not busy and state!='blocked'
+        try:
+            while True:state,busy=events.get_nowait()
+        except Empty:pass
+        enabled=not busy and state!='blocked'
+        if enabled!=was_enabled:return ([('sync',)] if enabled else []),0
+    def tick():
+        return int(time.time()),state,busy
+    def paint(*args):
+        return time_frame(ui,time.time(),state,busy)
+    try:
+        start(False)
+        while True:
+            result=choose_row(nav,display,touch,ui,'Дата и время',[],position=pos,
+                              compact=True,painter=paint,repaint=tick,updates=changes)
+            if result!='sync':return
+            if not busy and state!='blocked':
+                state,busy='waiting',True
+                start(True)
+    finally:
+        stop.set()
+
+def time_frame(ui,stamp,state,busy):
+    from datetime import datetime
+    from clockface import ZONE
+    from lcd_engine import action_button
+    from lcd_style import RED
+    dt=datetime.fromtimestamp(stamp,ZONE)
+    im,d=header(ui,'Дата и время')
+    group(d,42,120)
+    label(d,ui.face,17,65,dt.strftime('%H:%M:%S'),151,26,True)
+    label(d,ui.face,300,65,dt.strftime('%d.%m.%Y'),126,18,False,WHITE,'r')
+    rule(d,86,17)
+    label(d,ui.face,17,104,'МСК · UTC+3',111,15,False,MUTED)
+    value={'checking':'Проверка…','ok':'Синхронизировано','unknown':'Нет свежих данных',
+           'waiting':'Ждём ответ…','updated':'Время обновлено','timeout':'Нет ответа',
+           'adjusting':'Идёт коррекция','unavailable':'Служба недоступна',
+           'blocked':'Доступ закрыт','busy':'Проверка занята'}[state]
+    tone=RED if state in ('timeout','unavailable','blocked') else MUTED
+    label(d,ui.face,300,104,value,168,15,False,tone,'r')
+    box=(3,127,316,169)
+    enabled=not busy and state!='blocked'
+    text='Синхронизировать' if enabled else 'Синхронизация…' if busy else 'Недоступно'
+    if state=='checking':text='Проверяем время…'
+    action_button(ui,d,box,text,primary=enabled,enabled=enabled)
+    return im,[('back',BACK)]+([('sync',box)] if enabled else [])
 

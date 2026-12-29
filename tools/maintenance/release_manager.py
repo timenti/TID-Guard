@@ -29,12 +29,15 @@ def stable(tool,deadline):
     while time.monotonic()<deadline:
         try:
             tx.usr_open()
-            runner(tool,'status',42)
+            remaining=deadline-time.monotonic()
+            if remaining<=0:return False
+            runner(tool,'status',min(42,remaining))
+            if time.monotonic()>=deadline:return False
             consecutive+=1
             if consecutive>=3:return True
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
             consecutive=0
-        time.sleep(8)
+        time.sleep(min(8,max(0,deadline-time.monotonic())))
     return False
 
 def stage(raw,signature,tag,manager):
@@ -58,7 +61,7 @@ def stage(raw,signature,tag,manager):
 def run(action,requested,manager):
     tx.usr_open()
     auto=action=='auto'
-    if auto:require(inactive(),'not idle')
+    if auto and not inactive():return
     current='v0.0.0' if action in ('preview','first') else installed()
     if action in ('preview','first'):
         require(b"RELEASE=" not in PANEL.read_bytes(),'already managed')
@@ -71,27 +74,42 @@ def run(action,requested,manager):
         report('available',tag)
         return
     require(tag==requested or auto,'selection changed')
-    if auto:require(inactive(),'active session')
+    if auto and not inactive():
+        report('deferred',tag)
+        return
     report('loading',tag)
     raw,signature=client.download(current,tag,tx.usr_open)
     tx.usr_open()
     item,tool=stage(raw,signature,tag,manager)
-    runner(item,'preview')
-    if action=='preview':
-        print('PREVIEW OK',tag)
-        report('available',tag)
-        return
-    if auto:require(inactive(),'active session')
-    report('backup',tag)
-    runner(item,'prepare')
-    require(tool.read_bytes()==item.read_bytes(),'backup')
+    try:
+        runner(item,'preview')
+        if action=='preview':
+            print('PREVIEW OK',tag)
+            report('available',tag)
+            return
+        if auto and not inactive():
+            report('deferred',tag)
+            return
+        report('backup',tag)
+        runner(item,'prepare')
+        require(tool.read_bytes()==item.read_bytes(),'backup')
+    finally:
+        # The independent timer uses change-*/update.zip, never this staging
+        # file. Remove just our copy, leaving any unexpected files untouched.
+        with contextlib.suppress(OSError):
+            item.unlink(missing_ok=True)
+            item.parent.rmdir()
     print('BACKUP',tool,flush=True)
-    if auto:require(inactive(),'active session')
+    if auto and not inactive():
+        report('deferred',tag)
+        return
     tx.usr_open()
     report('applying',tag)
     runner(tool,'apply',230)
     report('verifying',tag)
-    if not stable(tool,time.monotonic()+102) or installed()!=tag:
+    # Reserve 45 s for the confirm subprocess, plus its 30 s safety margin.
+    deadline=min(time.monotonic()+102,float((tool.parent/'armed').read_bytes())-75)
+    if not stable(tool,deadline) or installed()!=tag:
         report('returning',tag)
         raise RuntimeError('unconfirmed release')
     runner(tool,'confirm',45)
@@ -108,7 +126,8 @@ def main():
         fcntl.flock(file,fcntl.LOCK_EX|fcntl.LOCK_NB)
         try:run(cmd,args[0] if args else '',Path(sys.argv[0]).resolve())
         except Exception as exc:
-            with contextlib.suppress(Exception):report('failed')
+            with contextlib.suppress(Exception):
+                if json.loads(RESULT.read_bytes()).get('state')!='returning':report('failed')
             print('HELD',type(exc).__name__,flush=True)
             raise SystemExit(1) from None
 if __name__=='__main__':main()

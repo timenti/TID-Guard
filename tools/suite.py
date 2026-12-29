@@ -114,15 +114,7 @@ def stage(base, args, fingerprint):
             service("Web", WEB, f"guard/guard_launch.py --config {CONF}/guard.json", auth_config)]
     for name, data in zip(UNITS, cmds):
         write(at(SYSTEM) / name, data)
-    write(at(PANEL) / "app.toml", """[application]
-name = "TID"
-version = "0.7.3"
-descriptions = "Guard, Guests, Sessions and History"
-[author]
-name = "Timenti"
-[interaction]
-requires_user_input = true
-""")
+    write(at(PANEL) / "app.toml", device["guard/panel/app.toml"])
     write(at(PANEL) / "main.py",
           f'#!/usr/bin/python3\nimport os\nos.execv("{PY}", ["python3", "-EBs", "{APP}/guard/panel/main.py"])\n', 0o755)
     return hosts
@@ -148,6 +140,32 @@ def ready():
     return False
 
 
+def check_capacity(device, windows):
+    """Keep the Storage reserve free after provisioning, on its own volume."""
+    def volume(path):
+        while not path.exists():
+            if path.parent == path:
+                raise RuntimeError("Missing installation volume")
+            path = path.parent
+        return path.stat().st_dev, shutil.disk_usage(path).free
+
+    app_id, app_free = volume(APP.parent)
+    data_id, data_free = volume(FILES.parent)
+    conf_id, conf_free = volume(CONF.parent)
+    # Include allocation blocks, the public ZIP, the generated Windows
+    # package (temporarily in Storage) and the initial SQLite databases.
+    windows_bytes = sum(len(blob) + 4096 for blob in windows.values())
+    program_bytes = sum(len(blob) + 4096 for blob in device.values())
+    needs = {}
+    for dev, free, amount in ((app_id, app_free, program_bytes + windows_bytes),
+                              (data_id, data_free, 2 * 1024**3 + windows_bytes + 8 * 1024**2),
+                              (conf_id, conf_free, windows_bytes + 1024**2)):
+        current, space = needs.get(dev, (0, free))
+        needs[dev] = current + amount, min(space, free)
+    if any(space <= required for required, space in needs.values()):
+        raise SystemExit("Недостаточно места для TID и резерва Storage в 2 ГиБ. Установка не начата.")
+
+
 def preflight(args):
     import pwd
     import grp
@@ -164,6 +182,8 @@ def preflight(args):
     for path in [APP, CONF, STATE, FILES, RUNTIME, PANEL, *(SYSTEM / n for n in UNITS)]:
         if path.exists() or path.is_symlink():
             raise SystemExit(f"Уже существует {path}. Перезапись запрещена.")
+    _, cfg = settings(args)
+    check_capacity(*bundle.components(bundle.sources(), cfg))
     for user in (WEB, STORE):
         for lookup in (pwd.getpwnam, grp.getgrnam):
             try:

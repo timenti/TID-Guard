@@ -4,6 +4,26 @@
 
 # Изменения по версиям
 
+## 0.9.3 · Часы и обновление с экрана / Clock and on-device updates
+
+**Русский**
+
+- В **Настройки → Дата и время** можно сверить часы и запросить синхронизацию с настроенными источниками времени. Вход в браузере для этого не требуется. Проверка кодов Guard осталась прежней.
+- Во время обновления по краям логотипа TID движутся волны. Полоса внизу показывает этап установки. Она заполняется до конца только после подтверждения. При переходе с 0.9.2 новый экран появляется после перезапуска панели.
+- При касании, повороте колёсика или паузе в работе панели отсчёт пяти минут простоя начинается заново.
+- В мастере первой установки появилась проверка места под программы и резерв Storage. Версия в обоих описаниях приложения теперь совпадает с версией в настройках.
+
+**Обновление с 0.9.2**. Закончите передачу файлов и оставьте питание включённым. Откройте **Настройки → Обновления → Проверить обновления**. Для совместимой установки сверяются 28 файлов, заменяются два файла панели. Сохраняются настройки, привязки и установленный проверяющий модуль. Если проверка не проходит, не переустанавливайте систему поверх действующей. [Инструкция и откат](https://github.com/timenti/TID-Guard/blob/v0.9.3/docs/UPDATES.md).
+
+**English**
+
+- **Settings → Date and time** shows the device clock and requests synchronization from the configured time sources. No browser sign-in is required. Guard code verification is unchanged.
+- The display pairs the TID wave animation with a progress bar driven by actual update stages. Only confirmed updates fill the bar. On the first upgrade from 0.9.2 the new view appears after the panel restarts.
+- Touch, dial input and a paused display loop reset the five-minute idle period for automatic updates.
+- Initial setup checks space for the application and the Storage reserve. Both application manifests use the same release number as Settings.
+
+**Upgrading from 0.9.2**. Finish file transfers and keep the device powered. Select **Settings → Updates → Check for updates**. The compatible upgrade checks 28 files and replaces two panel files. Settings, device bindings and the installed verifier stay in place. If verification fails, keep the current installation intact. [Instructions and rollback](https://github.com/timenti/TID-Guard/blob/v0.9.3/docs/UPDATES.en.md).
+
 ## 0.9.2 · Восстановление связи после перезапуска Guard / Guard restart recovery
 
 **Русский**

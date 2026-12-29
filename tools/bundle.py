@@ -133,6 +133,13 @@ def unified(data, host):
                     raise ValueError("Missing web origin marker")
                 body=body.replace(b'kvm.example.invalid',host)
             result[key]=body
+    # Use the assembled panel's release, including overlays. Both User APP
+    # and the full package must identify the same build as Settings.
+    tags=re.findall(rb"(?m)^RELEASE='v([0-9]+\.[0-9]+\.[0-9]+)'$",result['guard/panel/preferences.py'])
+    if len(tags)!=1:raise ValueError("Missing or ambiguous panel release")
+    meta='guard/panel/app.toml'
+    result[meta],count=re.subn(rb'(?m)^version = "[^"]+"$',b'version = "'+tags[0]+b'"',result[meta])
+    if count!=1:raise ValueError("Ambiguous User APP metadata")
     for n in ('LICENSE','runtime.sha256'):
         result['guard/lib/'+n]=data['guard/portable/'+n]
     deps={n:sha256(result['guard/panel/'+n]).hexdigest()

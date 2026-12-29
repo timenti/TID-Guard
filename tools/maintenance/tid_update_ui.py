@@ -9,9 +9,10 @@ import tid_ui as t
 import lcd_engine as ui
 
 BASE='https://github.com/timenti/TID-Guard/releases/tag/'
+TAG=re.compile(r'v(?:0|[1-9]\d{0,3})(?:\.(?:0|[1-9]\d{0,3})){2}',re.ASCII)
 def link(release):
     version=release.get('tag',release.get('tag_name',''))
-    if type(version)!=str or not re.fullmatch(r'v(?:0|[1-9]\d{0,3})(?:\.(?:0|[1-9]\d{0,3})){2}',version,re.ASCII):
+    if type(version)!=str or not TAG.fullmatch(version):
         raise ValueError('stable version required')
     if release.get('draft') is not False or release.get('prerelease') is not False or release.get('html_url')!=BASE+version:
         raise ValueError('unpublished or wrong release')
@@ -41,7 +42,7 @@ def review_matrix(url):
         for x in range(n):
             if code.isDark(y,x):block.putpixel((x+4,y+4),0)
     return block.resize(((n+8)*scale,)*2,Image.Resampling.NEAREST)
-def screen(current,release=None,auto=False,focus=None,status=''):
+def screen(current,release=None,auto=False,focus=None,status='',result=''):
     im,d=t.header(ui,'Обновления')
     rows=[('back',t.BACK)]
     new=False
@@ -52,15 +53,22 @@ def screen(current,release=None,auto=False,focus=None,status=''):
     ui.label(d,ui.face,17,62,'Автообновление',209,17)
     t.toggle(im,280,62,auto)
     rows.append(('toggle',(2,42,317,81)))
-    ui.label(d,ui.face,17,102,('Доступна '+ver if new else 'Версия '+current),169,16,True)
+    title='Доступна '+ver if new else 'Версия '+current
+    if not new and not status:
+        if result=='current':title=current+' · Актуальна'
+        if result=='failed':title='Ошибка обновления'
+    ui.label(d,ui.face,17,102,title,162,16,True,t.RED if result=='failed' and not status else t.WHITE)
     if new or release:
         ui.label(d,ui.face,280,102,'Что нового',108,15,False,t.MUTED,'r')
         t.arrow(d,298,102)
         rows.append(('notes',(2,83,317,121)))
     box=(3,128,316,170)
     if not status:rows.append(('review' if new else 'check',box))
-    ui.action_button(ui,d,box,status or ('Обновить' if new else 'Проверить обновления'),primary=not status,focus=focus==len(rows)-1,enabled=not status)
-    if focus!=len(rows)-1:ui.list_focus(im,rows,focus)
+    action='Обновить' if new else 'Проверить обновления'
+    if result=='failed':action='Повторить проверку'
+    focused=not status and focus==len(rows)-1
+    ui.action_button(ui,d,box,status or action,primary=not status,focus=focused,enabled=not status)
+    if not focused:ui.list_focus(im,rows,focus)
     return ui.check_frame(im),rows
 
 def notes(release,focus=None):
@@ -101,12 +109,17 @@ RESULT=STATE/'release-status.json'
 IDLE=Path('/run/tid-release-idle')
 AUTO=Preference(STATE) if STATE.is_dir() else None
 LABELS={'checking':'Проверка…','loading':'Загрузка…','backup':'Резервная копия…','applying':'Обновление…','verifying':'Проверка служб…','returning':'Восстановление…'}
-_since=_check=0
+_since=_last=_check=None
 def read_result():
     try:
         v=json.loads(RESULT.read_bytes())
-        if not isinstance(v,dict) or not isinstance(v.get('stamp'),int):return {}
-        if time.time()-v['stamp']>360 and v.get('state') in LABELS:return dict(state='failed')
+        if not isinstance(v,dict) or type(v.get('stamp')) is not int:return {}
+        state=v.get('state')
+        if type(state)!=str or state not in (*LABELS,'current','available','installed','failed','deferred'):return {}
+        age=time.time()-v['stamp']
+        if age < -5 or (state in LABELS and age>540):return dict(state='failed')
+        if state=='available' and (not isinstance(v.get('tag'),str) or not TAG.fullmatch(v['tag'])):
+            return dict(state='failed')
         return v
     except (OSError,ValueError):return {}
 def start(manager,cmd,*args):
@@ -114,53 +127,77 @@ def start(manager,cmd,*args):
         '--property=RuntimeMaxSec=540s','/usr/bin/python3','-IBu',str(manager),cmd,*args],
         stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 def idle(now,clear,current,manager):
-    global _since,_check
+    global _since,_last,_check
+    # The home loop is suspended inside submenus. A gap must not count as
+    # five idle minutes, even if the last idle marker still exists.
+    if _last is None or not 0<=now-_last<10:
+        _since=None
+        IDLE.unlink(missing_ok=True)
+    _last=now
     if AUTO is None or not AUTO.read() or not clear or not Path('/run/tid-usr/permit').is_file():
-        _since=0
-        if IDLE.exists():IDLE.unlink()
+        _since=None
+        IDLE.unlink(missing_ok=True)
         return
-    if not _since:_since=now
+    if _since is None:
+        _since=now
+        _check=None
     if now-_since<300:return
     if IDLE.is_symlink():return
     if IDLE.exists():IDLE.touch()
     else:
         with IDLE.open('xb') as f:f.write(b'idle')
-    if now>=_check:
+    if _check is None or now>=_check:
         recent=read_result()
         _check=now+3600
-        if time.time()-recent.get('stamp',0)>=86400:
+        if not recent or recent.get('state')=='deferred' or time.time()-recent.get('stamp',0)>=86400:
             start(manager,'auto')
+
+def revision():
+    try:
+        st=RESULT.stat()
+        return st.st_ino,st.st_mtime_ns
+    except OSError:return None
+
 def run(options,current,manager):
     policy=Preference(STATE)
-    waiting=0
+    waiting=None
+    failed=False
     while True:
+        before=revision()
         result=read_result()
+        starting=False
+        if waiting:
+            previous,process,deadline=waiting
+            if previous!=before and result:
+                waiting=None
+            elif process.poll() not in (0,None) or time.monotonic()>=deadline:
+                waiting=None
+                failed=True
+            else:starting=True
+        if failed:result=dict(state='failed')
         mode=result.get('state','')
         tag=result.get('tag','') if mode=='available' else current
+        if mode=='available' and numbers(tag)<=numbers(current):
+            tag,mode=current,'current'
         record=dict(tag=tag,draft=False,prerelease=False,html_url=BASE+tag)
         try:link(record)
         except ValueError:record=None
-        busy=LABELS.get(mode,'')
-        if waiting and time.monotonic()<waiting:busy='Запуск…'
-        if waiting and time.monotonic()>=waiting:
-            if not busy and not result:mode='failed'
-            waiting=0
+        busy='Запуск…' if starting else LABELS.get(mode,'')
         def draw(*_):
-            im,rows=screen(current,record,policy.read(),status=busy)
-            if not busy and mode in ('failed','current'):
-                from lcd_ink import pen
-                d=pen(im)
-                d.rectangle((158,86,306,117),fill=t.GROUP)
-                ui.label(d,ui.face,297,102,'Ошибка' if mode=='failed' else 'Актуальна',130,15,False,t.RED if mode=='failed' else t.MUTED,'r')
-                rows=[row for row in rows if row[0]!='notes']
-            return im,rows
+            return screen(current,record,policy.read(),status=busy,result=mode)
+        draw.refresh_with_focus=bool(busy)
         choice=options('Обновления',[(k,'','') for k,_ in draw()[1][1:]],painter=draw,refresh=.65 if busy else 0)
         if choice=='back':return
         if choice=='toggle':
-            policy.set_enabled(not policy.read())
+            try:policy.set_enabled(not policy.read())
+            except (OSError,ValueError):failed=True
             continue
         if choice=='notes' and record:
             options('',[],painter=lambda *_:notes(record))
         if not busy and choice in ('check','review'):
-            start(manager,*(['check'] if choice=='check' else ['install',tag]))
-            waiting=time.monotonic()+1.3
+            if before!=revision():continue
+            failed=False
+            try:
+                process=start(manager,*(['check'] if choice=='check' else ['install',tag]))
+                waiting=(before,process,time.monotonic()+8)
+            except OSError:failed=True

@@ -14,7 +14,7 @@
   "panel/apps/Guard/editor.py": "45cd32af2f6212e2dcbebb4f2baf78cce24ee2cfa7cb999ffe43cc27bf371e19",
   "panel/apps/Guard/hardware.py": "fee7693c44ff738d940d380c3647bfa74ebab3c5c23000ef716b755e8b1f8095",
   "panel/home_loop.py": "06d4f0ea8fcfc14c197139b2bc38e25c0dfc55905c8dc8c516ca13e7c28e64a5",
-  "panel/preferences.py": "346d861ae1d2d00b1efa07a1010ce51012e7cca7acd2ef8f2406031abc333876",
+  "panel/preferences.py": "1d68847d72b8eac618f3e632be3170c90fb9bd2cd3158699248510554db78128",
   "panel/wifi_check.py": "3423803eeeb0f5e16c9306df34fcd001696b51b1834a171c3cd33ba68145d507",
   "portable/base-deps.json": "cfab0f11d986d2d07c03674e6721d066a878dbdb0b724a85e96997ed025e898b",
   "storage/exchange_usb_guard.py": "0d4c74fc094f10a927d632f3ea5ad11ca5d49458c426d3435868a6f004cb3344",

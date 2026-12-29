@@ -262,7 +262,13 @@ def choose_row(nav,display,touch,ui,title,rows,*,tool=None,empty='Список �
         if now-last>=60:return 'back'
         if page.back.visible or (origin is None and gesture.press is None and now-last>.4):
             check_alert(nav)
-        if refresh and now-started>=refresh and origin is None and gesture.press is None and menu.focus is None and not page.back.visible:return 'refresh'
+        if refresh and now-started>=refresh and origin is None and gesture.press is None and not page.back.visible:
+            if menu.focus is None:return 'refresh'
+            # Only opted-in progress views. Keep focus by action, never by
+            # index: an arriving update must not inherit the check button.
+            if getattr(painter,'refresh_with_focus',False) and position is not None and menu.focus>=menu.head:
+                position[('wheel',title)]=menu.stops[menu.focus][0]
+                return 'refresh'
         # A just-opened list can acquire its first rows while the dial is idle.
         # Poll only the view, never the radio or service on this thread.
         until_input=page.delay(time.monotonic())

@@ -13,8 +13,8 @@ from release_public import PUBLIC
 from release_signature import SIGNATURE
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 from tools.build_update import release,helper
-TAG='v0.9.2'
-CURRENT='v0.9.0'
+TAG='v0.9.3'
+CURRENT='v0.9.2'
 def entry():
     return dict(tag_name=TAG,draft=False,prerelease=False,html_url=client.WEB+'tag/'+TAG,assets=[
         dict(name=name,state='uploaded',browser_download_url=client.WEB+'download/'+TAG+'/'+name)
@@ -25,24 +25,46 @@ class Releases(unittest.TestCase):
         cls.raw=release(TAG)
     def test_build(self):
         self.assertEqual(self.raw,release(TAG))
-        Ed25519PublicKey.from_public_bytes(PUBLIC).verify(SIGNATURE,r.KEY+self.raw)
         with zipfile.ZipFile(io.BytesIO(self.raw)) as z:
             self.assertEqual({k[8:] for k in z.namelist() if k.startswith('program/')},r.KEYS)
             self.assertEqual(json.loads(z.read('manifest.json'))['build'],TAG)
         self.assertEqual(helper(),helper())
+
+    def test_update_panel_layout_version(self):
+        from tools import bundle
+        import tomllib
+        data=bundle.components(bundle.sources(),bundle.parameters(
+            'storage.example.org','192.168.56.1','192.168.56.2'))[0]
+        meta=tomllib.loads(data['guard/panel/app.toml'].decode())
+        self.assertEqual(meta['application']['version'],TAG[1:])
     def test_catalogue(self):
         self.assertEqual(client.latest(CURRENT,None,lambda *_:r.encode(entry())),TAG)
         for current in (TAG,'v0.10.0','v1.0.0'):
             self.assertIsNone(client.latest(current,None,lambda *_:r.encode(entry())))
         for change in (dict(prerelease=True),dict(draft=True),dict(html_url=client.WEB+'latest'),dict(assets=[])):
             with self.assertRaises(ValueError):client.latest(CURRENT,None,lambda *_:r.encode(dict(entry(),**change)))
+    def test_publisher_signature(self):
+        # A development build can run the offline suite before signing.
+        # Release packaging must always verify the publisher's signature.
+        from release_signature import SIGNED_TAG
+        if TAG!=SIGNED_TAG:self.skipTest('pending publisher signature for '+TAG)
+        Ed25519PublicKey.from_public_bytes(PUBLIC).verify(SIGNATURE,r.KEY+self.raw)
     def test_signature(self):
         for value in (self.raw[:-1],b'',self.raw+b'test'):
             with self.assertRaises(InvalidSignature):
                 client.download(CURRENT,TAG,None,lambda url,*_:SIGNATURE if url.endswith('.sig') else value)
         with self.assertRaises(InvalidSignature):
             r.verified(self.raw,SIGNATURE,b'\x31'*32,TAG,{},None)
-        self.assertEqual(client.download(CURRENT,TAG,None,lambda url,*_:SIGNATURE if url.endswith('.sig') else self.raw)[0],self.raw)
+        # A disposable key signs only this inert fixture. The real client
+        # must reject it with the installed trust root.
+        sample=b'non-installable test fixture'
+        key=Ed25519PrivateKey.generate()
+        sig=key.sign(r.KEY+sample)
+        fetch=lambda url,*_:sig if url.endswith('.sig') else sample
+        with self.assertRaises(InvalidSignature):client.download(CURRENT,TAG,None,fetch)
+        pub=key.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+        with patch.object(client,'PUBLIC',pub):
+            self.assertEqual(client.download(CURRENT,TAG,None,fetch),(sample,sig))
     def test_rejects_old_versions_and_foreign_redirects(self):
         for tag in (CURRENT,'v0.8.4','v0.8.3','v0.9.2-rc','v0.09.1','latest'):
             with self.assertRaises(ValueError):client.download(CURRENT,tag,None,lambda *_:self.fail())
@@ -69,7 +91,7 @@ class Releases(unittest.TestCase):
         changed={**baseline,'panel/home_loop.py':'0'*64}
         with self.assertRaises(ValueError):r.check_baseline(TAG,changed,baseline)
         with patch.object(r,'LEGACY',r.digest(r.encode(changed))):
-            r.check_baseline(TAG,changed,baseline)
+            r.check_baseline('v0.9.2',changed,baseline)
             with self.assertRaises(ValueError):r.check_baseline('v0.9.3',changed,baseline)
     @unittest.skipUnless(sys.platform=='linux','Linux service API')
     def test_restart_after_guard(self):
@@ -90,4 +112,253 @@ class Releases(unittest.TestCase):
         with patch.object(m.tx,'usr_open'),patch.object(m.time,'sleep'),patch.object(m,'runner',side_effect=[None,RuntimeError(),None,None,None]) as check:
             self.assertTrue(m.stable('example',float('inf')))
             self.assertEqual(check.call_count,5)
+
+class ClockTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import types
+        from tools import bundle
+        # Run the actual panel from the assembled component. Never load a
+        # hardware driver or run the time service during these tests.
+        data=bundle.components(bundle.sources(),bundle.parameters(
+            'storage.example.org','192.168.56.1','192.168.56.2'))[0]
+        cls.p=types.ModuleType('clock_test')
+        with patch.dict(sys.modules,{'panel':unittest.mock.Mock(),'tid_ui':unittest.mock.Mock(),
+                    'lcd_engine':unittest.mock.Mock(),'touch_ui':unittest.mock.Mock()}):
+            exec(compile(data['guard/panel/preferences.py'],'preferences.py','exec'),cls.p.__dict__)
+    def test_update_overlay_with_original_loader(self):
+        from types import SimpleNamespace
+        import time
+        state={}
+        # 0.9.2 exposes LABELS and read_result, but no version regexp.
+        loader=SimpleNamespace(LABELS={'applying':'','verifying':''},read_result=lambda:state)
+        view=self.p.UpdateView(loader)
+        state.update(state='installed',tag=CURRENT)
+        self.assertIsNone(view.observe(1))
+        state.update(state='applying',tag=TAG)
+        self.assertEqual(view.observe(2),('applying',TAG))
+        state.update(state='verifying',tag='invalid')
+        self.assertEqual(view.observe(2.3),('verifying',''))
+        state.update(state='installed',tag=TAG)
+        self.assertEqual(view.observe(2.6),('installed',TAG))
+        self.assertFalse(view.active)
+        self.assertIsNone(view.observe(5.1))
+        state.update(state='applying',stamp=int(time.time())+600)
+        self.assertIsNone(view.observe(6))
+        state.update(state='applying',stamp=int(time.time()))
+        self.assertEqual(view.observe(7),('applying',TAG))
+        state.update(state='failed')
+        self.assertEqual(view.observe(7.3),('failed',TAG))
+        self.assertNotIn('failed',view.milestones)
+        self.assertNotIn('returning',view.milestones)
+        self.assertEqual(view.milestones['installed'],max(view.milestones.values()))
+
+    def test_tracking(self):
+        p=self.p
+        line='C0000201,192.0.2.1,2,100.500,0.02,0,0,0,0,0,0.2,0.01,8,Normal'
+        self.assertTrue(p._valid_clock(p._clock_sample(line),101,30))
+        self.assertFalse(p._valid_clock(p._clock_sample(line),132,30))
+        self.assertFalse(p._valid_clock(p._clock_sample(line),90,30))
+        self.assertFalse(p._valid_clock(p._clock_sample(line.replace('0.02','-7200')),101,30))
+        self.assertFalse(p._valid_clock(p._clock_sample(line.replace('0.01','2.3')),101,30))
+        for bad in (line.replace('Normal','Not synchronised'),line.replace('C0000201','7F7F0101'),line.replace(',2,',',16,')):
+            self.assertIsNone(p._clock_sample(bad))
+        for bad in ('',line.replace('0.02','nan'),line.replace('0.2,0.01','inf,0.01'),line+',x',line+'\\n'+line):
+            with self.assertRaises(ValueError):p._clock_sample(bad)
+    def test_sync(self):
+        p=self.p
+        def probe(after,allowed=True):
+            from unittest.mock import Mock
+            stop=Mock()
+            stop.is_set.return_value=False
+            stop.wait.side_effect=[False,False,True]
+            with patch.object(p,'_time_allowed',return_value=allowed),patch.object(p,'time') as clock,patch.object(p,'_chrony',side_effect=[None,*after]) as calls:
+                clock.monotonic.return_value=5
+                clock.time.return_value=105
+                result=p._measure_clock((100,.02),stop,Mock())
+                self.assertEqual(calls.call_count,3 if allowed else 0)
+                return result
+        self.assertEqual(probe([(100,.02),(104,.05)]),'updated')
+        self.assertEqual(probe([(100,.02),(100,.02)]),'timeout')
+        self.assertEqual(probe([None,(104,5400.)]),'adjusting')
+        self.assertEqual(probe([OSError(),(50,.01)]),'timeout')
+        self.assertEqual(probe([],False),'blocked')
+    def test_isolation_and_failure(self):
+        import threading,subprocess
+        p=self.p
+        with patch.object(p,'_time_allowed',return_value=False),patch.object(p.os,'access',return_value=True),patch.object(subprocess,'run') as call:
+            with self.assertRaises(PermissionError):p._chrony(True)
+            call.assert_not_called()
+        with patch.object(p,'_time_allowed',return_value=True),patch.object(p.os,'access',return_value=True),patch.object(subprocess,'run') as call:
+            call.return_value.stdout=b'501 Not authorised'
+            with self.assertRaises(ValueError):p._chrony(True)
+            self.assertEqual(call.call_args.args[0],['/usr/bin/chronyc','burst','4/4'])
+            self.assertLessEqual(call.call_args.kwargs['timeout'],2)
+        with patch.object(p,'_time_allowed',side_effect=[True,False]),patch.object(p,'_chrony') as read:
+            stop=unittest.mock.Mock()
+            stop.is_set.return_value=stop.wait.return_value=False
+            self.assertEqual(p._measure_clock(None,stop,None),'blocked')
+            read.assert_called_once_with(True)
+        with patch.object(p,'_time_allowed',return_value=True),patch.object(p,'_chrony') as read:
+            stop=threading.Event()
+            stop.set()
+            self.assertEqual(p._measure_clock(None,stop,None),'cancelled')
+            read.assert_not_called()
+    def test_sync_menu(self):
+        import threading
+        p=self.p
+        frames=[]
+        def pick(*args,**kw):
+            self.assertEqual(args[4:6],('Дата и время',[]))
+            for _ in range(150):
+                changed=kw['updates'](None,0)
+                if changed:
+                    self.assertEqual(changed,([('sync',)],0))
+                    frames.append(kw['repaint']()[1])
+                    return 'back' if len(frames)==2 else 'sync'
+                threading.Event().wait(.01)
+            self.fail('missing live menu transition')
+        with patch.object(p,'choose_row',side_effect=pick),patch.object(p,'_time_allowed',return_value=True),patch.object(p,'_chrony',return_value=None),patch.object(p,'_measure_clock',return_value='updated') as sync:
+            p.time_settings(None,None,None,None,{})
+            sync.assert_called_once()
+            self.assertEqual(frames,['unknown','updated'])
+        with patch.object(p,'updates_module',return_value=None):
+            self.assertEqual([r[0] for r in p.settings_rows(p.DEFAULT,'','',64)].count('time'),1)
+
+
+class LcdStart(unittest.TestCase):
+    """Only the timing and ownership protocol. No real process signals."""
+    def setUp(self):
+        from contextlib import ExitStack
+        from types import SimpleNamespace
+        from guard.panel import screen
+        self.s = screen
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        def fake(name, **kwargs):
+            return stack.enter_context(patch.object(screen, name, **kwargs))
+        fake('owner',new=Path(stack.enter_context(TemporaryDirectory()))/'owner')
+        self.os=fake('os')
+        self.clock=fake('time')
+        self.now=0
+        def sleep(seconds):self.now+=seconds
+        self.clock.monotonic.side_effect=lambda:self.now
+        self.clock.sleep.side_effect=sleep
+        fake('subprocess').run.return_value.stdout='12'
+        fake('signal',new=SimpleNamespace(SIGSTOP=1,SIGCONT=2,SIGTERM=3))
+        self.paused=False
+        def signal(pid,action):self.paused=action==1
+        self.os.kill.side_effect=signal
+        self.identity=fake('identity',side_effect=lambda pid:('start','T' if self.paused else 'R'))
+        self.free=fake('free',return_value=True)
+
+    def test_transient_helper_after_pause(self):
+        self.free.side_effect=[True,True,False,False,True]
+        self.s.enter()
+        self.os.execv.assert_called_once()
+        self.assertLess(self.now,4)
+        self.assertFalse(self.paused)
+
+    def test_busy_before_pause(self):
+        self.free.return_value=False
+        with self.assertRaisesRegex(RuntimeError,'busy'):self.s.enter()
+        self.os.kill.assert_not_called()
+        self.os.execv.assert_not_called()
+        self.assertLessEqual(self.now,54)
+
+    def test_busy_after_pause(self):
+        self.free.side_effect=lambda pid:not self.paused
+        with self.assertRaisesRegex(RuntimeError,'busy'):self.s.enter()
+        self.os.execv.assert_not_called()
+        self.assertEqual([x.args for x in self.os.kill.call_args_list],[(12,1),(12,2)])
+        self.assertFalse(self.s.owner.exists())
+
+    def test_pid_replaced(self):
+        self.identity.side_effect=[('start','R')]*4+[('other','R')]*2
+        with self.assertRaises(ProcessLookupError):self.s.enter()
+        self.os.execv.assert_not_called()
+        self.assertEqual([c.args for c in self.os.kill.call_args_list],[(12,1)])
+        self.assertFalse(self.s.owner.exists())
+
+    def test_disappearing_process(self):
+        self.identity.side_effect=[FileNotFoundError(),('start','R'),('start','R')]
+        self.assertEqual(self.s.ready_display(),(12,'start'))
+        self.os.kill.assert_not_called()
+
+class FirstInstall(unittest.TestCase):
+    def test_capacity_before_provisioning(self):
+        from types import SimpleNamespace
+        with patch.object(sys,'path',[str(Path(__file__).resolve().parents[1]),*sys.path]):
+            import suite
+        with TemporaryDirectory() as d:
+            base=Path(d)
+            with patch.multiple(suite,APP=base/'opt/tid',CONF=base/'etc/tid',FILES=base/'data/tid'),\
+                    patch.object(suite.shutil,'disk_usage') as usage:
+                for size in (384,2048,2057,4096):
+                    usage.return_value=SimpleNamespace(free=size*1024**2)
+                    if size==4096:
+                        suite.check_capacity({'program':b'x'},{'setup':b'z'})
+                    else:
+                        with self.assertRaises(SystemExit):
+                            suite.check_capacity({'program':b'x'},{'setup':b'z'})
+            self.assertEqual(list(base.iterdir()),[])
+
+class IdlePanel(unittest.TestCase):
+    def test_immediate_cancel_and_heartbeat(self):
+        import ast
+        from unittest.mock import Mock,call
+        # Exercise only UpdateIdle from the actual home loop. The other
+        # classes require the hardware framebuffer and the wheel driver.
+        path=Path(__file__).resolve().parents[2]/'guard/portable/ui/home_loop.py'
+        node,=[n for n in ast.parse(path.read_bytes()).body if isinstance(n,ast.ClassDef) and n.name=='UpdateIdle']
+        ns={}
+        exec(compile(ast.Module([node],type_ignores=[]),str(path),'exec'),ns)
+        ui=Mock()
+        reporter=ns['UpdateIdle'](ui,CURRENT,'manager')
+        for t,clear in [(0,True),(1,True),(3,True),(3.01,False),(3.02,True),(13.02,True),(12,True)]:
+            reporter.report(t,clear)
+        self.assertEqual(ui.idle.call_args_list,[call(t,clear,CURRENT,'manager') for t,clear in [
+            (0,False),(0,True),(3,True),(3.01,False),(3.02,True),(13.02,False),(13.02,True),(12,False),(12,True)]])
+        ui.idle.side_effect=OSError()
+        reporter.report(12.1,False)
+        ui.idle.side_effect=None
+        reporter.report(12.2,True)
+        self.assertEqual(ui.idle.call_args_list[-2:],[call(12.2,False,CURRENT,'manager'),call(12.2,True,CURRENT,'manager')])
+
+@unittest.skipUnless(sys.platform=='linux','Linux service API')
+class Manager(unittest.TestCase):
+    def test_verification_deadline(self):
+        import release_manager as m
+        from unittest.mock import Mock
+        clock=Mock()
+        clock.monotonic.side_effect=[0,0,1,1,9,9,10,10,18,18,21]
+        with patch.object(m,'time',clock),patch.object(m.tx,'usr_open'),patch.object(m,'runner') as check:
+            self.assertFalse(m.stable('example',20))
+            self.assertEqual(check.call_args.args[-1],2)
+
+    def test_activity_during_auto(self):
+        import release_manager as m
+        from contextlib import ExitStack
+        with TemporaryDirectory() as d,ExitStack() as stack:
+            work=Path(d)/'stage-test'
+            work.mkdir()
+            item=work/'candidate.zip'
+            tool=Path(d)/'change-test'/'update.zip'
+            tool.parent.mkdir()
+            for f in (item,tool):f.write_bytes(b'fixture')
+            def fake(obj,field,**kw):return stack.enter_context(patch.object(obj,field,**kw))
+            fake(m.tx,'usr_open')
+            fake(m,'inactive',side_effect=[True,True,True,False])
+            fake(m,'installed',return_value=CURRENT)
+            fake(m.client,'latest',return_value=TAG)
+            fake(m.client,'download',return_value=(b'file',b'sig'))
+            fake(m,'stage',return_value=(item,tool))
+            report=fake(m,'report')
+            run=fake(m,'runner')
+            m.run('auto','',None)
+            self.assertEqual([c.args[1] for c in run.call_args_list],['preview','prepare'])
+            self.assertFalse(work.exists())
+            self.assertEqual(tool.read_bytes(),b'fixture')
+            report.assert_called_with('deferred',TAG)
+
 if __name__=='__main__':unittest.main()

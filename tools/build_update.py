@@ -54,7 +54,8 @@ def main():
     if args.unsigned:
         (args.out/'unsigned.bin').write_bytes(raw)
     else:
-        from release_signature import SIGNATURE
+        from release_signature import SIGNATURE,SIGNED_TAG
+        r.require(args.tag==SIGNED_TAG,'publisher signature missing for this version')
         Ed25519PublicKey.from_public_bytes(PUBLIC).verify(SIGNATURE,r.KEY+raw)
         (args.out/'TID-Update.zip').write_bytes(raw)
         (args.out/'TID-Update.zip.sig').write_bytes(SIGNATURE)

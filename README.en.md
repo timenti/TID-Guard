@@ -4,7 +4,7 @@
 
 <h1 align="center">TID Guard for NanoKVM Pro</h1>
 <p align="center">See the HDMI console, grant a guest access and decide which drives to share from the device in front of you.</p>
-<p align="center"><a href="https://github.com/timenti/TID-Guard/releases/tag/v0.9.2"><b>Version 0.9.2</b></a>　·　<a href="docs/GUIDE.en.md">Getting started</a>　·　<a href="docs/UPDATES.en.md">Updating an existing KVM</a>　·　<a href="docs/TOOLS.md">MCP catalogue</a></p>
+<p align="center"><a href="https://github.com/timenti/TID-Guard/releases/tag/v0.9.3"><b>Version 0.9.3</b></a>　·　<a href="docs/GUIDE.en.md">Getting started</a>　·　<a href="docs/UPDATES.en.md">Updating an existing KVM</a>　·　<a href="docs/TOOLS.md">MCP catalogue</a></p>
 
 ## Start with the task
 
@@ -16,15 +16,15 @@
 | Use ChatGPT to check or control the console | [MCP profiles](docs/GUIDE.en.md#mcp) | A personal tunnel and a suitable profile |
 | Update without losing local settings | [Release guide](docs/UPDATES.en.md) | A supported baseline and a trusted update manager |
 
-## New in 0.9.2
+## New in 0.9.3
 
-The first upgrade now waits for the VPN to reconnect after Guard restarts. Verification continues as soon as the original route, website and MCP are ready.
+Open **Settings → Date and time** on the KVM to check the clock and request synchronization, even when you cannot sign in to Guard. The display shows the current update stage. Touching the panel or turning the dial immediately resets the automatic update idle period.
 
 The panel now has a release page on compatible installations. Scan the code with your phone to read the notes for that exact version. Automatic updates start off. The updater verifies the signature, checks the installed code and keeps a local copy before switching versions. An independent five-minute timer starts before the first write.
 
 ![The 320 × 172 display showing a version check, available update and release QR code](assets/updates.png)
 
-The signed update covers **28 program files** in the supported layout. It leaves local identities, access grants, subscriptions, network settings and the Windows host image in place. A failed health check triggers a return to the previous programs. Keep the device powered throughout the update.
+The 0.9.2 upgrade checks **28 program files** and replaces two panel files. It leaves local identities, access grants, subscriptions, network settings and the Windows host image in place. A failed health check triggers a return to the previous programs. Keep the device powered throughout the update.
 
 ## What runs where
 
@@ -37,6 +37,6 @@ The signed update covers **28 program files** in the supported layout. It leaves
 
 ## Downloads and reference
 
-[Source archive](https://github.com/timenti/TID-Guard/releases/download/v0.9.2/tid-guard-0.9.2.tar.gz) · [SHA-256](https://github.com/timenti/TID-Guard/releases/download/v0.9.2/SHA256SUMS) · [Offline architecture viewer · RU](https://github.com/timenti/TID-Guard/releases/download/v0.9.2/TID-Architecture.html) · [Machine-readable catalogue](docs/mcp-catalogue.json)
+[Source archive](https://github.com/timenti/TID-Guard/releases/download/v0.9.3/tid-guard-0.9.3.tar.gz) · [SHA-256](https://github.com/timenti/TID-Guard/releases/download/v0.9.3/SHA256SUMS) · [Offline architecture viewer · RU](https://github.com/timenti/TID-Guard/releases/download/v0.9.3/TID-Architecture.html) · [Machine-readable catalogue](docs/mcp-catalogue.json)
 
 Read the [operating limits](docs/GUIDE.en.md#boundaries) before enabling remote control. Existing installations must pass the upgrade compatibility check. The first-install wizard is for an empty device. Independent project for NanoKVM Pro hardware.

@@ -6,6 +6,10 @@
 
 Мастер `sh install.sh --suite` готовит веб-клиент, Guard, дисплей TID, Storage, S3 и одну привязку Windows. В конце можно запустить установщик MCP. Режим рассчитан **на чистое устройство**. Не запускайте его поверх работающей версии.
 
+> **Границы первой установки.** Мастер размещает программы в `/opt/tid-suite` и создаёт службы `tid-web`, `tid-storage` и `tid-s3`. Он не регистрирует службу аварийной изоляции USR, VPN и доверенный установщик обновлений. Наличие файлов в архиве само по себе не включает эти возможности. До отдельной проверки на совместимой плате не полагайтесь на них для восстановления.
+
+До создания пользователей и записи файлов установщик проверяет свободное место по разделам. Оставьте на разделе данных больше 2 ГиБ сверх места под программы, установочный архив для Windows, базы и свои файлы. Если места меньше, Storage отклоняет новые загрузки с кодом 507.
+
 ## Что подготовить
 
 - Совместимая NanoKVM Pro, работающие HDMI, USB HID и USB-сеть. Проверьте штатную панель и считайте текущие адреса обоих концов USB-сети. Нужны два адреса одной частной сети /24. Мастер не меняет адреса адаптеров.
@@ -15,22 +19,22 @@
 
 ## 1　Проверьте релиз
 
-Для действующей установки сначала прочитайте [план обновления и отката](FILE-ACCESS.md). В терминале NanoKVM выполните блок целиком. Он скачает [архив 0.9.2](https://github.com/timenti/TID-Guard/releases/download/v0.9.2/tid-guard-0.9.2.tar.gz) и [SHA256SUMS](https://github.com/timenti/TID-Guard/releases/download/v0.9.2/SHA256SUMS), проверит архив до распаковки и затем сверит файлы по манифесту. Нужны `curl`, `awk`, `sha256sum`, `tar` и Python 3.
+Для действующей установки сначала прочитайте [план обновления и отката](FILE-ACCESS.md). В терминале NanoKVM выполните блок целиком. Он скачает [архив 0.9.3](https://github.com/timenti/TID-Guard/releases/download/v0.9.3/tid-guard-0.9.3.tar.gz) и [SHA256SUMS](https://github.com/timenti/TID-Guard/releases/download/v0.9.3/SHA256SUMS), проверит архив до распаковки и затем сверит файлы по манифесту. Нужны `curl`, `awk`, `sha256sum`, `tar` и Python 3.
 
 ```sh
 (
   set -eu
-  mkdir -m 700 tid-release-0.9.2
-  cd tid-release-0.9.2
-  release=https://github.com/timenti/TID-Guard/releases/download/v0.9.2
-  archive=tid-guard-0.9.2.tar.gz
+  mkdir -m 700 tid-release-0.9.3
+  cd tid-release-0.9.3
+  release=https://github.com/timenti/TID-Guard/releases/download/v0.9.3
+  archive=tid-guard-0.9.3.tar.gz
   curl -fL "$release/$archive" -o "$archive"
   curl -fL "$release/SHA256SUMS" -o SHA256SUMS
   awk -v file="$archive" '$2 == file { print }' SHA256SUMS | sha256sum -c -
   tar -xzf "$archive"
-  cd TID-Guard-0.9.2
+  cd TID-Guard-0.9.3
   python3 tools/bundle.py --check
-) && cd tid-release-0.9.2/TID-Guard-0.9.2
+) && cd tid-release-0.9.3/TID-Guard-0.9.3
 ```
 
 При ошибке контрольной суммы остановитесь. Если хотите предварительно увидеть структуру установки, выполните `sh install.sh --suite --stage ../tid-preview`. Это создаст новую папку с шаблонами и без паролей. Она не предназначена для запуска служб.
@@ -74,7 +78,7 @@ sh install.sh --suite
 
 **Не публикуйте этот ZIP и не давайте его другу для установки на другой KVM.** Каждый владелец создаёт свой архив. После установки храните резервную копию только в защищённом месте. Новый ПК и другая KVM требуют собственного согласия и сопряжения.
 
-Для удалённого ноутбука с [Microsoft Pluton на AMD](FILE-ACCESS.md#сертификаты-pluton) используйте [установщик Tid Drive](https://github.com/timenti/TID-Guard/releases/download/v0.9.2/TIDDrive.exe) без профиля USB. В Проводнике он работает через rclone и WinFsp по S3. Отдельный сервер SMB ему не нужен. При проблемах с записью проверьте [режим S3](FILE-ACCESS.md) и права самого тома.
+Для удалённого ноутбука с [Microsoft Pluton на AMD](FILE-ACCESS.md#сертификаты-pluton) используйте [установщик Tid Drive](https://github.com/timenti/TID-Guard/releases/download/v0.9.3/TIDDrive.exe) без профиля USB. В Проводнике он работает через rclone и WinFsp по S3. Отдельный сервер SMB ему не нужен. При проблемах с записью проверьте [режим S3](FILE-ACCESS.md) и права самого тома.
 
 Проверьте открытие разрешённых дисков и скачивание небольшого тестового файла. На двух мониторах откройте по одному окну, переключитесь через меню и убедитесь, что окна остались на местах. [Повторный запуск и выбор HDMI](../windows/Setup-README.txt).
 

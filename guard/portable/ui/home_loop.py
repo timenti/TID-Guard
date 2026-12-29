@@ -258,6 +258,30 @@ def choose(focus,desk,sleeping=False):
         if touch:touch.close()
         if display:display.close()
 
+class UpdateIdle:
+    """Revoke idle permission on the edge, including before blocking menus."""
+    def __init__(self,module,tag,updater):
+        self.module=module
+        self.tag,self.updater=tag,updater
+        self.last=None
+        self.clear=None
+
+    def report(self,now,clear):
+        if self.module is None:return
+        elapsed=None if self.last is None else now-self.last
+        if self.clear==clear and elapsed is not None and 0<=elapsed<3:return
+        try:
+            # A paused panel cannot vouch for the intervening time. Clear the
+            # old marker even when running with the original 0.9.2 updater.
+            if clear and (elapsed is None or elapsed<0 or elapsed>=10):
+                self.module.idle(now,False,self.tag,self.updater)
+            self.module.idle(now,clear,self.tag,self.updater)
+        except Exception:
+            self.clear=self.last=None
+            return
+        self.clear,self.last=clear,now
+
+
 def run(focus,desk,nav,display,touch,sleeping):
     from touch_ui import Timeline
     from guard_history import FILE
@@ -265,7 +289,10 @@ def run(focus,desk,nav,display,touch,sleeping):
     from preferences import settings,account_count,load,level,updates_module,RELEASE,UPDATER
     try:maintenance=updates_module()
     except Exception:maintenance=None
-    next_maintenance=0
+    from preferences import UpdateView
+    progress=UpdateView(maintenance)
+    update_idle=UpdateIdle(maintenance,RELEASE,UPDATER)
+    update_idle.report(time.monotonic(),False)
     import lcd_route
     from wifi_panel import Wifi,networks
     cfg=load()
@@ -321,7 +348,8 @@ def run(focus,desk,nav,display,touch,sleeping):
     flow.clear()
     animation=0
     def present(now,change=None):
-        image=clock(minute,count,devices,tx) if show_clock else desk.paint(focus)
+        if update_stage:image=progress.frame(update_stage,now,cfg['icons'])
+        else:image=clock(minute,count,devices,tx) if show_clock else desk.paint(focus)
         if home_visible:
             indicator.paint(image)
             image=flow.paint(image,now).copy()
@@ -379,6 +407,8 @@ def run(focus,desk,nav,display,touch,sleeping):
                 web=now+WEB_INTERVAL
                 if refresh-web<.055:web=refresh
             desk.schedule(now)
+        if desk.card or desk.log or desk.offline or desk.live:
+            update_idle.report(now,False)
         if desk.card and desk.card[0]==3:
             from device_panel import manage
             desk.card=None
@@ -451,10 +481,9 @@ def run(focus,desk,nav,display,touch,sleeping):
             desk.present_transfer(active)
             active=None
         show_clock=sleeping and not desk.card
-        if maintenance and now>=next_maintenance:
-            next_maintenance=now+3
-            try:maintenance.idle(now,show_clock and not count and not tx and not desk.offline,RELEASE,UPDATER)
-            except Exception:pass
+        update_idle.report(now,bool(show_clock and not desk.log and not count and not tx and not desk.offline))
+        update_stage=progress.observe(now) if show_clock and not desk.log else None
+        moving=bool(update_stage and progress.active and cfg['icons'])
         home_visible=not (show_clock or desk.card or desk.log)
         if not home_visible:indicator.poll=0
         changed=home_visible and indicator.update(now,lcd_route.read_route,cfg['icons'])
@@ -462,6 +491,7 @@ def run(focus,desk,nav,display,touch,sleeping):
             desk.home_info=(account_count(desk.client),None)
             home_refresh=now+3
         view=('clock',minute,count,devices,tx) if show_clock else desk.view()
+        if update_stage:view=('update',update_stage)
         buttons=desk.buttons()
         if view!=last:
             leave.reset()
@@ -472,7 +502,7 @@ def run(focus,desk,nav,display,touch,sleeping):
             elif desk.log:focus=min(focus,len(buttons)-1)
             elif last and last[0] is not None:focus=-1
             if focus>=len(buttons):focus=-1
-            if cfg['transition'] and show_clock and last and last[0]=='clock':
+            if cfg['transition'] and show_clock and not update_stage and last and last[0]=='clock':
                 transition(display,minute,last[2:],(count,devices,tx))
                 fade.frame(clock(minute,count,devices,tx),now,False)
             else:
@@ -487,7 +517,7 @@ def run(focus,desk,nav,display,touch,sleeping):
             nav.reset(view,now,max(0,focus),focus>=0,delay)
             gesture=Gesture(now+delay)
             last=view
-        elif (desk.card and desk.animate or fade.source is not None) and now>=animation:
+        elif (moving or desk.card and desk.animate or fade.source is not None) and now>=animation:
             animation=present(now)
         elif home_visible:
             redrawing=leave.tick(now)
@@ -496,7 +526,7 @@ def run(focus,desk,nav,display,touch,sleeping):
         wait=refresh-time.monotonic()
         if home_visible:wait=flow.delay(time.monotonic(),min(wait,indicator.frame-time.monotonic()))
         if desk.live and desk.had_feed and not desk.offline:wait=min(wait,web-time.monotonic())
-        if desk.card and desk.animate or fade.source is not None:wait=min(wait,animation-time.monotonic())
+        if moving or desk.card and desk.animate or fade.source is not None:wait=min(wait,animation-time.monotonic())
         if desk.card:wait=min(wait,desk.expires()-time.monotonic())
         if desk.card and desk.card[0]!=6 and desk.expires()<=time.monotonic():refresh=0
         if show_clock:wait=min(wait,60-time.time()%60)
@@ -504,6 +534,7 @@ def run(focus,desk,nav,display,touch,sleeping):
         elif not desk.card:wait=min(wait,idle-(time.monotonic()-nav.last))
         if press.next is not None:wait=min(wait,press.next-time.monotonic())
         events,turns=read_home(nav,touch,wait,desk.feed)
+        if events or turns:update_idle.report(time.monotonic(),False)
         if home_visible and leave.start is not None and leave.frame==leave.frames:
             # Drain a queued release/move before consulting the kernel. A held
             # stationary finger produces no new events at the deadline.
@@ -526,7 +557,7 @@ def run(focus,desk,nav,display,touch,sleeping):
         if show_clock:
             from clockface import layout
             hit=next(((x,y) for kind,x,y,_ in events if kind=='down'),None)
-            if hit and 4<=hit[1]<=36:
+            if not update_stage and hit and 4<=hit[1]<=36:
                 for i,(x,w) in enumerate(layout(count,devices,tx)):
                     if w and x<=hit[0]<x+w:
                         if i==0:

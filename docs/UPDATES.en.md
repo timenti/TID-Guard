@@ -2,6 +2,16 @@
 
 # Updating a working KVM
 
+> On-device updates require a compatible managed installation and a previously verified updater. The [first installation](GUIDE.en.md) has a different service layout. If Updates is missing, do not rerun the installer on a configured board.
+
+## When the clock is wrong and sign-in fails
+
+Starting with 0.9.3, open **Settings → Date and time** on the physical display. The page uses Moscow time (UTC+3) like the TID clock. Select **Synchronize** once. You can do this without a browser session.
+
+The panel asks the [standard NanoKVM Pro time service](https://github.com/sipeed/NanoKVM-Pro/blob/3b45b354118570fbf8257e13237ae1d793c78c39/server/utils/chrony.go) for fresh measurements from its configured sources. Wait while corrections are in progress. If no reply arrives, check connectivity and reopen the page. USR isolation blocks this request. Once the clocks agree, wait for a fresh code and enter it only in Guard.
+
+## On-device updates
+
 Close files on shared volumes and finish transfers. Leave the KVM powered and connected. Stay near the device for the first upgrade.
 
 ![Version check, available release and notes on a phone](../assets/updates.png)
@@ -15,7 +25,7 @@ Automatic updates default to off. With opt-in enabled, the clock screen needs fi
 
 ## What stays local
 
-The update covers 28 program files on a matching TID layout. Owner identity, certificates, pairing records, network settings, VPN subscriptions and storage permissions stay in their existing locations. The Windows host, USB image, removable card and Sipeed firmware are outside the update. Each device keeps its own recovery copy. Back up personal data separately before hardware replacement or reimaging.
+The upgrade from 0.9.2 to 0.9.3 checks 28 program files and replaces only `panel/home_loop.py` and `panel/preferences.py`. On this transition the new screen appears after the panel restarts. The bar tracks milestones and fills completely only after confirmation. Owner identity, certificates, pairing records, network settings, VPN subscriptions and storage permissions stay in their existing locations. The Windows host, USB image, removable card and Sipeed firmware are outside the update. Each device keeps its own recovery copy. Back up personal data separately before hardware replacement or reimaging.
 
 The device checks the detached Ed25519 signature before opening the archive. It checks the source version, local program hashes, file permissions and running services. Unrecognized installations stop without replacing programs. An independent five-minute timer starts before the first write. A write failure initiates recovery immediately. Automatic acceptance requires repeated successful service and channel checks. Without acceptance the timer restores the previous programs. Physical isolation takes priority. The return waits for a local release of USR if necessary.
 
@@ -23,21 +33,18 @@ The timer runs while the device is powered. Inspect an interrupted transaction l
 
 ## First transition
 
-Use the 0.9.2 installer for the first transition. An in-panel upgrade from 0.9.0 checks 28 files and changes only the panel version. It retains the installed verifier. After a failed first attempt, verify rollback with the backup’s `status` command before trying again.
+The 0.9.3 package targets an existing managed 0.9.2 installation with a verified release manager. The update retains that verifier. Changes to display startup and release tooling in the source archive do not replace these components on a running board. A version number alone cannot establish compatibility. If the menu is missing or the program inventory does not match, leave the existing installation intact. Do not run first-time setup to repair an existing installation.
 
-An existing ARM64 installation needs a compatible program inventory, systemd, Python with cryptography, a local TID panel and a trusted copy of the release manager. A version number alone cannot establish compatibility.
+## Returning to the previous version
 
-Get TID-Release.pyz from the [release](https://github.com/timenti/TID-Guard/releases/tag/v0.9.2). Compare its SHA-256 with a trusted independent copy before running any code. The verifier belongs to the installation. A new archive cannot replace its trust root. The command below stages a local plan and checks compatibility. Run it from a private root-owned directory.
+On a managed installation, record the exact path printed after `BACKUP OK` in the task log. If confirmation is missing, automatic rollback starts five minutes after the timer was armed. Wait for the task to finish. Never overlap updates or rollbacks.
 
-```sh
-/usr/bin/python3 -IBu TID-Release.pyz preview v0.9.2
-```
-
-Only after a successful preview, with a working local recovery option, place the verified manager at `/usr/local/libexec/tid-release.pyz` with root ownership and mode 0755. Never replace an existing verifier without checking its identity. The first transition must run independently of the web terminal. The operator can follow the progress locally.
+To undo the **latest confirmed** update, stop file transfers and use a trusted local console. Verify archive ownership and integrity. Set `tool` to the absolute path of the original on-device `change-…/update.zip`. Before the second command, check the version and confirm that the transaction is accepted and rollback has not started. Stop on a version mismatch, route change or active isolation.
 
 ```sh
-systemd-run --collect --unit=tid-release-task --property=RuntimeMaxSec=540s /usr/bin/python3 -IBu /usr/local/libexec/tid-release.pyz first v0.9.2
-journalctl -u tid-release-task --no-pager
+/usr/bin/python3 -IBu "$tool" status
+/usr/bin/python3 -IBu "$tool" rollback
+/usr/bin/python3 -IBu "$tool" status
 ```
 
-Read the final status before retrying. An unconfirmed transaction must return or be inspected first. Keep generated plans, backups and any logs with device-specific information private. A clean deployment uses the [initial setup guide](GUIDE.en.md) instead.
+Wait for `reverted=True` and a successful `status`. Check the version, display, website, MCP, preferences, device bindings and file access. Retain the local backup through verification. If a check fails, keep the log and archive intact. Leave state flags and safety checks in place.

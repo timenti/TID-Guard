@@ -1,5 +1,11 @@
 """Linux CI only. No systemd changes, mail delivery, hardware or existing profiles."""
 import asyncio
+import base64
+from contextlib import asynccontextmanager,closing
+import hashlib
+import sqlite3
+import stat
+from cryptography.fernet import Fernet, InvalidToken
 import fcntl
 import json
 import os
@@ -69,24 +75,35 @@ async def run(root):
         raise AssertionError("Re-exported existing installation")
     suite.write(first / "smtp-password", secrets.token_hex(18), 0o600)
     env = dict(os.environ, CREDENTIALS_DIRECTORY=str(first), TID_SUITE_STORAGE="1", TID_WINDOWS_READER="1")
-    procs = []
-    try:
-        for cmd in ([*py, storage / "exchange_server.py", "--root", files, "serve", "--config", cfg / "storage.json"],
-                    [*s3, "serve", "--config", files / "s3.json"],
-                    [*py, app / "guard/guard_launch.py", "--config", cfg / "guard.json"]):
-            procs.append(subprocess.Popen(cmd, env=env))
-        for _ in range(120):
-            assert all(p.poll() is None for p in procs), "service exited during startup"
-            try:
-                for port in suite.PORTS:
-                    with socket.create_connection(("127.0.0.1", port), timeout=.2):
-                        pass
-                break
-            except OSError:
-                await asyncio.sleep(.1)
-        else:
-            raise TimeoutError("service startup")
-        assert (at(suite.RUNTIME) / "approval.sock").is_socket()
+    @asynccontextmanager
+    async def services():
+        procs = []
+        try:
+            for cmd in ([*py, storage / "exchange_server.py", "--root", files, "serve", "--config", cfg / "storage.json"],
+                        [*s3, "serve", "--config", files / "s3.json"],
+                        [*py, app / "guard/guard_launch.py", "--config", cfg / "guard.json"]):
+                procs.append(subprocess.Popen(cmd, env=env))
+            for _ in range(300):
+                assert all(p.poll() is None for p in procs), "service exited during startup"
+                try:
+                    for port in suite.PORTS:
+                        with socket.create_connection(("127.0.0.1", port), timeout=.2):
+                            pass
+                    break
+                except OSError:
+                    await asyncio.sleep(.1)
+            else:
+                raise TimeoutError("service startup")
+            assert (at(suite.RUNTIME) / "approval.sock").is_socket()
+            yield
+        finally:
+            for process in procs:
+                if process.poll() is None:
+                    process.terminate()
+            for process in procs:
+                process.wait(timeout=10)
+
+    async with services():
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as client:
             base = "http://127.0.0.1:28700"
             for path, file in [("/", "web/index.html"), ("/assets/tid-shell.js", "web/assets/tid-shell.js"),
@@ -157,12 +174,101 @@ async def run(root):
             async with client.get(api+'/api/guard/audit',headers=guard) as response:
                 assert {'s3_ok','mode_full','mode_off','mode_read'}<={r[2] for r in (await response.json())['events']}
         print("OK: new install, paired Windows package, Guard, LCD socket, Storage, S3 and web assets")
-    finally:
-        for process in procs:
-            if process.poll() is None:
-                process.terminate()
-        for process in procs:
-            process.wait(timeout=10)
+
+    # Only the disposable installer has stopped. No live installation,
+    # credentials directory or existing access database is an input.
+    sys.path.insert(0,str(app / "guard"))
+    from guard_auth import AuthStore
+    state=at(suite.STATE)
+    account=AuthStore(state / 'auth.sqlite3')
+    assert not account.owner_exists()
+    account.create_user('TestOwner',secrets.token_urlsafe(27),
+                        base64.b32encode(secrets.token_bytes(20)).decode(),'owner')
+    restore_fixture(root,at)
+    async with services():
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as client:
+            async with client.ws_connect(base+'/guard/channel',headers={'Host':hosts[0]},
+                                         origin='https://'+hosts[0]) as ws:
+                greeting=await ws.receive_json()
+                assert greeting['type']=='hello' and greeting['ownerSetup'] is False
+            assert (await devices('storage_info',True))['policy']['mode']=='full'
+            await signed('GET',200)
+            await signed('DELETE',403)
+            await signed('GET',200)
+    print("OK: offline restore, owner retained, same test device, read preserved, delete denied")
+
+
+def restore_fixture(root,at):
+    """Cold recovery rehearsal limited to the throwaway smoke installation.
+
+    No CLI paths, transport, external recipient or persistent decryption key.
+    Databases are closed. Runtime files and user volumes are never replaced.
+    """
+    assert root.name.startswith('tid-ci-') and root.resolve()==root
+    state,files,config=map(at,(suite.STATE,suite.FILES,suite.CONF))
+    profile=root/'var/lib/tid-panel'
+    profile.mkdir(mode=0o700)
+    suite.write(profile/'prefs.json',b'{"delay":5,"level":61}',0o600)
+    suite.write(profile/'updates.enabled',b'0\n',0o600)
+    databases=[state/'auth.sqlite3',state/'tid-events.sqlite',
+               *(files/'metadata'/n for n in ('auth.sqlite','guard-devices.sqlite','state.sqlite'))]
+    paths=[*databases,profile/'prefs.json',profile/'updates.enabled',
+           config/'guard.json',config/'storage.json',config/'Caddyfile',
+           *(at(suite.SYSTEM)/n for n in suite.UNITS)]
+    def describe(path):
+        st=path.lstat()
+        assert path.is_relative_to(root) and path.resolve()==path
+        assert stat.S_ISREG(st.st_mode) and st.st_nlink==1 and st.st_size<8*1024**2
+        return (hashlib.sha256(path.read_bytes()).hexdigest(),stat.S_IMODE(st.st_mode),
+                st.st_uid,st.st_gid)
+    def intact(path):
+        with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
+            assert db.execute('PRAGMA integrity_check').fetchall()==[('ok',)]
+    for path in databases:
+        assert all(not Path(str(path)+suffix).exists() for suffix in ('-wal','-shm','-journal'))
+        intact(path)
+    expected=[describe(p) for p in paths]
+    sealer=Fernet(Fernet.generate_key())
+    archive=root/'local-drill.bin'
+    with archive.open('xb') as f:
+        os.fchmod(f.fileno(),0o600)
+        # Bind each object to its exact position and to this rehearsal.
+        for i,path in enumerate(paths):
+            f.write(sealer.encrypt(i.to_bytes(4,'big')+path.read_bytes())+b'\n')
+        f.flush()
+        os.fsync(f.fileno())
+    assert stat.S_IMODE(archive.stat().st_mode)==0o600
+    sealed=archive.read_bytes().splitlines()
+    def unpack(cipher,records,dest):
+        assert len(records)==len(paths)
+        dest.mkdir(mode=0o700)
+        for i,(p,item) in enumerate(zip(paths,records)):
+            body=cipher.decrypt(item)
+            assert body[:4]==i.to_bytes(4,'big')
+            restored=dest/p.relative_to(root)
+            suite.write(restored,body[4:],expected[i][1])
+            assert describe(restored)==expected[i]
+            if p in databases:intact(restored)
+    for name,cipher,records in [('wrong',Fernet(Fernet.generate_key()),sealed),
+                                ('short',sealer,[*sealed[:-1],sealed[-1][:-30]])]:
+        try:unpack(cipher,records,root/name)
+        except InvalidToken:pass
+        else:raise AssertionError('expected rejection')
+        assert [describe(p) for p in paths]==expected
+    target=root/'verified'
+    unpack(sealer,sealed,target)
+    user_file=files/'published'/'after-backup.txt'
+    suite.write(user_file,b'owner edit after backup',0o600)
+    outside=(describe(user_file),user_file.stat().st_ino)
+    # Simulate the missing files, preserving the originals for the duration
+    # of this ephemeral test. All replacements are offline in the test root.
+    for i,p in enumerate(paths):
+        p.rename(root/('retained-'+str(i)))
+        (target/p.relative_to(root)).rename(p)
+    assert [describe(p) for p in paths]==expected
+    for p in databases:intact(p)
+    assert (describe(user_file),user_file.stat().st_ino)==outside
+    print('OK: 5 SQLite stores, 2 preferences, 3 configuration files, 3 units, wrong key and truncation rejected')
 
 
 if __name__ == "__main__":
