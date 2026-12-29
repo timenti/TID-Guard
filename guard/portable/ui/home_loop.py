@@ -196,6 +196,13 @@ def read_home(nav,touch,timeout,feed):
     if feed.socket in ready:feed.drain(time.monotonic())
     return nav.read(touch,0) if touch.fd in ready or any(fd in ready for fd in nav.fds) else ([],[])
 
+def first_light():
+    # Delay one physical refresh after the complete framebuffer write.
+    if Path('/run/tid-panel-boot-cover').is_file():
+        from screen import reveal
+        time.sleep(.06)
+        reveal()
+
 def startup_touch(display):
     """Only before the clock. Never retry a gesture, approval or input session."""
     try:
@@ -218,6 +225,7 @@ def startup_touch(display):
             draw.text((160,69),'Отпустите экран',font=face(23,True),anchor='mm',fill=WHITE)
             draw.text((160,104),'Проверка сенсора',font=face(17),anchor='mm',fill=MUTED)
             display.show(image)
+            first_light()
             shown=True
         candidate=None
         try:
@@ -352,7 +360,9 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
     flow=navigation(nav)
     flow.clear()
     animation=0
+    first_frame=True
     def present(now,change=None):
+        nonlocal first_frame
         if update_stage:image=progress.frame(update_stage,now,cfg['icons'])
         elif splashing:
             image=progress.splash(now-started)
@@ -375,6 +385,9 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
         if just_icon:
             if previous!=image:display.show_icon(image,previous)
         else:display.show(image)
+        if first_frame:
+            first_light()
+            first_frame=False
         # Signal readiness once per transition, after writing the full
         # verification frame. No persistent state or writes on idle ticks.
         if change is not None and update_stage==('verifying',RELEASE):

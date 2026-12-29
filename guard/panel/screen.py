@@ -111,7 +111,59 @@ def _adopt():
         return True
     return False
 
+# A cold boot is the only time the service starts before fb0. Do not
+# cover an already active screen, a warm restart or a locked USR screen.
+POWER=Path('/sys/class/backlight/backlight/bl_power')
+FRAME=Path('/sys/class/graphics/fb0/name')
+COVER='tid-panel-boot-cover'
+
+def reveal(reason='frame'):
+    pending=RUN/COVER
+    try:
+        if not pending.is_file() or pending.is_symlink():return
+        if pending.read_bytes()!=b'0':return
+        if POWER.read_text().strip()=='4':
+            POWER.write_text('0')
+            if POWER.read_text().strip()!='0':raise OSError('display not on')
+        pending.unlink(missing_ok=True)
+        print('TID display visible',reason,flush=True)
+    except OSError:
+        if reason=='timer':raise
+
+def cover_start():
+    pending=RUN/COVER
+    try:
+        if (time.monotonic()>=36 or not os.environ.get('INVOCATION_ID')
+                or FRAME.exists() or pending.exists() or owner.exists()
+                or ISOLATION.is_symlink() or ISOLATION.read_bytes()!=b'local-open-v1\n'):
+            return False
+        # The independent timer outlives failed exec, SIGKILL and removal
+        # of the panel's own runtime directory. Never change brightness.
+        unit='tid-boot-light'
+        expires=time.monotonic()+34
+        subprocess.run(['systemd-run','--collect','--quiet','--unit='+unit,
+                        '--on-active=40s','--timer-property=AccuracySec=100ms',
+                        '--property=Restart=on-failure','--property=RestartSec=1s',
+                        sys.executable,'-IB','/userapp/TID/screen.py','uncover'],
+                       check=True,timeout=2)
+        if subprocess.run(['systemctl','is-active','--quiet',unit+'.timer'],
+                          timeout=.8).returncode!=0:return False
+        while not POWER.exists() and time.monotonic()<expires:
+            if FRAME.exists():expires=min(expires,time.monotonic()+.35)
+            time.sleep(.04)
+        if (time.monotonic()>=expires or POWER.read_text().strip()!='0'
+                or ISOLATION.read_bytes()!=b'local-open-v1\n'):return False
+        with pending.open('xb') as f:f.write(b'0')
+        POWER.write_text('4')
+        if POWER.read_text().strip()!='4':raise OSError('blank unavailable')
+        print('TID display covered',flush=True)
+        return True
+    except (OSError,ValueError,subprocess.SubprocessError):
+        reveal('startup-error')
+        return False
+
 def release():
+    reveal('stopped')
     if not owner.exists():return
     pid,started=owner.read_text().split()
     pid=int(pid)
@@ -125,6 +177,23 @@ def release():
             finally:signal_ui(pid,started,signal.SIGCONT)
     except (ProcessLookupError,FileNotFoundError,ValueError):pass
     owner.unlink(missing_ok=True)
+def display_wait(seconds):
+    # Some LCD drivers re-enable the light when the framebuffer registers.
+    # Limit retries to early boot, before the independent recovery deadline.
+    end=time.monotonic()+seconds
+    while (left:=end-time.monotonic())>0:
+        if time.monotonic()>=36 or not (RUN/COVER).is_file():
+            time.sleep(left)
+            return
+        try:
+            if ISOLATION.read_bytes()!=b'local-open-v1\n':
+                reveal('isolation')
+            elif POWER.read_text().strip()=='0':
+                POWER.write_text('4')
+        except OSError:
+            reveal('driver')
+        time.sleep(min(left,.05))
+
 def ready_display():
     # A compositor can be replaced while pidof, /proc and the panel service
     # start up. Never reuse the previous process identity or extend the budget.
@@ -138,23 +207,29 @@ def ready_display():
                 started,state=identity(pid)
             except (FileNotFoundError,ProcessLookupError):
                 candidate=None
-                time.sleep(.25)
+                display_wait(.25)
                 continue
             if state in 'RS':
                 if candidate!=(pid,started):
                     candidate=(pid,started)
-                    time.sleep(3)
+                    display_wait(3)
                     continue
                 if free(pid):
                     return candidate
-                time.sleep(.5)
+                display_wait(.5)
                 continue
         candidate=None
-        time.sleep(1)
+        display_wait(1)
     raise RuntimeError('LCD busy' if candidate else 'LCD not ready')
 
 def enter():
     if _adopt():return
+    covered=cover_start()
+    try:take_display()
+    finally:
+        if covered:reveal('startup-failed')
+
+def take_display():
     pid,started=ready_display()
     if identity(pid)[0]!=started or not free(pid):raise RuntimeError('LCD busy')
     owner.write_text(str(pid)+' '+started)
@@ -182,5 +257,6 @@ def enter():
         owner.unlink(missing_ok=True)
 if __name__=='__main__':
     if len(sys.argv)==3 and sys.argv[1]=='expire':expire(sys.argv[2])
+    elif sys.argv[1:]==['uncover']:reveal('timer')
     elif sys.argv[1:]==['release']:release()
     elif sys.argv[1:]==['enter']:enter()

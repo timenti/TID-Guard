@@ -13,8 +13,8 @@ from release_public import PUBLIC
 from release_signature import SIGNATURE
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 from tools.build_update import release,helper
-TAG='v0.9.4'
-CURRENT='v0.9.3'
+TAG='v0.9.5'
+CURRENT='v0.9.4'
 def entry():
     return dict(tag_name=TAG,draft=False,prerelease=False,html_url=client.WEB+'tag/'+TAG,assets=[
         dict(name=name,state='uploaded',browser_download_url=client.WEB+'download/'+TAG+'/'+name)
@@ -39,12 +39,13 @@ class Releases(unittest.TestCase):
             self.assertEqual(z.read('program/panel/screen.py'),
                              (Path(__file__).parents[2]/'guard/panel/screen.py').read_bytes())
             older={**meta['before'],'panel/screen.py':'1ec532833e275e03fe6bfa8e54e952277ddf0cd2522e47d78aa6fc2b2f8912dd'}
-            r.check_baseline(TAG,older,meta['before'])
+            with self.assertRaises(ValueError):
+                r.check_baseline(TAG,older,meta['before'])
             for k in r.KEYS:
                 with self.assertRaises(ValueError):
                     r.check_baseline(TAG,{**older,k:'1'*64},meta['before'])
             with self.assertRaises(ValueError):
-                r.check_baseline('v0.9.5',older,meta['before'])
+                r.check_baseline('v0.9.6',older,meta['before'])
             with self.assertRaises(ValueError):
                 r.check_baseline(TAG,{},{})
 
@@ -67,7 +68,7 @@ class Releases(unittest.TestCase):
             sig.chmod(0o600)
             self.assertEqual(m.local_release(CURRENT),(TAG,self.raw,sig.read_bytes()))
             self.assertIsNone(m.local_release(TAG))
-            self.assertIsNone(m.local_release('v0.9.5'))
+            self.assertIsNone(m.local_release('v0.9.6'))
             with patch.object(m,'report') as report,patch.object(m,'installed',return_value=CURRENT),patch.object(m.tx,'usr_open'),patch.object(m.client,'latest',side_effect=AssertionError):
                 m.run('check','',None)
                 report.assert_called_with('available',TAG)
@@ -354,8 +355,68 @@ class LcdStart(unittest.TestCase):
         fake('RUN',new=screen.owner.parent)
         fake('ISOLATION',new=screen.RUN/'isolation')
         fake('RESULT',new=screen.RUN/'release-status.json')
+        fake('POWER',new=screen.RUN/'bl_power')
+        fake('FRAME',new=screen.RUN/'fbname')
         self.identity=fake('identity',side_effect=lambda pid:('start','T' if self.paused else 'R'))
         self.free=fake('free',return_value=True)
+
+    def _boot(self):
+        self.os.environ={'INVOCATION_ID':'unit'}
+        self.s.ISOLATION.write_bytes(b'local-open-v1\n')
+        self.s.POWER.write_text('0')
+        return self.s.RUN/self.s.COVER
+
+    def test_boot_light_until_first_frame(self):
+        marker=self._boot()
+        self.assertTrue(self.s.cover_start())
+        self.assertEqual(self.s.POWER.read_text(),'4')
+        self.s.POWER.write_text('0')
+        self.s.display_wait(.18)
+        self.assertEqual(self.s.POWER.read_text(),'4')
+        self.s.reveal()
+        self.assertEqual(self.s.POWER.read_text(),'0')
+        self.assertFalse(marker.exists())
+        self.s.POWER.write_text('4')
+        self.s.reveal('timer')
+        self.assertEqual(self.s.POWER.read_text(),'4')
+
+    def test_boot_light_safety(self):
+        marker=self._boot()
+        self.s.subprocess.run.return_value.returncode=1
+        self.assertFalse(self.s.cover_start())
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.s.POWER.read_text(),'0')
+        self.s.subprocess.run.return_value.returncode=0
+        self.s.POWER.write_text('4')
+        self.assertFalse(self.s.cover_start())
+        self.assertEqual(self.s.POWER.read_text(),'4')
+        self.s.POWER.write_text('0')
+        self.s.FRAME.touch()
+        self.assertFalse(self.s.cover_start())
+        self.s.FRAME.unlink()
+        self.now=60
+        self.assertFalse(self.s.cover_start())
+        self.now=0
+        self.s.ISOLATION.write_bytes(b'closed')
+        self.assertFalse(self.s.cover_start())
+        self.assertEqual(self.s.POWER.read_text(),'0')
+        self.assertFalse(marker.exists())
+
+    def test_boot_release_paths(self):
+        for reason in ('timer','stop','isolation','exec'):
+            marker=self._boot()
+            if reason=='exec':
+                with patch.object(self.s,'take_display',side_effect=RuntimeError):
+                    with self.assertRaises(RuntimeError):self.s.enter()
+            else:
+                self.assertTrue(self.s.cover_start())
+                if reason=='timer':self.s.reveal('timer')
+                elif reason=='stop':self.s.release()
+                else:
+                    self.s.ISOLATION.write_bytes(b'closed')
+                    self.s.display_wait(.13)
+            self.assertEqual(self.s.POWER.read_text(),'0')
+            self.assertFalse(marker.exists())
 
     def _handoff(self):
         target=self.s.owner.parent
