@@ -104,7 +104,6 @@ def main(out,base,quick):
                 require(f.read_bytes()==(helpers/f.name).read_bytes(),f.name)
         env=os.environ.copy()
         env.pop('TID_SHOTS',None)
-        env.pop('TID_TEST_SHIPPED',None)
         for k in ('TID_SB','LCD_FONTS','TID_TEST_LIBS'):
             if env.get(k):env[k]=str(Path(env[k]).resolve())
         def run(*cmd,timeout=140):
@@ -202,7 +201,6 @@ def main(out,base,quick):
             for area in ('exchange','web'):
                 shutil.copytree(tree/'guard'/area,repo/'guard'/area,dirs_exist_ok=True)
             js={}
-            env['TID_TEST_SHIPPED']='R26'
             for script in ('mcp-desktop.mjs','hotkeys.mjs','clipboard.mjs','monitor-menu.cjs','guest-retry.cjs','explorer.cjs'):
                 log=run('node','tests/'+script)
                 js[script]=log.strip()[:360]

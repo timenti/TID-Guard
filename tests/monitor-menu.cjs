@@ -29,8 +29,7 @@ change(1,90);change(1,90);assert.equal(stream,1);assert.equal(turn,90);
 change(2,0);assert.equal(stream,2);assert.equal(turn,0);
 // On the paired board WebRTC handles its own input. Both paths must
 // still recreate the decoder and the applicable listener as one group.
-const input=process.env.TID_TEST_SHIPPED==='R26'?'!n.endsWith("webrtc")&&':'';
-assert.ok(bundle.includes('Q.jsxs(Q.Fragment,{children:[Q.jsx(xP,{}),'+input+'Q.jsx(cP,{})]},tidStream)'));
+assert.ok(bundle.includes('Q.jsxs(Q.Fragment,{children:[Q.jsx(xP,{}),!n.endsWith("webrtc")&&Q.jsx(cP,{})]},tidStream)'));
 change(1,0,[1080,1920]);assert.equal(ratio,9/16);
 const projected=point({getBoundingClientRect:()=>({left:100,top:0,width:405,height:720})},()=>({width:1920,height:1080}),{rotation:0},0,ratio);
 assert.deepEqual(projected(201.25,90),{x:.25,y:.125});
