@@ -38,8 +38,9 @@ def listed(db,name):
     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(name,)).fetchone())
 def tools_for(db,key,revision):
     if listed(db,'tid_guest_tools'):
-        row=db.execute('SELECT tools FROM tid_guest_tools WHERE uid=? AND revision=?',(key,revision)).fetchone()
+        row=db.execute('SELECT tools,revision FROM tid_guest_tools WHERE uid=?',(key,)).fetchone()
         if row:
+            if row[1]!=revision:return ()
             try:items=json.loads(row[0])
             except (TypeError,ValueError):return ()
             if type(items)!=list or any(type(t)!=str or t not in TOOLS for t in items):return ()

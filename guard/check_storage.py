@@ -59,7 +59,11 @@ def connect(storage, tools, role='guest', uid=5):
     cfg=NS(native_tls_fingerprint=None,exchange_base='http://storage.invalid',exchange_headers={})
     ch=Channel.__new__(Channel)
     ch.display_id="test-visit"
-    ch.gateway=NS(config=cfg,http=storage)
+    events=[]
+    def lcd_event(channel,code):
+        assert channel is ch and isinstance(code,str) and code.isascii() and code.isalpha()
+        events.append(code)
+    ch.gateway=NS(config=cfg,http=storage,lcd_event=lcd_event)
     ch.principal=NS(role=role,user_id=uid)
     ch.tid_tools=tools
     ch.visit_end=123 if uid==-1 else None
@@ -81,6 +85,7 @@ def connect(storage, tools, role='guest', uid=5):
         assert frames[0]['type']=='response_start' and frames[0]['status']==status,(path,frames[0])
         assert frames[-1]['type']=='response_end'
         return json.loads(b''.join(frame[4:] for frame in frames[1:-1]))
+    api.events=events
     return api
 
 async def run():
@@ -153,6 +158,8 @@ async def run():
     assert len(set(u['request_id'] for u in service.started.values()))==24
     owner=connect(service,[],'owner')
     assert (await owner('volumes'))['volumes'][0]['capabilities']['share']
+    await owner('volumes')
+    assert owner.events==['storage'],owner.events
     print('Storage OK: 2 guest modes x 4 volumes, separate deletion, multipart uploads, isolation and owner')
 
 if __name__=='__main__': asyncio.run(run())

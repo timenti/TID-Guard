@@ -1,0 +1,21 @@
+{
+ "panel/activity.py": "efcd529280dbde5f5ccf2e553b0e328f69fd3dbd9a59a8d69a030af295f8a2a3",
+ "panel/apps/Guard/controls.py": "b3aada6430528950c12d2429f4492a2521ffcc323b02b77e737635db541dfa96",
+ "panel/apps/Guard/editor.py": "a03dfecc5c9d92171026d21f4f2232859c5ee2b566ecf0699f365a5210f19472",
+ "panel/apps/Guard/panel.py": "a63de229e66e6c32dded4901962b6411b5c962261993c18cd6a3ba0172b8263d",
+ "panel/apps/Guard/touch_ui.py": "c66002ac9ac08138f93474d743dd5658247a9873fe2ac1c1a2a1979d4879e7c8",
+ "panel/apps/Guests/main.py": "61dde4c67f871d3b06f585541b4f193f702898dfa3fdc1f9979da846be2f0120",
+ "panel/clockface.py": "dd3a8a5cc823cfa85a8de0e31439d07050ce01ff4eb818b2d7eb858ab61e400a",
+ "panel/desk.py": "44b1523535306ccc90570e25db42848d9529367b8c48ae2861f4f9bda15dcda9",
+ "panel/device_panel.py": "3cecc94810334f9eb4a6b04d1dcb23540c58c9769dd5fcb737bdce552da3351d",
+ "panel/home_loop.py": "a9705b018b29228bd3b97b7feca37212affd75aca314bd27fb2520327ef981c7",
+ "panel/keyboard_ui.py": "40377a126c16d6872be697550b3932c14f03dc74673be2b477788408b9229459",
+ "panel/local_cards.py": "c0c175261b1df7573a6d0114813e7a20eb84f89e259ba1e3fe69453c6fe7cf4c",
+ "panel/main.py": "a0d68080175d7b0613a7c4c3ff2660f3ec04d7fe2bc7a8a522a89bf540fb4b53",
+ "panel/motion.py": "3a90d185a17105a28b15bc4f72d8328ded3f3c9c03939179385a60480d8b7286",
+ "panel/preferences.py": "b94687e2eabfa1b0d0a2a988997ab2d506abd18a41432d519810892a8cecb588",
+ "panel/tid_ui.py": "b508acfaf8aff27389c9072b72bce0b492b2167300f908e7f66286c8bdb51a6b",
+ "panel/wifi_link.py": "67b1c9001876d1844582584c147e9c642facfc0f9b2ebe98d641c1b53973d925",
+ "panel/wifi_panel.py": "6068c1387d7655e374e9e7b830bed365e98b7f8db15b8d023b14dd3b66bdfa7a",
+ "panel/wifi_status.py": "47665c0e9e561c00ecb492701fd8cf24d177c941d03df45f81902fc80f319832"
+}

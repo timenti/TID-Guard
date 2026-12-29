@@ -36,6 +36,7 @@ LIFECYCLE_LOCK = Path('/run/lock/timenti-sd-lifecycle.lock')
 RAW_LUN = Path('/sys/kernel/config/usb_gadget/g0/functions/mass_storage.disk1/lun.0/file')
 RAW_DEVICE = Path('/dev/mmcblk1p1')
 BLKRRPART = 0x125f
+POLL_GRACE = 3.0  # Three monitor ticks, measured from the first missed probe.
 
 
 def off(state,code,reason):
@@ -134,6 +135,7 @@ class Broker:
         self.uid,self.gid=uid,gid
         self.lock=threading.Lock()
         self.binding=None
+        self.retry=None
         self.mount_witness=None
         self.descriptor=off('absent','card_absent','Карта не вставлена')
         self.probe_cache=None
@@ -143,6 +145,21 @@ class Broker:
 
     def forget(self,value):
         self.binding=None
+        self.retry=None
+        self.descriptor=value
+        return value,None
+
+    def failed_poll(self,value):
+        # Return neither a usable descriptor nor an FD. Keep only the identity
+        # needed to compare against a fresh successful probe, never cached metadata.
+        self.probe_cache=None
+        if self.binding is None:
+            return self.forget(value)
+        now=time.monotonic()
+        if self.retry is None:
+            self.retry=(now+POLL_GRACE,self.descriptor['generation'])
+        if now>=self.retry[0]:
+            return self.forget(value)
         self.descriptor=value
         return value,None
 
@@ -324,6 +341,9 @@ class Broker:
         if any(m['path']!=str(TARGET) for m in selected):return self.forget(off('busy','mounted_elsewhere','SD-карта уже используется другим подключением'))
         try:metadata=self.probe(card)
         except ProbeFailure as error:
+            if (error.code=='filesystem_probe_failed' and self.binding is not None
+                    and self.binding[0]==card['instance']):
+                return self.failed_poll(off(error.state,error.code,error.reason))
             if error.code=='partition_table_only' and allow_mount and self.reread_partitions(card):
                 return self.forget(off('unmounted','partition_scan','Подключение раздела SD-карты…'))
             return self.forget(off(error.state,error.code,error.reason))
@@ -383,9 +403,10 @@ class Broker:
             if not current or current['instance']!=card['instance']:
                 return self.forget(off('absent','card_removed','Карта извлечена'))
             binding=(card['instance'],metadata['media_id'],mounted['id'])
-            if self.binding!=binding:
-                self.binding=binding
+            if self.binding!=binding or (self.retry is not None and time.monotonic()>=self.retry[0]):
                 generation=secrets.token_hex(16)
+            elif self.retry is not None:
+                generation=self.retry[1]
             else:generation=self.descriptor['generation']
             writable=not ro and mode_allows(info,self.uid,self.gid,3)
             self.descriptor={'protocol':1,'volume_id':'sd','state':'ready' if writable else 'read_only',
@@ -393,6 +414,8 @@ class Broker:
                              'reason':'' if writable else 'Карта доступна только для чтения',**metadata,
                              'generation':generation,'mount_id':mounted['id'],
                              'dev_major':os.major(info.st_dev),'dev_minor':os.minor(info.st_dev)}
+            self.binding=binding
+            self.retry=None
             result=fd;fd=None
             return dict(self.descriptor),result
         finally:
@@ -441,7 +464,9 @@ class Broker:
                 return self.inspect(allow_mount)
         except LifecycleBusy:
             return off('busy','mode_switch','Переключение режима SD-карты…'),None
-        except (OSError,ValueError,subprocess.SubprocessError):
+        except OSError:
+            return self.failed_poll(off('error','card_check_failed','SD-карта временно недоступна'))
+        except (ValueError,subprocess.SubprocessError):
             return self.forget(off('error','card_check_failed','SD-карта временно недоступна'))
         finally:self.lock.release()
 

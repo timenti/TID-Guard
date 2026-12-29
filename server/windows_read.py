@@ -2,7 +2,6 @@
 import base64
 import hashlib
 import json
-import pwd
 import re
 import secrets
 import socket
@@ -19,11 +18,18 @@ NAMES = {"pc_status", "windows_job_prepare", "windows_job_result", "windows_job_
 
 def fetch(packet):
     try:
+        import pwd
         with socket.socket(socket.AF_UNIX) as conn:
             conn.settimeout(6)
             conn.connect(ADDRESS)
             peer = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-            if peer[1] != pwd.getpwnam("tid-web").pw_uid:
+            allowed = set()
+            for name in ("tid-web", "timenti-session-guard"):
+                try:
+                    allowed.add(pwd.getpwnam(name).pw_uid)
+                except KeyError:
+                    pass
+            if peer[1] not in allowed:
                 raise ValueError("Unexpected Windows reader")
             conn.sendall(json.dumps(packet).encode() + b"\n")
             with conn.makefile("rb") as stream:
@@ -31,17 +37,17 @@ def fetch(packet):
             if not raw.endswith(b"\n") or len(raw) > MAX_REPLY:
                 raise ValueError("Windows reader unavailable")
             return json.loads(raw)
-    except (OSError, KeyError, ValueError) as error:
-        raise ValueError("Check tid-web, the paired Windows agent and the USB network") from error
+    except (OSError, KeyError, ValueError, ImportError) as error:
+        raise ValueError("Check the local Guard reader, paired Windows agent and USB network") from error
 
 
 def status():
     state = fetch({"kind": "status"})
     if (not isinstance(state, dict) or type(state.get("online")) is not bool
-            or state.get("state") not in ("unknown", "inactive", "locked", "unlocked")):
+            or state.get("state") not in ("unknown", "inactive", "locked", "logon", "unlocked")):
         raise ValueError("Invalid console report")
     return {"agent_online": state["online"], "console_state": state["state"] if state["online"] else "unknown",
-            "verified": state["online"] and state["state"] in ("locked", "unlocked"), "unlock_available": False}
+            "verified": state["online"] and state["state"] in ("locked", "logon", "unlocked"), "unlock_available": False}
 
 
 def validate(params):
@@ -129,4 +135,41 @@ class Jobs:
                 result["content"].append({"type": "image", "mimeType": "image/jpeg", "data": entry["image"]})
             elif name != "windows_job_result":
                 raise ValueError("Unknown read operation")
+        return result
+
+
+# Local monitor tools. No Windows command execution or remote network listener.
+def monitor_call(name, params):
+    import json
+    import pwd
+    import socket
+    import struct
+    if name not in ("monitor_list", "monitor_select", "monitor_point", "ping") or not isinstance(params, dict):
+        raise ValueError("Invalid command")
+    if name == "monitor_point":
+        if (set(params) != {"monitor","revision","x","y"} or
+                any(type(params[k]) is not int or not 0 <= params[k] <= 65535 for k in ("x","y")) or
+                type(params["monitor"]) is not int or not 1<=params["monitor"]<=64 or
+                not isinstance(params["revision"],str) or len(params["revision"])!=32 or
+                any(c not in "0123456789abcdef" for c in params["revision"])):
+            raise ValueError("Invalid monitor point")
+    elif set(params) != ({"monitor", "revision"} if name == "monitor_select" else set()):
+        raise ValueError("Call monitor_list first. Use its monitor id and revision.")
+    if name == "monitor_select" and (type(params["monitor"]) is not int or
+            not 1 <= params["monitor"] <= 64 or not isinstance(params["revision"], str) or
+            len(params["revision"]) != 32 or any(c not in "0123456789abcdef" for c in params["revision"])):
+        raise ValueError("Invalid display selection")
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(26)
+        conn.connect("\0tid.monitor.control.v1")
+        if struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1] != pwd.getpwnam("tid-web").pw_uid:
+            raise ValueError("Unexpected monitor service")
+        conn.sendall(json.dumps({"tool": name, **params}).encode() + b"\n")
+        with conn.makefile("rb") as stream:
+            raw = stream.readline(65537)
+        if not raw.endswith(b"\n") or len(raw) > 65536:
+            raise ValueError("Display service unavailable")
+        result = json.loads(raw)
+        if "error" in result:
+            raise ValueError(result["error"])
         return result

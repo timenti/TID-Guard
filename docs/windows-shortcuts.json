@@ -1,0 +1,1343 @@
+[
+  {
+    "id": "copy",
+    "category": "Правка",
+    "title": "Копировать",
+    "chord": "Ctrl+C",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "KeyC"
+      ]
+    }
+  },
+  {
+    "id": "paste",
+    "category": "Правка",
+    "title": "Вставить",
+    "chord": "Ctrl+V",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "KeyV"
+      ]
+    }
+  },
+  {
+    "id": "plain",
+    "category": "Правка",
+    "title": "Вставить без оформления",
+    "chord": "Ctrl+Shift+V",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "ShiftLeft",
+        "KeyV"
+      ]
+    }
+  },
+  {
+    "id": "cut",
+    "category": "Правка",
+    "title": "Вырезать",
+    "chord": "Ctrl+X",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "KeyX"
+      ]
+    }
+  },
+  {
+    "id": "undo",
+    "category": "Правка",
+    "title": "Отменить",
+    "chord": "Ctrl+Z",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "KeyZ"
+      ]
+    }
+  },
+  {
+    "id": "redo",
+    "category": "Правка",
+    "title": "Повторить",
+    "chord": "Ctrl+Y",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "KeyY"
+      ]
+    }
+  },
+  {
+    "id": "select_all",
+    "category": "Правка",
+    "title": "Выделить всё",
+    "chord": "Ctrl+A",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "KeyA"
+      ]
+    }
+  },
+  {
+    "id": "find",
+    "category": "Правка",
+    "title": "Поиск",
+    "chord": "Ctrl+F",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "KeyF"
+      ]
+    }
+  },
+  {
+    "id": "replace",
+    "category": "Правка",
+    "title": "Замена",
+    "chord": "Ctrl+H",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "KeyH"
+      ]
+    }
+  },
+  {
+    "id": "save",
+    "category": "Правка",
+    "title": "Сохранить документ",
+    "chord": "Ctrl+S",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "KeyS"
+      ]
+    }
+  },
+  {
+    "id": "bold",
+    "category": "Правка",
+    "title": "Полужирный",
+    "chord": "Ctrl+B",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "KeyB"
+      ]
+    }
+  },
+  {
+    "id": "italic",
+    "category": "Правка",
+    "title": "Курсив",
+    "chord": "Ctrl+I",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "KeyI"
+      ]
+    }
+  },
+  {
+    "id": "underline",
+    "category": "Правка",
+    "title": "Подчёркивание",
+    "chord": "Ctrl+U",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "KeyU"
+      ]
+    }
+  },
+  {
+    "id": "previous_word",
+    "category": "Правка",
+    "title": "Стереть предыдущее слово",
+    "chord": "Ctrl+Backspace",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "Backspace"
+      ]
+    }
+  },
+  {
+    "id": "next_word",
+    "category": "Правка",
+    "title": "Стереть следующее слово",
+    "chord": "Ctrl+Delete",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "Delete"
+      ]
+    }
+  },
+  {
+    "id": "word_left",
+    "category": "Текст",
+    "title": "На слово влево",
+    "chord": "Ctrl+Left",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "ArrowLeft"
+      ]
+    }
+  },
+  {
+    "id": "word_right",
+    "category": "Текст",
+    "title": "На слово вправо",
+    "chord": "Ctrl+Right",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "ArrowRight"
+      ]
+    }
+  },
+  {
+    "id": "paragraph_up",
+    "category": "Текст",
+    "title": "К предыдущему абзацу",
+    "chord": "Ctrl+Up",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "ArrowUp"
+      ]
+    }
+  },
+  {
+    "id": "paragraph_down",
+    "category": "Текст",
+    "title": "К следующему абзацу",
+    "chord": "Ctrl+Down",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "ArrowDown"
+      ]
+    }
+  },
+  {
+    "id": "doc_start",
+    "category": "Текст",
+    "title": "В начало документа",
+    "chord": "Ctrl+Home",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "Home"
+      ]
+    }
+  },
+  {
+    "id": "doc_end",
+    "category": "Текст",
+    "title": "В конец документа",
+    "chord": "Ctrl+End",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "End"
+      ]
+    }
+  },
+  {
+    "id": "line_start",
+    "category": "Текст",
+    "title": "К началу строки",
+    "chord": "Home",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "Home"
+      ]
+    }
+  },
+  {
+    "id": "line_end",
+    "category": "Текст",
+    "title": "К концу строки",
+    "chord": "End",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "End"
+      ]
+    }
+  },
+  {
+    "id": "page_up",
+    "category": "Текст",
+    "title": "На страницу вверх",
+    "chord": "PageUp",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "PageUp"
+      ]
+    }
+  },
+  {
+    "id": "page_down",
+    "category": "Текст",
+    "title": "На страницу вниз",
+    "chord": "PageDown",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "PageDown"
+      ]
+    }
+  },
+  {
+    "id": "select_left",
+    "category": "Выделение",
+    "title": "Символ слева",
+    "chord": "Shift+Left",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ShiftLeft",
+        "ArrowLeft"
+      ]
+    }
+  },
+  {
+    "id": "select_right",
+    "category": "Выделение",
+    "title": "Символ справа",
+    "chord": "Shift+Right",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ShiftLeft",
+        "ArrowRight"
+      ]
+    }
+  },
+  {
+    "id": "select_up",
+    "category": "Выделение",
+    "title": "Строкой выше",
+    "chord": "Shift+Up",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ShiftLeft",
+        "ArrowUp"
+      ]
+    }
+  },
+  {
+    "id": "select_down",
+    "category": "Выделение",
+    "title": "Строкой ниже",
+    "chord": "Shift+Down",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ShiftLeft",
+        "ArrowDown"
+      ]
+    }
+  },
+  {
+    "id": "select_to_start",
+    "category": "Выделение",
+    "title": "До начала строки",
+    "chord": "Shift+Home",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ShiftLeft",
+        "Home"
+      ]
+    }
+  },
+  {
+    "id": "select_to_end",
+    "category": "Выделение",
+    "title": "До конца строки",
+    "chord": "Shift+End",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ShiftLeft",
+        "End"
+      ]
+    }
+  },
+  {
+    "id": "select_word_left",
+    "category": "Выделение",
+    "title": "Слово слева",
+    "chord": "Ctrl+Shift+Left",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "ShiftLeft",
+        "ArrowLeft"
+      ]
+    }
+  },
+  {
+    "id": "select_word_right",
+    "category": "Выделение",
+    "title": "Слово справа",
+    "chord": "Ctrl+Shift+Right",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "ShiftLeft",
+        "ArrowRight"
+      ]
+    }
+  },
+  {
+    "id": "select_doc_start",
+    "category": "Выделение",
+    "title": "До начала документа",
+    "chord": "Ctrl+Shift+Home",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "ShiftLeft",
+        "Home"
+      ]
+    }
+  },
+  {
+    "id": "select_doc_end",
+    "category": "Выделение",
+    "title": "До конца документа",
+    "chord": "Ctrl+Shift+End",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "ShiftLeft",
+        "End"
+      ]
+    }
+  },
+  {
+    "id": "select_page_up",
+    "category": "Выделение",
+    "title": "На страницу вверх",
+    "chord": "Shift+PageUp",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ShiftLeft",
+        "PageUp"
+      ]
+    }
+  },
+  {
+    "id": "select_page_down",
+    "category": "Выделение",
+    "title": "На страницу вниз",
+    "chord": "Shift+PageDown",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ShiftLeft",
+        "PageDown"
+      ]
+    }
+  },
+  {
+    "id": "explorer",
+    "category": "Проводник",
+    "title": "Открыть Проводник",
+    "chord": "Win+E",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "KeyE"
+      ]
+    }
+  },
+  {
+    "id": "parent",
+    "category": "Проводник",
+    "title": "На уровень выше",
+    "chord": "Alt+Up",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "AltLeft",
+        "ArrowUp"
+      ]
+    }
+  },
+  {
+    "id": "back",
+    "category": "Проводник",
+    "title": "Назад",
+    "chord": "Alt+Left",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "AltLeft",
+        "ArrowLeft"
+      ]
+    }
+  },
+  {
+    "id": "forward",
+    "category": "Проводник",
+    "title": "Вперёд",
+    "chord": "Alt+Right",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "AltLeft",
+        "ArrowRight"
+      ]
+    }
+  },
+  {
+    "id": "address",
+    "category": "Проводник",
+    "title": "Адресная строка",
+    "chord": "Ctrl+L",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "KeyL"
+      ]
+    }
+  },
+  {
+    "id": "search_files",
+    "category": "Проводник",
+    "title": "Найти файл",
+    "chord": "F3",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "F3"
+      ]
+    }
+  },
+  {
+    "id": "new_folder",
+    "category": "Проводник",
+    "title": "Создать папку",
+    "chord": "Ctrl+Shift+N",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "ShiftLeft",
+        "KeyN"
+      ]
+    }
+  },
+  {
+    "id": "rename",
+    "category": "Проводник",
+    "title": "Переименовать",
+    "chord": "F2",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "F2"
+      ]
+    }
+  },
+  {
+    "id": "refresh",
+    "category": "Проводник",
+    "title": "Обновить список",
+    "chord": "F5",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "F5"
+      ]
+    }
+  },
+  {
+    "id": "preview",
+    "category": "Проводник",
+    "title": "Область просмотра",
+    "chord": "Alt+P",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "AltLeft",
+        "KeyP"
+      ]
+    }
+  },
+  {
+    "id": "properties",
+    "category": "Проводник",
+    "title": "Свойства",
+    "chord": "Alt+Enter",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "AltLeft",
+        "Enter"
+      ]
+    }
+  },
+  {
+    "id": "details",
+    "category": "Проводник",
+    "title": "Область сведений",
+    "chord": "Alt+Shift+P",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "AltLeft",
+        "ShiftLeft",
+        "KeyP"
+      ]
+    }
+  },
+  {
+    "id": "new_window",
+    "category": "Проводник",
+    "title": "Открыть новое окно",
+    "chord": "Ctrl+N",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "KeyN"
+      ]
+    }
+  },
+  {
+    "id": "focus_next",
+    "category": "Проводник",
+    "title": "Следующая область",
+    "chord": "F6",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "F6"
+      ]
+    }
+  },
+  {
+    "id": "fullscreen",
+    "category": "Проводник",
+    "title": "Полноэкранный режим",
+    "chord": "F11",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "F11"
+      ]
+    }
+  },
+  {
+    "id": "tab_new",
+    "category": "Вкладки",
+    "title": "Создать вкладку",
+    "chord": "Ctrl+T",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "KeyT"
+      ]
+    }
+  },
+  {
+    "id": "tab_next",
+    "category": "Вкладки",
+    "title": "Следующая вкладка",
+    "chord": "Ctrl+Tab",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "Tab"
+      ]
+    }
+  },
+  {
+    "id": "tab_previous",
+    "category": "Вкладки",
+    "title": "Предыдущая вкладка",
+    "chord": "Ctrl+Shift+Tab",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "ShiftLeft",
+        "Tab"
+      ]
+    }
+  },
+  {
+    "id": "tab_close",
+    "category": "Вкладки",
+    "title": "Закрыть вкладку",
+    "chord": "Ctrl+W",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "KeyW"
+      ]
+    }
+  },
+  {
+    "id": "tab_1",
+    "category": "Вкладки",
+    "title": "Перейти на вкладку 1",
+    "chord": "Ctrl+1",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "Digit1"
+      ]
+    }
+  },
+  {
+    "id": "tab_2",
+    "category": "Вкладки",
+    "title": "Перейти на вкладку 2",
+    "chord": "Ctrl+2",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "Digit2"
+      ]
+    }
+  },
+  {
+    "id": "tab_3",
+    "category": "Вкладки",
+    "title": "Перейти на вкладку 3",
+    "chord": "Ctrl+3",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "Digit3"
+      ]
+    }
+  },
+  {
+    "id": "tab_4",
+    "category": "Вкладки",
+    "title": "Перейти на вкладку 4",
+    "chord": "Ctrl+4",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "Digit4"
+      ]
+    }
+  },
+  {
+    "id": "tab_5",
+    "category": "Вкладки",
+    "title": "Перейти на вкладку 5",
+    "chord": "Ctrl+5",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "Digit5"
+      ]
+    }
+  },
+  {
+    "id": "tab_6",
+    "category": "Вкладки",
+    "title": "Перейти на вкладку 6",
+    "chord": "Ctrl+6",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "Digit6"
+      ]
+    }
+  },
+  {
+    "id": "tab_7",
+    "category": "Вкладки",
+    "title": "Перейти на вкладку 7",
+    "chord": "Ctrl+7",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "Digit7"
+      ]
+    }
+  },
+  {
+    "id": "tab_8",
+    "category": "Вкладки",
+    "title": "Перейти на вкладку 8",
+    "chord": "Ctrl+8",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "Digit8"
+      ]
+    }
+  },
+  {
+    "id": "tab_9",
+    "category": "Вкладки",
+    "title": "Перейти на вкладку 9",
+    "chord": "Ctrl+9",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "Digit9"
+      ]
+    }
+  },
+  {
+    "id": "switch",
+    "category": "Окна и дисплеи",
+    "title": "Переключить окно",
+    "chord": "Alt+Tab",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "AltLeft",
+        "Tab"
+      ]
+    }
+  },
+  {
+    "id": "switch_list",
+    "category": "Окна и дисплеи",
+    "title": "Показать выбор окна",
+    "chord": "Ctrl+Alt+Tab",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "AltLeft",
+        "Tab"
+      ]
+    }
+  },
+  {
+    "id": "overview",
+    "category": "Окна и дисплеи",
+    "title": "Обзор задач",
+    "chord": "Win+Tab",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "Tab"
+      ]
+    }
+  },
+  {
+    "id": "window_menu",
+    "category": "Окна и дисплеи",
+    "title": "Меню активного окна",
+    "chord": "Alt+Space",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "AltLeft",
+        "Space"
+      ]
+    }
+  },
+  {
+    "id": "close_window",
+    "category": "Окна и дисплеи",
+    "title": "Закрыть окно",
+    "chord": "Alt+F4",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "AltLeft",
+        "F4"
+      ]
+    }
+  },
+  {
+    "id": "desktop",
+    "category": "Окна и дисплеи",
+    "title": "Показать рабочий стол",
+    "chord": "Win+D",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "KeyD"
+      ]
+    }
+  },
+  {
+    "id": "minimize_all",
+    "category": "Окна и дисплеи",
+    "title": "Свернуть окна",
+    "chord": "Win+M",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "KeyM"
+      ]
+    }
+  },
+  {
+    "id": "restore_all",
+    "category": "Окна и дисплеи",
+    "title": "Восстановить свёрнутые окна",
+    "chord": "Win+Shift+M",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "ShiftLeft",
+        "KeyM"
+      ]
+    }
+  },
+  {
+    "id": "maximize",
+    "category": "Окна и дисплеи",
+    "title": "Развернуть",
+    "chord": "Win+Up",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "ArrowUp"
+      ]
+    }
+  },
+  {
+    "id": "restore_window",
+    "category": "Окна и дисплеи",
+    "title": "Восстановить или свернуть",
+    "chord": "Win+Down",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "ArrowDown"
+      ]
+    }
+  },
+  {
+    "id": "snap_left",
+    "category": "Окна и дисплеи",
+    "title": "Разместить слева",
+    "chord": "Win+Left",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "ArrowLeft"
+      ]
+    }
+  },
+  {
+    "id": "snap_right",
+    "category": "Окна и дисплеи",
+    "title": "Разместить справа",
+    "chord": "Win+Right",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "ArrowRight"
+      ]
+    }
+  },
+  {
+    "id": "display_left",
+    "category": "Окна и дисплеи",
+    "title": "Перенести окно на левый монитор",
+    "chord": "Win+Shift+Left",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "ShiftLeft",
+        "ArrowLeft"
+      ]
+    }
+  },
+  {
+    "id": "display_right",
+    "category": "Окна и дисплеи",
+    "title": "Перенести окно на правый монитор",
+    "chord": "Win+Shift+Right",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "ShiftLeft",
+        "ArrowRight"
+      ]
+    }
+  },
+  {
+    "id": "desktop_previous",
+    "category": "Окна и дисплеи",
+    "title": "Предыдущий рабочий стол",
+    "chord": "Win+Ctrl+Left",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "ControlLeft",
+        "ArrowLeft"
+      ]
+    }
+  },
+  {
+    "id": "desktop_next",
+    "category": "Окна и дисплеи",
+    "title": "Следующий рабочий стол",
+    "chord": "Win+Ctrl+Right",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "ControlLeft",
+        "ArrowRight"
+      ]
+    }
+  },
+  {
+    "id": "start",
+    "category": "Система и диалоги",
+    "title": "Открыть Пуск",
+    "chord": "Ctrl+Escape",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "Escape"
+      ]
+    }
+  },
+  {
+    "id": "taskbar",
+    "category": "Система и диалоги",
+    "title": "Фокус на панели задач",
+    "chord": "Win+T",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "KeyT"
+      ]
+    }
+  },
+  {
+    "id": "tray",
+    "category": "Система и диалоги",
+    "title": "Фокус на области уведомлений",
+    "chord": "Win+B",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "KeyB"
+      ]
+    }
+  },
+  {
+    "id": "settings",
+    "category": "Система и диалоги",
+    "title": "Настройки Windows",
+    "chord": "Win+I",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "KeyI"
+      ]
+    }
+  },
+  {
+    "id": "search",
+    "category": "Система и диалоги",
+    "title": "Системный поиск",
+    "chord": "Win+S",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "KeyS"
+      ]
+    }
+  },
+  {
+    "id": "layout",
+    "category": "Система и диалоги",
+    "title": "Переключить раскладку",
+    "chord": "Win+Space",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "Space"
+      ]
+    }
+  },
+  {
+    "id": "task_manager",
+    "category": "Система и диалоги",
+    "title": "Диспетчер задач",
+    "chord": "Ctrl+Shift+Escape",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ControlLeft",
+        "ShiftLeft",
+        "Escape"
+      ]
+    }
+  },
+  {
+    "id": "menu",
+    "category": "Система и диалоги",
+    "title": "Контекстное меню",
+    "chord": "Shift+F10",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ShiftLeft",
+        "F10"
+      ]
+    }
+  },
+  {
+    "id": "focus_forward",
+    "category": "Система и диалоги",
+    "title": "Следующее поле",
+    "chord": "Tab",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "Tab"
+      ]
+    }
+  },
+  {
+    "id": "focus_back",
+    "category": "Система и диалоги",
+    "title": "Предыдущее поле",
+    "chord": "Shift+Tab",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "ShiftLeft",
+        "Tab"
+      ]
+    }
+  },
+  {
+    "id": "dismiss",
+    "category": "Система и диалоги",
+    "title": "Отмена в текущем окне",
+    "chord": "Escape",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "Escape"
+      ]
+    }
+  },
+  {
+    "id": "activate",
+    "category": "Система и диалоги",
+    "title": "Выбрать текущий элемент",
+    "chord": "Enter",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "Enter"
+      ]
+    }
+  },
+  {
+    "id": "toggle",
+    "category": "Система и диалоги",
+    "title": "Переключить флажок",
+    "chord": "Space",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "Space"
+      ]
+    }
+  },
+  {
+    "id": "pin_1",
+    "category": "Система и диалоги",
+    "title": "Приложение на позиции 1",
+    "chord": "Win+1",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "Digit1"
+      ]
+    }
+  },
+  {
+    "id": "pin_2",
+    "category": "Система и диалоги",
+    "title": "Приложение на позиции 2",
+    "chord": "Win+2",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "Digit2"
+      ]
+    }
+  },
+  {
+    "id": "pin_3",
+    "category": "Система и диалоги",
+    "title": "Приложение на позиции 3",
+    "chord": "Win+3",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "Digit3"
+      ]
+    }
+  },
+  {
+    "id": "pin_4",
+    "category": "Система и диалоги",
+    "title": "Приложение на позиции 4",
+    "chord": "Win+4",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "Digit4"
+      ]
+    }
+  },
+  {
+    "id": "pin_5",
+    "category": "Система и диалоги",
+    "title": "Приложение на позиции 5",
+    "chord": "Win+5",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "Digit5"
+      ]
+    }
+  },
+  {
+    "id": "pin_6",
+    "category": "Система и диалоги",
+    "title": "Приложение на позиции 6",
+    "chord": "Win+6",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "Digit6"
+      ]
+    }
+  },
+  {
+    "id": "pin_7",
+    "category": "Система и диалоги",
+    "title": "Приложение на позиции 7",
+    "chord": "Win+7",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "Digit7"
+      ]
+    }
+  },
+  {
+    "id": "pin_8",
+    "category": "Система и диалоги",
+    "title": "Приложение на позиции 8",
+    "chord": "Win+8",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "Digit8"
+      ]
+    }
+  },
+  {
+    "id": "pin_9",
+    "category": "Система и диалоги",
+    "title": "Приложение на позиции 9",
+    "chord": "Win+9",
+    "tool": "press_keys",
+    "arguments": {
+      "keys": [
+        "MetaLeft",
+        "Digit9"
+      ]
+    }
+  }
+]

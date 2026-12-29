@@ -1,0 +1,8 @@
+[application]
+name = "TID"
+version = "1.0.0"
+descriptions = "Guard, Guests, Sessions and event log"
+[author]
+name = "Timenti"
+[interaction]
+requires_user_input = true

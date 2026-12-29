@@ -390,28 +390,30 @@ function motion(canvas){
   d.textAlign='center';d.textBaseline='middle';
   const text=(s,y,n,col='#fcfcfc',weight=600)=>{d.fillStyle=col;d.font=weight+' '+n+'px "Segoe UI",sans-serif';d.fillText(s,360,y)};
 
-  const labels=['Проверить связь','Права доступа','Запуск с Windows','Запрос при старте'];
+  const labels=window.tidHost?['Проверить связь','Диск KVM']:['Проверить связь','Права доступа','Запуск с Windows','Запрос при запуске'];
   const now=performance.now(), age=now-since;
   const line=(color,width)=>{d.strokeStyle=color;d.lineWidth=width;d.lineCap='round';d.lineJoin='round'};
   if(!enabled){
    d.save();d.translate(180,111);d.scale(3.60,3.60);d.fillStyle='#fff';d.fill(logo);d.restore();
   } else if(status && choice===0){
-   const running=status==='checking', ok=status==='ok', a=reduce.matches?1:Math.min(1,age/420);
+   const running=status==='checking', pending=status==='pending', ok=status==='ok', offline=status==='offlineDisk', a=reduce.matches?1:Math.min(1,age/420);
    d.save();d.translate(360,135);
    for(let i=0;i<3;i++){
     const p=(age/1250+i/3)%1;
     line('rgba(183,218,255,'+(running&&!reduce.matches ? .65*(1-p):.15)+')',4);
     d.beginPath();d.arc(0,0,running&&!reduce.matches?43+p*85:60+i*20,0,TAU);d.stroke()
    }
-   line(ok?'#adffdb':running?'white':'#ff9b94',9);
+   line(ok?'#adffdb':running||offline||pending?'white':'#ff9b94',9);
    if(running){d.beginPath();d.arc(0,0,60,age/180,age/180+4.4);d.stroke()}
    else{
     d.scale(a,a);d.beginPath();
-    if(ok){d.moveTo(-26,0);d.lineTo(-7,18);d.lineTo(29,-20)}
+    if(offline){d.moveTo(-23,0);d.lineTo(23,0)}
+    else if(pending){d.arc(0,0,35,0,TAU);d.moveTo(0,-20);d.lineTo(0,0);d.lineTo(15,9)}
+    else if(ok){d.moveTo(-26,0);d.lineTo(-7,18);d.lineTo(29,-20)}
     else{d.moveTo(-19,-19);d.lineTo(19,19);d.moveTo(-19,19);d.lineTo(19,-19)}
     d.stroke()
    }
-   d.restore();text(running?'Проверяем связь':ok?'KVM на связи':'Нет ответа',287,53);
+   d.restore();text(running?'Проверяем связь':pending?'Ждём решения':ok||offline?'KVM на связи':'Сбой проверки',287,53);
    if(!reduce.matches&&(running||age<450))update()
   } else {
    const on=choice===2?startup:ask;
@@ -420,15 +422,16 @@ function motion(canvas){
    if(choice>1){
     d.fillStyle=on?'white':'#42454e';d.beginPath();d.roundRect(303,222,114,55,28);d.fill();
     d.fillStyle=on?'black':'white';d.beginPath();d.arc(on?388:332,249,21,0,TAU);d.fill()
-   }else text(choice?'Открыть настройки':'Начать проверку',243,36,'#b1b8c5',400)
-   for(let i=0;i<4;i++){d.fillStyle=i===choice?'#fff':'#626570';d.beginPath();d.roundRect(276+44*i,308,i===choice?33:15,15,8);d.fill()}
+   }else text(choice?(window.tidHost?(startup?'Открыть':'Подключить'):'Открыть настройки'):'Начать проверку',243,36,'#b1b8c5',400)
+   for(let i=0;i<labels.length;i++){d.fillStyle=i===choice?'#fff':'#626570';d.beginPath();d.roundRect((window.tidHost?326:276)+44*i,308,i===choice?33:15,15,8);d.fill()}
   }
  }
  let choice=0,status='',since=0,enabled=false,startup=false,ask=false;
  const send=message=>window.chrome?.webview?.postMessage(message);
  function select(i,notify){
   if(!enabled)return;
-  i=(i+4)%4;
+  const count=window.tidHost?2:4;
+  i=(i+count)%count;
   if(i!==choice){dial+=((i-choice+4)%4===3?-1:1)*.52;choice=i;status=''}
   if(notify)send('select'+choice);
   update()
@@ -456,10 +459,10 @@ function motion(canvas){
   if(e.button!==0||grab||!knobXY)return;
   box.setPointerCapture(e.pointerId);
   const [x,y]=point(e),[u,v]=knobXY;
-  grab={x,y,a:angle,p:pitch,dial:enabled&&cy>.4&&Math.hypot(x-u,y-v)<scale*.48,phase:Math.atan2(y-v,x-u),rest:0,moved:false}
+  grab={id:e.pointerId,x,y,a:angle,p:pitch,dial:enabled&&cy>.4&&Math.hypot(x-u,y-v)<scale*.48,phase:Math.atan2(y-v,x-u),rest:0,moved:false}
  };
  box.onpointermove=e=>{
-  if(!grab)return;
+  if(!grab||grab.id!==e.pointerId)return;
   const [x,y]=point(e),dx=x-grab.x,dy=y-grab.y;
   if(!grab.moved&&Math.hypot(dx,dy)<8)return;
   grab.moved=true;
@@ -470,24 +473,33 @@ function motion(canvas){
   }else{angle=grab.a-dx/200;pitch=Math.max(-1.48,Math.min(1.48,grab.p+dy/300));update()}
  };
  box.onpointerup=e=>{
-  if(!grab)return;
+  if(!grab||grab.id!==e.pointerId)return;
   const g=grab;grab=null;
   if(!g.moved){
    const [x,y]=point(e);
    const u=(x-frontMap[0])/(cy*scale),v=(y-frontMap[1]-se*sy*scale*u)/(ce*scale);
    if(g.dial)execute();
    else if(enabled&&cy>.25&&u>=0&&u<=2.16&&v>=0&&v<=1.08){
-    if(v>.86&&u>.78&&u<1.38)select(Math.min(3,Math.floor((u-.78)/.15)),true);
+    if(v>.86&&u>.78&&u<1.38)select(window.tidHost?Number(u>1.08):Math.min(3,Math.floor((u-.78)/.15)),true);
     else execute()
    }else{angle=-.092;pitch=.113}
   }
   update()
  };
- box.onpointercancel=()=>{grab=null;update()};
+ box.onpointercancel=box.onlostpointercapture=e=>{
+  if(grab?.id===e.pointerId){grab=null;update()}
+ };
+ window.addEventListener('blur',()=>{if(grab){grab=null;update()}});
  let scroll=0,last=0;
  box.onwheel=e=>{
-  e.preventDefault();const now=performance.now();if(now-last>180)scroll=0;last=now;
-  scroll+=e.deltaMode?e.deltaY*40:e.deltaY;
+  e.preventDefault();
+  if(!enabled||e.deltaY===0){scroll=0;return}
+  const now=performance.now();
+  if(now-last>180||scroll*e.deltaY<0)scroll=0;
+  last=now;
+  // WebView2 reports pixel-mode wheel deltas in scaled CSS coordinates.
+  const unit=e.deltaMode===2?120:e.deltaMode===1?40:Math.max(1,Math.min(2,devicePixelRatio));
+  scroll+=e.deltaY*unit;
   if(Math.abs(scroll)>=55){select(choice+Math.sign(scroll),true);scroll=0}
  };
  box.onkeydown=e=>{
@@ -497,7 +509,10 @@ function motion(canvas){
   else if(e.key==='Escape'){angle=-.092;pitch=.113}else return;
   e.preventDefault();update()
  };
- window.addEventListener('resize',update);document.addEventListener('visibilitychange',update);
+ window.addEventListener('resize',update);document.addEventListener('visibilitychange',()=>{
+  if(document.hidden)grab=null;
+  update()
+ });
  update()
 }
 motion(document.querySelector('canvas'));

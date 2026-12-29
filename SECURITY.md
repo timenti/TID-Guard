@@ -1,3 +1,5 @@
+[English guide](docs/GUIDE.en.md)　·　[Обновление действующей КВМ](docs/UPDATES.md)
+
 [TID Guard](README.md)　 / 　Безопасность
 
 # Кто видит экран и кто может нажимать клавиши

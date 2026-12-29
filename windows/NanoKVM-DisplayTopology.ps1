@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('List','SaveExtended','Extend','Clone')][string]$Action = 'List',
+    [ValidateSet('List','SaveExtended','Extend','Clone','LoadTypes')][string]$Action = 'List',
     [string]$MonitorPath,
     [string]$SnapshotPath = (Join-Path $env:LOCALAPPDATA 'Timenti\NanoKVM\extended-displays.json'),
     [switch]$ValidateOnly
@@ -135,7 +135,14 @@ public static class NanoKvmDisplayLayout {
     }
     public static Layout Duplicate(Layout extended, string monitorPath) {
         RequireExtended(extended);
-        var screens=Screens(extended);
+        return MirrorLayout(extended, Screens(extended), monitorPath);
+    }
+    // Both an extended desktop and a live mirror can be the starting point.
+    // Leave the physical desktop coordinates and the saved logon layout alone.
+    public static Layout MirrorLayout(Layout extended, Screen[] screens, string monitorPath) {
+        if(screens.Length!=extended.Paths.Length || screens.Count(s=>s.IsNanoKvm)!=1 ||
+           screens.Where(s=>!s.IsNanoKvm).Select(s=>s.DesktopSource).Distinct().Count()!=screens.Length-1)
+            throw new InvalidOperationException("Ambiguous physical displays.");
         int kvm=Array.FindIndex(screens,s=>s.IsNanoKvm);
         int selected=Array.FindIndex(screens,s=>!s.IsNanoKvm&&string.Equals(s.DevicePath,monitorPath,StringComparison.OrdinalIgnoreCase));
         if(selected<0) throw new ArgumentException("Choose the DevicePath of a physical monitor from List.");
@@ -143,8 +150,37 @@ public static class NanoKvmDisplayLayout {
         if(!SameAdapter(copy[kvm].target.adapter,copy[selected].source.adapter))
             throw new InvalidOperationException("The source and NanoKVM use different GPU adapters.");
         copy[kvm].source=copy[selected].source;
+        // Match the source orientation or Windows can move a portrait desktop.
+        copy[kvm].target.rotation=copy[selected].target.rotation;
         copy[kvm].target.mode=NoMode;
         return new Layout {Paths=copy,Modes=extended.Modes};
+    }
+    public static Layout Mirror(string output,string display) {
+        var prior=VerifiedOutput;
+        try {
+            VerifiedOutput=output;
+            var before=Read();
+            var screens=Screens(before);
+            string geometry=Geometry(before,screens,false);
+            var target=MirrorLayout(before,screens,display);
+            Set(target,true);
+            try {
+                Set(target,false);
+                var live=Read();
+                RequireSameTargets(before,live);
+                var now=Screens(live);
+                if(Geometry(live,now,false)!=geometry ||
+                   live.Paths[Array.FindIndex(now,s=>s.IsNanoKvm)].target.rotation!=
+                   live.Paths[Array.FindIndex(now,s=>s.DevicePath==display)].target.rotation ||
+                   now.Single(s=>s.IsNanoKvm).DesktopSource!=now.Single(s=>s.DevicePath==display).DesktopSource)
+                    throw new InvalidOperationException("Mirror verification failed.");
+                return live;
+            } catch {
+                RequireSameTargets(before,Read());
+                Set(before,false);
+                throw;
+            }
+        } finally { VerifiedOutput=prior; }
     }
 
     static bool IsPrimary(Layout layout, Source source) {
@@ -225,15 +261,33 @@ public static class NanoKvmDisplayLayout {
             if(!MirrorsPrimary(screens)) throw new InvalidOperationException("The startup mirror changed.");
             var saved=ReadSaved();
             var stored=Screens(saved);
-            if(MirrorsPrimary(stored) && Geometry(saved,stored,true)==Geometry(active,screens,true)) {
-                string physicalLayout=Geometry(active,screens,false);
-                foreach(var candidate in candidates) {
+            RequireSameTargets(active,saved);
+            string physicalLayout=Geometry(active,screens,false);
+            string savedLayout=Geometry(saved,stored,true);
+            bool savedClone=MirrorsPrimary(stored);
+            if(!savedClone) RequireExtended(saved);
+            if(savedClone ? savedLayout==Geometry(active,screens,true) :
+                            Geometry(saved,stored,false)==physicalLayout) {
+                // Windows may already have saved the separate desktop. Only
+                // borrow its HDMI rectangle. Keep live timings and source IDs.
+                var prior=saved.Paths[Array.FindIndex(stored,s=>s.IsNanoKvm)];
+                foreach(var candidate in candidates.OrderByDescending(p=>SourceKey(p.source)==SourceKey(prior.source))) {
                     var temporary=(DisplayPath[])active.Paths.Clone();
                     temporary[kvm].source=candidate.source;
-                    temporary[kvm].source.mode=NoMode;
-                    temporary[kvm].target.mode=NoMode;
-                    temporary[kvm].flags=1;
                     var trial=new Layout {Paths=temporary,Modes=active.Modes};
+                    if(savedClone) {
+                        temporary[kvm].source.mode=NoMode;
+                        temporary[kvm].target.mode=NoMode;
+                        temporary[kvm].target.rotation=1;
+                        temporary[kvm].flags=1;
+                    } else {
+                        var desktop=saved.Modes[prior.source.mode];
+                        desktop.id=candidate.source.id;
+                        desktop.adapter=candidate.source.adapter;
+                        temporary[kvm].source.mode=(uint)active.Modes.Length;
+                        temporary[kvm].target.rotation=prior.target.rotation;
+                        trial.Modes=active.Modes.Concat(new[]{desktop}).ToArray();
+                    }
                     try { Set(trial,true); } catch(Win32Exception) { continue; }
                     try {
                         Set(trial,false);
@@ -242,8 +296,9 @@ public static class NanoKvmDisplayLayout {
                         RequireExtended(live);
                         var db=ReadSaved();
                         if(Geometry(live,Screens(live),false)!=physicalLayout ||
-                           !MirrorsPrimary(Screens(db)) ||
-                           Geometry(db,Screens(db),true)!=Geometry(saved,stored,true))
+                           (!savedClone && Geometry(live,Screens(live),true)!=savedLayout) ||
+                           MirrorsPrimary(Screens(db))!=savedClone ||
+                           Geometry(db,Screens(db),true)!=savedLayout)
                             throw new InvalidOperationException("Display verification failed.");
                         return;
                     } catch {
@@ -259,6 +314,7 @@ public static class NanoKvmDisplayLayout {
         foreach(var candidate in candidates) {
             var paths=(DisplayPath[])active.Paths.Clone();
             paths[kvm].source=candidate.source;
+            paths[kvm].target.rotation=1;
             for(int i=0;i<paths.Length;i++) {
                 paths[i].flags=1;
                 paths[i].source.mode=NoMode;
@@ -299,6 +355,7 @@ public static class NanoKvmDisplayLayout {
 }
 '@
 }
+if ($Action -eq 'LoadTypes') { return }
 $current = [NanoKvmDisplayLayout]::Read()
 if ($Action -eq 'List') {
     [NanoKvmDisplayLayout]::Screens($current)

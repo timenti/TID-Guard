@@ -102,15 +102,18 @@ def directory(desk,display,touch,nav,screen,section='devices'):
                     continue
                 files=True
             rows=call('directory')['clients']
-            def count(kind):
+            def count(kind,rows=rows):
                 n=sum(1 for r in rows if r['kind']==kind and r['connected'])
                 return str(n)+' в сети' if n else 'Нет активных'
-            group=choose('Доступ к файлам',[('windows','TID Drive','laptop',count('windows')),('phone','Телефоны','phone',count('phone'))])
+            groups=[('windows','TID Drive','laptop',count('windows')),('phone','Телефоны','phone',count('phone'))]
+            if any(r['kind']=='usb' for r in rows):
+                groups.append(('usb','Диск по USB','laptop',count('usb')))
+            group=choose('Доступ к файлам',groups)
             if group=='back':
                 files=False
                 continue
-            def clients(saved=False):
-                title='Сохранённые' if saved else ('TID Drive' if group=='windows' else 'Телефоны')
+            def clients(saved=False,group=group):
+                title='Сохранённые' if saved else {'windows':'TID Drive','usb':'Диск по USB','phone':'Телефоны'}[group]
                 while True:
                     subset=[r for r in call('directory')['clients'] if r['kind']==group]
                     items=[]
@@ -119,7 +122,7 @@ def directory(desk,display,touch,nav,screen,section='devices'):
                         status='Заблокировано' if r['state']=='blocked' else 'В сети' if r['connected'] else 'Вне сети'
                         if sum(t['name']==r['name'] and bool(t['connected'])==bool(r['connected']) for t in subset)>1:
                             status+=' · '+(r['ip'] if r.get('ip') and r['ip']!='127.0.0.1' and sum(t.get('ip')==r['ip'] for t in subset)==1 else r['id'][-4:])
-                        items.append((r['id'],r['name'],'laptop' if group=='windows' else 'phone',status))
+                        items.append((r['id'],r['name'],'phone' if group=='phone' else 'laptop',status))
                     if not saved and any(not r['connected'] for r in subset):
                         items.append(('saved','Сохранённые','clock','Устройства вне сети'))
                     choice=choose(title,items)
@@ -128,8 +131,7 @@ def directory(desk,display,touch,nav,screen,section='devices'):
                     else:manage(desk,display,touch,nav,screen,selected=choice)
             clients()
     except (OSError,ValueError,TypeError,KeyError,AttributeError,ApprovalError):
-        display.show(screen.notice('Нет связи со Storage',()))
-        time.sleep(1)
+        screen.feedback(display,'Нет связи со Storage',(),seconds=1)
 
 def volume_frame(ui,label,rights,focus=None):
     from editor import switch
@@ -145,7 +147,7 @@ def volume_frame(ui,label,rights,focus=None):
         d.rounded_rectangle(r,14,fill='#1b1c1f')
         d.text((x+10,y+28),caption,font=ui.face(15),fill='white',anchor='lm')
         im.paste(switch(tag in rights),(x+106,y+17))
-    if focus is not None:d.rounded_rectangle(controls[focus][1],13,outline='#b9b9bd' if focus==1 else 'white',width=2)
+    if focus is not None and focus>=2:d.rounded_rectangle(controls[focus][1],14,outline='white',width=2)
     return im,controls
 
 def edit_volume(nav,display,touch,screen,rpc,row,volume,label):
@@ -195,8 +197,14 @@ def client_menu(rpc,selected,display,touch,nav,screen):
         if reply.get('request') or row['state']=='pending':return 'pending'
         active=row['state']=='active'
         actions=[('drives','Диски и права','disk','Доступ по накопителям')]
+        if active and row.get('remembered'):
+            actions.append(('forget_trust','Отключить диск' if reply.get('connected') else 'Убрать автосвязь',
+                            'exit','Далее только со свайпом'))
+        elif active and row.get('can_remember'):
+            actions.append(('remember','Запомнить ПК','laptop','Подключать без свайпа'))
         if reply.get('connected') and row['kind']=='windows':
-            actions.append(('disconnect','Отключить диск','exit','Привязка останется'))
+            if not row.get('remembered'):
+                actions.append(('disconnect','Отключить диск','exit','Привязка останется'))
         actions.extend([('block' if active else 'approve','Заблокировать' if active else 'Разблокировать','ban' if active else 'person','Привязка останется'),
                         ('revoke','Забыть устройство','trash','Удалить привязку')])
         act=choose_row(nav,display,touch,screen,row['name'],actions,position=pos)
@@ -216,8 +224,9 @@ def client_menu(rpc,selected,display,touch,nav,screen):
                 name=next(label for v,label,_ in options if v==key)
                 edit_volume(nav,display,touch,screen,rpc,device,key,name.split(' · ')[-1])
             continue
-        prompt={'block':'Заблокировать?','approve':'Разблокировать?','disconnect':'Отключить диск?','revoke':'Забыть устройство?'}[act]
-        if confirm(nav,display,touch,screen,prompt,row['name'],act=='approve'):
+        prompt={'block':'Заблокировать?','approve':'Разблокировать?','disconnect':'Отключить диск?',
+                'remember':'Подключать без свайпа?','forget_trust':'Отключить автосвязь?','revoke':'Забыть устройство?'}[act]
+        if confirm(nav,display,touch,screen,prompt,row['name'],act in ('approve','remember')):
             rpc(act,id=row['id'],version=row['version'])
             if act=='revoke':return
 
@@ -233,6 +242,56 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False,reque
         reply=desk.client._rpc(dict(op='devices',action=action,**args))
         if not reply.get('ok'): raise ApprovalError('devices')
         return reply
+    mode=rights=None
+
+    # These synchronous painters read the current view, never an old loop callback.
+    def draw_controls():
+        if storage and decision:
+            return slide_frame(screen,'Диски устройств' if decision in modes else 'Отключить','Режим · '+modes[decision] if decision in modes else 'Общий ключ',gesture.x,False,action='Применить' if decision in modes else 'Отключить')
+        if decision:
+            if end:
+                left=max(0,min(60,int(end-time.time()+.999)))
+                action='Применить' if decision=='approve' and (change or result.get('editing')) else LABELS[decision]
+                if decision=='approve' and row.get('initial_pair'):action='Запомнить ПК'
+                if decision=='revoke':action='Отказать'
+                return slide_frame(screen,purpose,row['name'],gesture.x,decision=='approve',left,action,icon)
+            return slide_frame(screen,LABELS[decision],row['name'],gesture.x,decision in ('approve','rights'))
+        frame=im.copy()
+        d=ImageDraw.Draw(frame)
+        for i,(a,r,label) in enumerate(buttons):
+            if label:
+                button(screen,d,r,label,primary=r==PRIMARY,danger=label=='Отказать',focus=nav.visible and nav.index==i)
+            elif nav.visible and nav.index==i:
+                if r==BACK:
+                    from touch_ui import back_button
+                    back_button(d,True)
+                else:d.rounded_rectangle(r,radius=9,outline='white',width=2)
+        if editing:
+            for tag,(x,y,u,v),_ in buttons:
+                if tag in rights:
+                    d.ellipse((x+10,y+15,x+18,y+23),fill='white')
+        if storage:
+            x=4+105*list(modes).index(current)
+            d.rounded_rectangle((x+27,98,x+73,101),radius=1,fill='white')
+        return frame
+    def paint():
+        if end and not editing and not decision and not page:
+            left=max(0,int(end-time.time()+.999))
+            frame=request_frame(screen,purpose,row['name'],result.get('code'),left,'Проверить',icon)
+            if nav.visible and 0<=nav.index<len(controls):
+                from touch_ui import back_button
+                pen=ImageDraw.Draw(frame)
+                if controls[nav.index][1]==BACK:back_button(pen,True)
+                else:pen.rounded_rectangle(controls[nav.index][1],13,outline='#95959a' if nav.index==2 else 'white',width=2)
+            return frame
+        base=draw_controls()
+        if not end or editing or decision:return base
+        card=base.copy()
+        pen=ImageDraw.Draw(card)
+        left=max(0,min(60,int(end-time.time()+.999)))
+        deadline_line(pen,left)
+        return card
+
     while True:
         try:
             if selected and not storage and not decision and not page and not editing:
@@ -243,6 +302,8 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False,reque
                 result=rpc('show',index=index)
                 index=result.get('index',0)
             row=result.get('device')
+            pending=False
+            change=purpose=icon=current=None
             if request_only and not (row and (result.get('request') or row['state']=='pending')):
                 return
             im=Image.new('RGB',(320,172),'black')
@@ -279,13 +340,19 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False,reque
                 if pending:
                     proposed=change or row
                     purpose='Изменение прав' if change or result.get('editing') else 'Подключение'
-                    icon='laptop' if row['kind']=='windows' else 'phone'
+                    if row.get('initial_pair'):purpose='Автоподключение'
+                    if row['kind']=='usb':purpose='TID Host' if row.get('usb_host') else 'Диск по USB'
+                    icon='phone' if row['kind']=='phone' else 'laptop'
                     if page:
                         heading(screen,d,purpose,row['name'],icon)
-                        if page==1:permission_summary(d,proposed['rights'])
+                        if page==1 and row.get('usb_host'):
+                            text(d,8,90,'Мониторы и диски ПК',300,18,bold=True)
+                        elif page==1:permission_summary(d,proposed['rights'])
                         buttons=[('review_back',BACK,''),
                                  ('volumes',SECONDARY,'Диски'),
                                  ('approve',PRIMARY,'Применить' if change or result.get('editing') else 'Разрешить')]
+                        if row.get('initial_pair'):buttons[-1]=('approve',PRIMARY,'Запомнить ПК')
+                        if row.get('usb_host'):buttons=[b for b in buttons if b[0]!='volumes']
                         if page>1:
                             volume=row['volumes'][page-2]
                             text(d,8,70,'Диск %d / %d'%(page-1,len(row['volumes'])),300,16,GRAY)
@@ -307,55 +374,23 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False,reque
                         buttons=[b for b in buttons if b[0] not in ('storage','next')]
                         text(d,8,22,'Права доступа',205,18,bold=True)
                     text(d,8,65,row['name'],205,20,bold=True)
-                    text(d,8,96,MODES[row['mode']]+'   ·   Права  ›',205,16,GRAY)
+                    if row.get('usb_host'):
+                        buttons=[b for b in buttons if b[0] not in ('edit','page')]
+                        text(d,8,96,'TID Host · USB',205,16,GRAY)
+                    else:text(d,8,96,('Без свайпа' if row.get('remembered') else MODES[row['mode']])+'   ·   Права  ›',205,16,GRAY)
                     if page:
                         d.rectangle((2,44,218,118),fill='black')
                         volume=row['volumes'][page-1]
                         text(d,7,65,result.get('labels',{}).get(volume,{'builtin':'Встроенная память','sd':'SD-карта'}.get(volume,'Диск ПК вне сети')),206,18,bold=True)
                         text(d,7,96,str(page)+' / '+str(len(row['volumes']))+'   ·   '+(row.get('ip') or 'Нет сети'),206,15,GRAY)
-            end=0 if storage or not row else row.get('approval_until',0)
+            end=(row.get('approval_until') or 0) if row and not storage else 0
+            if end and not pending:return  # refuse inconsistent approval metadata
             controls=[(a,r) for a,r,_ in buttons]
             touch.rearm()
             now=time.monotonic()
             nav.reset('devices',now,focus,False,.16)
             gesture=Gesture(now+.16)
             gesture.x=0
-            def draw_controls():
-                if storage and decision:
-                    return slide_frame(screen,'Диски устройств' if decision in modes else 'Отключить','Режим · '+modes[decision] if decision in modes else 'Общий ключ',gesture.x,False,action='Применить' if decision in modes else 'Отключить')
-                if decision:
-                    if end:
-                        left=max(0,min(60,int(end-time.time()+.999)))
-                        action='Применить' if decision=='approve' and (change or result.get('editing')) else LABELS[decision]
-                        if decision=='revoke':action='Отказать'
-                        return slide_frame(screen,purpose,row['name'],gesture.x,decision=='approve',left,action,icon)
-                    return slide_frame(screen,LABELS[decision],row['name'],gesture.x,decision in ('approve','rights'))
-                for i,(a,r,label) in enumerate(buttons):
-                    if label:
-                        button(screen,d,r,label,primary=r==PRIMARY,danger=label=='Отказать',focus=nav.visible and nav.index==i)
-                    elif nav.visible and nav.index==i:d.rounded_rectangle(r,radius=9,outline='#96e8c1')
-                if editing:
-                    for tag,(x,y,u,v),_ in buttons:
-                        if tag in rights:
-                            d.ellipse((x+10,y+15,x+18,y+23),fill='white')
-                if storage:
-                    x=4+105*list(modes).index(current)
-                    d.rounded_rectangle((x+27,98,x+73,101),radius=1,fill='white')
-                return im
-            def paint():
-                if end and not editing and not decision and not page:
-                    left=max(0,int(end-time.time()+.999))
-                    frame=request_frame(screen,purpose,row['name'],result.get('code'),left,'Проверить',icon)
-                    if nav.visible and 0<=nav.index<len(controls):
-                        ImageDraw.Draw(frame).rounded_rectangle(controls[nav.index][1],13,outline='#95959a' if nav.index==2 else 'white',width=2)
-                    return frame
-                base=draw_controls()
-                if not end or editing or decision:return base
-                card=base.copy()
-                pen=ImageDraw.Draw(card)
-                left=max(0,min(60,int(end-time.time()+.999)))
-                deadline_line(pen,left)
-                return card
             display.show(paint())
             action=None
             refresh_at=time.monotonic()+1
@@ -363,8 +398,7 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False,reque
             while action is None:
                 events,turns=nav.read(touch,.2 if end else .75)
                 if end and time.time()>=end:
-                    display.show(screen.notice('Время истекло',()))
-                    time.sleep(2)
+                    screen.feedback(display,'Время истекло',(),seconds=2)
                     if request_only:return
                     decision=None
                     page=0;editing=False
@@ -405,7 +439,10 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False,reque
                 continue
             if decision:
                 if action=='slide':
+                    if decision=='rights' and (not editing or rights is None or mode is None):
+                        return
                     extra=dict(mode=mode,rights=sorted(rights)) if decision=='rights' else {}
+                    if decision=='approve' and row.get('initial_pair'):extra['remember']=True
                     rpc(decision,id=row['id'],version=row['version'],**extra)
                     if request_only or (selected and decision=='revoke'):return
                     editing=False
@@ -420,8 +457,11 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False,reque
                 rights=set(row['rights'])
                 mode=row['mode']
                 editing=True
-            elif action=='cancel':editing=False
+            elif action=='cancel':
+                editing=False
+                rights=mode=None
             elif action in RIGHTS:
+                if not editing or rights is None:return
                 rights.symmetric_difference_update([action])
                 if {'delete','upload'}<=rights:rights.add('overwrite')
                 else:rights.discard('overwrite')
@@ -430,8 +470,5 @@ def manage(desk,display,touch,nav,screen,selected=None,settings_only=False,reque
             elif action=='page':page=(page+1)%(len(row['volumes'])+1)
             elif action in LABELS:decision=action
         except (OSError,ValueError,TypeError,KeyError,AttributeError,ApprovalError):
-            im=Image.new('RGB',(320,172),'black')
-            text(ImageDraw.Draw(im),10,84,'Обновите список устройств',300,19)
-            display.show(im)
-            time.sleep(1)
+            screen.feedback(display,'Обновите список устройств')
             return

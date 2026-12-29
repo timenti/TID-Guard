@@ -45,12 +45,23 @@ namespace PortableKVM {
         public static string Hash(string value) { using (SHA256 h = SHA256.Create()) return Hex(h.ComputeHash(Encoding.UTF8.GetBytes(value))); }
         public static string Id() { return Guid.NewGuid().ToString("N"); }
         public static bool Equal(string a, string b) { byte[] x = Encoding.UTF8.GetBytes(a ?? ""), y = Encoding.UTF8.GetBytes(b ?? ""); int diff = x.Length ^ y.Length; int n = Math.Max(x.Length, y.Length); for (int i = 0; i < n; i++) diff |= (i < x.Length ? x[i] : 0) ^ (i < y.Length ? y[i] : 0); return diff == 0; }
-        public static void Atomic(string path, object value) {
-            byte[] data = Encoding.UTF8.GetBytes(Json(value)); string temp = path + ".new-" + Id();
+        public static void Atomic(string path, object value, bool createOnly = false) {
+            // Same volume, short independent name, no nested GUID suffix on long bindings.
+            byte[] data = Encoding.UTF8.GetBytes(Json(value));
+            string temp = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path)), ".new-" + Id());
+            bool owned = false;
             try {
-                using (FileStream f = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.WriteThrough)) { f.Write(data, 0, data.Length); f.Flush(true); }
-                if (File.Exists(path)) File.Replace(temp, path, null); else File.Move(temp, path);
-            } finally { if (File.Exists(temp)) File.Delete(temp); }
+                using (FileStream f = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.WriteThrough)) {
+                    owned = true;
+                    f.Write(data, 0, data.Length);
+                    f.Flush(true);
+                }
+                if (createOnly) {
+                    try { File.Move(temp, path); }
+                    catch (IOException) { if (!File.Exists(path)) throw; }
+                } else if (File.Exists(path)) File.Replace(temp, path, null);
+                else File.Move(temp, path);
+            } finally { if (owned && File.Exists(temp)) File.Delete(temp); }
         }
         public static T Read<T>(string path) { return Serializer().Deserialize<T>(File.ReadAllText(path, Encoding.UTF8)); }
         public static void PrivateDirectory(string path) {
@@ -131,7 +142,9 @@ namespace PortableKVM {
         public string id, path, location, type, identity, token, revision, sha, etag;
         public string content_type;
         public Dictionary<string, string> metadata = new Dictionary<string, string>();
-        public long size; public double mtime; public bool deleted, purged;
+        public long size; public double mtime; public bool deleted;
+        // Legacy indexes can supply this flag during deserialization.
+        public bool purged = false;
     }
     sealed class Part {
         public int number; public string path, md5, sha; public long size; public double mtime;
@@ -210,12 +223,7 @@ namespace PortableKVM {
         // binding per approved root. Never derive a grant from the letter alone.
         static string Binding(string path, Func<string> create, string pattern) {
             if (!File.Exists(path)) {
-                string value = create(), temp = path + ".tmp-" + J.Id();
-                try {
-                    J.Atomic(temp, value);
-                    try { File.Move(temp, path); }
-                    catch (IOException) { if (!File.Exists(path)) throw; }
-                } finally { if (File.Exists(temp)) File.Delete(temp); }
+                J.Atomic(path, create(), true);
             }
             if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
                 throw new BridgeError("unsafe_state", "Invalid binding file.");
@@ -535,7 +543,10 @@ namespace PortableKVM {
                 if (!u.multipart || u.state != "receiving" || u.name != J.Str(q, "key", u.name)) throw new BridgeError("upload_state", "Multipart upload is not receiving data.");
                 if (new DriveInfo(Root).AvailableFreeSpace < length + Reserve) throw new BridgeError("insufficient_space", "Not enough space for this part.");
                 string partKey = number.ToString(CultureInfo.InvariantCulture);
-                string relative = Join(Parent(u.stage), "part-" + number + "-" + J.Id()); string md5, sha; bool recorded = false; Part prior; u.parts.TryGetValue(partKey, out prior);
+                // The manifest stores both the part number and the exact relative path.
+                // Keep all GUID bytes while leaving room below the legacy path limit.
+                string partName = Convert.ToBase64String(Guid.NewGuid().ToByteArray()).TrimEnd('=').Replace('+','-').Replace('/','_');
+                string relative = Join(Parent(u.stage), "part-" + partName); string md5, sha; bool recorded = false; Part prior; u.parts.TryGetValue(partKey, out prior);
                 try {
                     using (Guard g = new Guard(this, relative, true, false, true)) using (FileStream output = new FileStream(g.Full, FileMode.CreateNew, FileAccess.Write, FileShare.None)) using (MD5 m = MD5.Create()) using (SHA256 s = SHA256.Create()) {
                         byte[] buffer = new byte[65536]; long remaining = length;
@@ -1007,6 +1018,13 @@ namespace PortableKVM {
             string directory = Path.Combine(Path.GetTempPath(), "KvmBridgeTest-" + J.Id()); string state = Path.Combine(directory, "state"), data = Path.Combine(directory, "data"); List<string> passed = new List<string>();
             try {
                 J.PrivateDirectory(directory); Directory.CreateDirectory(data); string volume = Path.GetPathRoot(directory), prefix = data.Substring(volume.Length).Replace('\\', '/');
+                string bindingProbe = Path.Combine(directory, new string('b', Math.Max(12, 223 - directory.Length)) + ".json");
+                J.Atomic(bindingProbe, "first", true);
+                J.Atomic(bindingProbe, "second", true);
+                Assert(J.Read<string>(bindingProbe) == "first", "binding overwritten by competing creation");
+                J.Atomic(bindingProbe, "updated");
+                Assert(J.Read<string>(bindingProbe) == "updated", "long state file not replaced");
+                passed.Add("long state path and first-writer retention");
                 Dictionary<string, object> config = J.Obj("host_id", J.Id(), "state_directory", state, "exclude_paths", new[] { state });
                 Dictionary<string, object> root = J.Obj("id", "test", "label", "Test", "path", volume, "volumeSerial", Native.Serial(volume), "writable", true);
                 Disk disk = new Disk(config, root, J.Id()); string actor = "selftest"; byte[] payload = new byte[131071]; new Random(7102).NextBytes(payload);

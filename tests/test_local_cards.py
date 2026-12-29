@@ -8,15 +8,19 @@ import unittest
 
 PANEL=Path(__file__).resolve().parents[1]/'guard'/'panel'
 sys.path.insert(0,str(PANEL))
-from local_cards import Notebook, Locked, LETTERS
+from local_cards import Notebook, Locked
+from keyboard_ui import ROWS, Editor
 sys.path.remove(str(PANEL))
 
 
 class CardTests(unittest.TestCase):
     def test_keyboard(self):
-        offered=''.join(LETTERS)
+        rows=[row for layout in ROWS.values() for row in layout]
+        editor=Editor('test')
+        editor.change(' ',1)
+        offered=''.join(rows)+editor.value
         self.assertFalse(set(string.printable[:-5]+'ёяъ ') - set(offered+offered.upper()))
-        self.assertLessEqual(max(map(len,LETTERS)),18)
+        self.assertLessEqual(max(map(len,rows)),12)
 
     @unittest.skipUnless(importlib.util.find_spec('cryptography'),'install cryptography for local panel tests')
     def test_local_store_only(self):

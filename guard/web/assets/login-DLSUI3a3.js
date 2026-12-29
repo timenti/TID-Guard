@@ -1,4 +1,4 @@
-import{makeFrame}from'./tid-shell.js';
+import{makeFrame,changePage}from'./tid-shell.js';
 import{r as e}from"./rolldown-runtime-hePW80VL.js";import{Tn as t,g as n,h as r,n as i,s as a,t as o,w as s}from"./useSession-BZ166Wm9.js";import{a as c}from"./LockOutlined-CXHrBD0E.js";import{t as l}from"./spin-BIs9Rsyk.js";import{WaitDial,a as RepeatField,o as QrField,i as u,n as d,r as f,t as p}from"./shared-CYXJ4iJB.js";import{t as m}from"./navigation-Bx1-Y9vP.js";var h=e(t(),1),g=a();
 // The existing NanoKVM email, password and TOTP form stays in charge of sign-in.
 const el=h.createElement;
@@ -110,8 +110,8 @@ function Portal({api,route,nav,state,form,submit,busy,setBusy,error,setError}){
             el(f,{disabled:busy,label:'Почта'}),el(u,{disabled:busy}),el(d,{disabled:busy,label:'Код 2FA'}),
             el('button',{className:'nk-primary',type:'submit',disabled:busy||state.state==='connecting'},busy||state.state==='connecting'?'Подключение…':(error||state.error||'').includes('Время подтверждения')?'Войти снова':'Подключиться')),
           el('div',{className:'nk-help'},
-            button("Забыли пароль?","",()=>{api.close();nav('/auth/reset-password')},busy),
-            button("Нет доступа к 2FA?","",()=>{api.close();nav('/auth/recover-factor')},busy)),
+            button("Забыли пароль?","",()=>changePage('password',()=>{api.close();nav('/auth/reset-password')}),busy),
+            button("Нет доступа к 2FA?","",()=>changePage('factor',()=>{api.close();nav('/auth/recover-factor')}),busy)),
           button("Запросить доступ","nk-other tid-request",()=>{form.resetFields();change("guest")},busy)))
 }
 

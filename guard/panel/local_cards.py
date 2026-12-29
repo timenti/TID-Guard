@@ -7,16 +7,18 @@ import stat
 import tempfile
 import time
 from pathlib import Path
+import sys
+
+SERVER_ROOT = Path(__file__).resolve().parents[2] / 'server'
+V5_ROOT = Path('/usr/local/libexec/timenti-nanokvm')
+for candidate in (SERVER_ROOT, V5_ROOT):
+    if str(candidate) not in sys.path:
+        sys.path.insert(0, str(candidate))
+from pc_unlock_v5 import CardVault as V5CardVault
 
 ROOT = Path('/var/lib/tid-local-panel')
 MAGIC = b'TID-LOCAL-1\0'
 LIMIT = 32768
-LETTERS = ('abcdefghijklmno', 'pqrstuvwxyz@.-_', 'абвгдеёжзийклмно',
-           'прстуфхцчшщъыьэюя', '0123456789 +@.-_',
-           '!\"#$%&\'()*+,/:;<=>', '?@[\\]^' + chr(96) + '{|}~_-%.')
-PAGES = ('abc', 'p–z', 'абв', 'п–я', '123', '#!?', '{}')
-
-
 class Locked(Exception):
     pass
 
@@ -125,37 +127,62 @@ class Notebook:
         self.rows = []
 
 
-def keyboard_frame(page, upper, prompt, value, masked, face):
-    from PIL import Image, ImageDraw
-    from touch_ui import back_button
-    im = Image.new('RGB',(320,172),'black')
-    d = ImageDraw.Draw(im)
-    keys = []
-    def button(tag, label, rect, light=False, accent=False):
-        x,y,u,v = rect
-        d.rounded_rectangle(rect,8,fill='#f7f7f8' if light else '#333338' if accent else '#1b1b1f')
-        d.text(((x+u)//2,(y+v)//2-1),label,font=face(14 if len(label)>1 else 18,light),
-               fill='black' if light else 'white',anchor='mm')
-        keys.append((tag,rect))
-    shown = '•'*min(len(value),13) if masked else value[-16:]
-    shown = shown or prompt
-    f = face(14,False)
-    if not value and f.getlength(shown)>212:f=face(13,False)
-    while shown and f.getlength(shown)>212:
-        shown=shown[1:]
-    d.text((65,16),shown,font=f,anchor='lm',fill='white' if value else '#c2c2ca')
-    d.text((307,16),str(len(value)),font=face(12,False),anchor='rm',fill='#acacb0')
-    keys.append(('back',(4,1,53,31)))
-    back_button(d,rect=keys[-1][1])
-    chars = LETTERS[page].upper() if upper else LETTERS[page]
-    for i,ch in enumerate(chars):
-        x,y=3+(i%6)*53,35+(i//6)*33
-        button(ch,'проб.' if ch==' ' else ch,(x,y,x+48,y+29))
-    for i,(tag,label) in enumerate([('layout',PAGES[(page+1)%len(PAGES)]),('upper','АБ' if upper else 'Аа'),
-                                     ('erase','←'),('save','Готово')]):
-        x=3+i*79
-        button(tag,label,(x,135,x+76,170),tag=='save' or (tag=='upper' and upper),True)
-    return im,keys
+class V5Notebook:
+    """Panel adapter for the device-bound V5 card store.
+
+    The touchscreen is the enrollment surface. There is no second master
+    password prompt because the card file is encrypted with the KVM-local
+    device key and is never exposed to MCP or the web panel.
+    """
+
+    def __init__(self, host, root=ROOT):
+        self._vault = V5CardVault(host, root)
+
+    @property
+    def path(self):
+        return self._vault.path
+
+    @property
+    def rows(self):
+        return self._vault.rows
+
+    @property
+    def raw(self):
+        return self._vault.raw
+
+    @property
+    def secret(self):
+        return self._vault.key if self._vault.opened else None
+
+    def open(self):
+        self._vault.open()
+
+    def save(self, rows):
+        if os.name != 'posix' or os.geteuid()!=0 or self._vault.root != ROOT:
+            return self._vault.save(rows)
+        import hashlib
+        import nanokvm_control as control
+        from pc_binding_v5 import carry_unchanged
+        unchanged = [r['login'] for r in self._vault.rows if r in rows]
+        previous = hashlib.sha256(self._vault.raw).hexdigest() if self._vault.raw else None
+        with control.desktop_activity():
+            self._vault.save(rows)
+            carry_unchanged(ROOT,previous,hashlib.sha256(self._vault.raw).hexdigest(),
+                            unchanged,control.atomic_json)
+
+    def close(self):
+        self._vault.close()
+
+
+def card_frame(screen,login,password_set):
+    from touch_ui import menu_frame,editor_heading,SAVE
+    image,buttons=menu_frame(screen,'Вход в Windows',[
+        ('login','Имя учётной записи','person',login or 'Как на экране входа'),
+        ('password','ПИН или пароль','key','••••••••' if password_set else 'Нажмите для ввода')])
+    from PIL import ImageDraw
+    editor_heading(screen,ImageDraw.Draw(image),'Вход на ПК',active=bool(login and password_set))
+    buttons.insert(1,('save',SAVE))
+    return image,buttons
 
 
 class Cancelled(Exception):
@@ -167,11 +194,10 @@ def edit_alias(value,display,touch,nav,screen):
 
 
 def accounts(host, display, touch, nav, screen, *, initial=''):
-    from PIL import Image, ImageDraw
+    from PIL import Image
     from panel import Gesture
     from touch_ui import slide_frame
-    from desk import text
-    from touch_ui import BACK, FULL, header, button
+    from touch_ui import BACK, header, button, glyph, short
     book = None
 
     def wait(im, buttons, slide=None):
@@ -188,77 +214,66 @@ def accounts(host, display, touch, nav, screen, *, initial=''):
         raise Cancelled()
 
     def enter(prompt,masked=True,initial=''):
-        value=initial
-        page=0
-        upper=False
-        while True:
-            result=wait(*keyboard_frame(page,upper,prompt,value,masked,screen.face))
-            if result=='back':return None
-            if result=='save':return value if masked else value.strip()
-            if result=='erase':value=value[:-1]
-            elif result=='layout':page=(page+1)%len(LETTERS)
-            elif result=='upper':upper=not upper
-            elif len(result)==1 and len(value)<128:value+=result
+        from keyboard_ui import edit
+        return edit(display,touch,nav,screen,prompt,masked,initial,
+                    48 if host is None else 128,cancel=Cancelled)
 
     def notice(label):
-        display.show(screen.notice(label,()))
-        time.sleep(1)
+        screen.feedback(display,label,(),seconds=1)
 
     def confirm(title,who):
         return wait(None,[('slide',(0,109,80,172))],
                     lambda x:slide_frame(screen,title,who,x,False))=='slide'
 
+    def link(name):
+        if wait(None,[('slide',(0,61,87,150))],
+                lambda x:slide_frame(screen,name,'Откройте пустое поле ПИН',x,True,
+                                     action='Привязать'))!='slide':
+            return
+        display.show(screen.notice('Проверяем вход',()))
+        from pc_access_v5 import Refuse
+        from pc_binding_v5 import approve
+        try:
+            approve(host['id'],name)
+        except Refuse as exc:
+            reason=str(exc)
+            label={
+                'console_account_unconfirmed':'Войдите и нажмите Win+L',
+                'account_mismatch':'Проверьте имя в Windows',
+                'account_unreadable':'Имя не распознано',
+                'other_card_bound':'Уже есть привязка',
+                'console_changed':'Сеанс изменился',
+                'console_unavailable':'Нет связи с Windows',
+            }.get(reason,'Откройте поле ПИН')
+            notice(label)
+            return
+        except (ValueError,OSError,KeyError,TypeError):
+            notice('Привязка не выполнена')
+            return
+        notice('Вход настроен')
+
     def menu(caption,items):
         im,d=header(screen,caption)
         buttons=[('back',BACK)]
+        symbols={'new':'person','edit':'edit','bind':'key','delete':'trash','next':'right'}
         for i,(tag,label) in enumerate(items):
-            rect=(4,45+42*i,315,83+42*i)
-            d.rounded_rectangle(rect,11,fill='#1d1d21' if tag!='save' else '#fafafa')
-            if tag in ('save','new'):
-                d.text((159,64+42*i),label,anchor='mm',fill='black' if tag=='save' else 'white',font=screen.face(16,True))
-            elif tag in ('login','password'):
-                name,value=label.split('   ·   ',1)
-                text(d,16,64+42*i,name,86,16,'white',True)
-                text(d,112,64+42*i,value,187,15,'#c7c7cd')
-            else:
-                text(d,16,64+42*i,label,283,16,'#ff9494' if tag=='delete' else 'white',True)
+            h=42 if len(items)>2 else 62
+            top=46+h*i
+            rect=(5,top,314,top+h-5)
+            y=(rect[1]+rect[3])//2
+            color='#ff948e' if tag=='delete' else 'white'
+            d.rounded_rectangle(rect,13,fill='#1b1c1f')
+            glyph(d,symbols.get(tag,'person'),31,y,color)
+            d.text((55,y-1),short(screen,label,222,16,True),anchor='lm',font=screen.face(16,True),fill=color)
+            if tag!='next':glyph(d,'right',292,y,'#b3b4ba')
             buttons.append((tag,rect))
         return wait(im,buttons)
-
-    def unlock():
-        new=book.raw is None
-        if new:
-            im,d=header(screen,'Защита записей')
-            d.text((160,61),'Отдельный пароль для записей',anchor='mm',fill='white',font=screen.face(17,False))
-            d.text((160,89),'От 12 символов · Без восстановления',anchor='mm',fill='#aaaab3',font=screen.face(14,False))
-            actions=[('back',BACK),('go',FULL)]
-            button(screen,d,FULL,'Продолжить',primary=True)
-            if wait(im,actions)!='go':return
-        master=enter('Пароль для записей')
-        if master is None:return
-        if new:
-            if len(master)<12:
-                notice('Нужно от 12 символов')
-                return
-            repeat=enter('Повторите пароль')
-            if repeat is None:return
-            if repeat!=master:
-                notice('Пароли различаются')
-                return
-            del repeat
-        display.show(screen.notice('Сохраняем' if new else 'Открываем записи',()))
-        book.open(master)
-        del master
-        return True
 
     def card(index):
         new=index==len(book.rows)
         item=dict(login='',password='') if new else dict(book.rows[index])
         while True:
-            buttons=[('login','Имя   ·   '+(item['login'] or 'Имя пользователя')),
-                     ('password','Пароль   ·   '+('••••••••' if item['password'] else 'Введите пароль')),
-                     ('save','Сохранить')]
-            result=menu('Вход в Windows',buttons)
+            result=wait(*card_frame(screen,item['login'],bool(item['password'])))
             if result=='back':return
             if result=='save':
                 if not item['login'] or not item['password']:
@@ -268,12 +283,14 @@ def accounts(host, display, touch, nav, screen, *, initial=''):
                        for i,r in enumerate(book.rows)):
                     notice('Имя уже есть')
                     continue
+                if not new and book.rows[index]==item:
+                    return
                 updated=book.rows[:]
                 updated[index:index+1]=[item]
-                if book.secret is None and not unlock():continue
                 book.save(updated)
+                link(item['login'])
                 return
-            value=enter('Имя пользователя' if result=='login' else 'Пароль Windows',result=='password',
+            value=enter('Имя учётной записи' if result=='login' else 'ПИН или пароль',result=='password',
                         item['login'] if result=='login' else '')
             if value is not None:item[result]=value
 
@@ -284,8 +301,8 @@ def accounts(host, display, touch, nav, screen, *, initial=''):
                 notice('До 48 символов')
                 return None
             return value
-        book=Notebook(host['id'])
-        if book.raw is not None and not unlock():return
+        book=V5Notebook(host['id'])
+        book.open()
         if not book.rows:
             card(0)
             if not book.rows:return
@@ -306,8 +323,9 @@ def accounts(host, display, touch, nav, screen, *, initial=''):
                 continue
             index=int(pick)
             name=book.rows[index]['login']
-            choice=menu(name,[('edit','Изменить'),('delete','Удалить запись')])
+            choice=menu(name,[('bind','Привязать к Windows'),('edit','Изменить'),('delete','Удалить запись')])
             if choice=='edit':card(index)
+            elif choice=='bind':link(name)
             elif choice=='delete' and confirm('Удалить запись?',name):
                 book.save(book.rows[:index]+book.rows[index+1:])
     except Cancelled:

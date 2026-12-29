@@ -61,11 +61,16 @@ jobs:
           test -s "$RUNNER_TEMP/notes.md" && test -n "$title"
           mkdir "$RUNNER_TEMP/assets"
           out="$RUNNER_TEMP/assets"
+          test "$(git rev-parse HEAD)" = "$commit"
+          python3 -IB tools/bundle.py --check
           git archive --format=tar.gz --prefix="TID-Guard-$version/" "$commit" > "$out/tid-guard-$version.tar.gz"
+          python3 -IB tools/check_release_catalogue.py "$out/tid-guard-$version.tar.gz"
           git show "$commit:docs/TID-Architecture.html" > "$out/TID-Architecture.html"
           grep -Fq " / $version</small>" "$out/TID-Architecture.html"
-          test "$(git rev-parse HEAD)" = "$commit"
           python3 -B -c 'from tools.bundle import remote_zip; import sys; remote_zip(sys.argv[1])' "$out/TID-Drive-Windows.zip"
           cp "$RUNNER_TEMP/drive/TIDDrive.exe" "$out/TIDDrive.exe"
-          (cd "$out" && sha256sum tid-guard-*.tar.gz TIDDrive.exe TID-Drive-Windows.zip TID-Architecture.html > SHA256SUMS)
+          python3 -m venv "$RUNNER_TEMP/release-verify"
+          "$RUNNER_TEMP/release-verify/bin/python" -m pip install 'cryptography>=43'
+          "$RUNNER_TEMP/release-verify/bin/python" -IB tools/build_update.py "$tag" "$out"
+          (cd "$out" && sha256sum tid-guard-*.tar.gz TIDDrive.exe TID-Drive-Windows.zip TID-Architecture.html TID-Release.pyz TID-Update.zip TID-Update.zip.sig > SHA256SUMS)
           gh release create "$tag" --verify-tag --title "TID Guard $title" --notes-file "$RUNNER_TEMP/notes.md" "$out"/*

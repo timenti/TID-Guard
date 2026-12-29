@@ -29,6 +29,7 @@ def initialize(root, setup, out, password=None):
     windows = WindowsSetup(store, VolumeRegistry(store).hosts, root / "s3.json")
     with ZipFile(BytesIO(windows.bundle())) as package:
         profile = package.read("Windows-connection.json")
+        offline = {name: package.read(name) for name in package.namelist() if name.startswith('packages/')}
     pairing = secrets.token_urlsafe(48).encode("ascii")
     (out / "monitor-token").write_bytes(pairing)
     with ZipFile(out / "Windows-Setup-private.zip", "x", ZIP_DEFLATED) as result:
@@ -36,6 +37,8 @@ def initialize(root, setup, out, password=None):
             for name in sources.namelist():
                 result.writestr(name, sources.read(name))
         result.writestr("Windows-connection.json", profile)
+        for name, content in offline.items():
+            result.writestr("Storage/" + name, content)
         result.writestr("monitor-pairing.token", pairing)
 
 

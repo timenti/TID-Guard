@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import os
+import re
 from pathlib import Path
 import select
 import stat
@@ -12,6 +13,29 @@ import time
 
 GADGET = Path("/sys/kernel/config/usb_gadget/g0/functions")
 LOCK = threading.Lock()
+
+
+def usb_status(gadget=GADGET.parent, controllers=Path("/sys/class/udc"), link=Path("/sys/class/net/usb0")):
+    """Observe gadget-side state only. Never report host enumeration from a LUN."""
+    def read(path):
+        try:
+            return path.read_text("ascii").strip()
+        except (OSError, UnicodeError):
+            return None
+
+    bound=read(gadget/"UDC")
+    state=None
+    if bound and re.fullmatch(r"[a-zA-Z0-9._:-]+",bound) and bound not in (".",".."):
+        state=read(controllers/bound/"state")
+    if state not in {"not attached","attached","powered","default","addressed","configured","suspended"}:
+        state="unknown"
+    carrier=read(link/"carrier")
+    edges=read(link/"carrier_up_count")
+    media=read(gadget/"functions/mass_storage.disk0/lun.0/file")
+    return dict(bound=bool(bound) if bound is not None else None, state=state,
+                carrier={"1":True,"0":False}.get(carrier),
+                carrierUps=int(edges) if edges and re.fullmatch(r"[0-9]{1,16}",edges) else None,
+                mediaLoaded=bool(media) if media is not None else None)
 
 
 @contextmanager
@@ -48,20 +72,40 @@ def mouse():
     return endpoint(1, 4, b"\x05\x01\x09\x02\xa1\x01\x09\x01\xa1\x00\x05\x09\x19\x01\x29\x03")
 
 
+def neutral(fd, size):
+    # A queue can accept a first write even when Windows is no longer polling.
+    # Wait for the endpoint to become writable again. Never replay a key.
+    started=time.monotonic()
+    report(fd, bytes(size))
+    if not writable(fd):
+        raise OSError("Neutral report queued, endpoint did not become writable")
+    return round((time.monotonic()-started)*1000,1)
+
+
+def writable(fd):
+    poller=select.poll()
+    poller.register(fd,select.POLLOUT)
+    events=poller.poll(300)
+    return bool(events and events[0][1] & select.POLLOUT and not
+                events[0][1] & (select.POLLERR | select.POLLHUP | select.POLLNVAL))
+
+
 def action(name, args):
     if name == "hid_release":
         failures = []
+        elapsed = {}
         with LOCK:
             for label, target, size in (("keyboard", endpoint(0, 8, b"\x05\x01\x09\x06\xa1\x01"), 8),
                                         ("relative mouse", mouse(), 4)):
                 try:
                     with target as fd:
-                        report(fd, bytes(size))
+                        elapsed[label.replace(" ","_")] = neutral(fd,size)
                 except (ValueError, OSError) as error:
                     failures.append(f"{label}: {error}")
         if failures:
             raise ValueError("; ".join(failures))
-        return {"keyboard_released": True, "relative_mouse_released": True}
+        return {"keyboard_released": True, "relative_mouse_released": True,
+                "endpointMs":elapsed, "hostEffectVerified":False}
     if name != "hid_drag" or args.get("focus_verified") is not True:
         raise ValueError("Drag requires a verified target under the pointer")
     steps = args.get("steps")
@@ -83,5 +127,5 @@ def action(name, args):
                 report(fd, move)
                 time.sleep(0.045)
         finally:
-            report(fd, bytes(4))
+            neutral(fd, 4)
     return {"steps_sent": len(moves), "left_button_released": True}

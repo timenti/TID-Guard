@@ -7,6 +7,9 @@ LABELS={'monitors':'Мониторы','video':'Видео','volume':'Громк�
         'fullscreen':'Весь экран','collapse':'Свернуть','microphone':'Микрофон','power':'Питание',
         'wol':'Wake-on-LAN','image':'Образы','storage':'Хранилище','storage_download':'Скачивание','storage_upload':'Загрузка','storage_transfers':'Передачи','storage_links':'Общие ссылки','storage_devices':'Подключения','storage_delete':'Удаление'}
 STANDARD=tuple(LABELS)[:7]
+PANEL=frozenset(k for k in LABELS if not k.startswith('storage'))
+FILES=frozenset(LABELS)-PANEL
+PRESETS={'standard':frozenset(STANDARD),'all':PANEL,'none':frozenset()}
 @lru_cache(maxsize=2)
 def switch(on):
     im=Image.new('RGB',(144,88),'#1a1a1d')
@@ -39,7 +42,7 @@ class Editor:
             self.items.append(('allow','Далее',SAVE[0],SAVE[2],-1) if temporary else ('tools','Сохранить',SAVE[0],SAVE[2],-1))
             first=0 if temporary or permissions else 1
             if not temporary and not permissions:line(0,('auto','Вход без свайпа'))
-            line(first,('standard','Стандарт'),('all','Все'),('none','Просмотр'))
+            line(first,('standard','Стандарт'),('all','Вся панель'),('none','Просмотр'))
             ordered=list(LABELS.items())
             for i in range(0,10,2):line(first+1+i//2,*ordered[i:i+2])
             line(first+6,ordered[10],('preview','Меню гостя'))
@@ -65,15 +68,26 @@ class Editor:
             self.draft.symmetric_difference_update([k])
             if 'storage_download' not in self.draft:self.draft.discard('storage_links')
             if 'storage' not in self.draft:self.draft.difference_update(t for t in LABELS if t.startswith('storage_'))
-        elif k in ('standard','all','none'):self.draft=set(STANDARD if k=='standard' else set(LABELS)-({'storage_delete'}-self.draft) if k=='all' else ())
+        elif k in PRESETS:
+            # Presets belong to the panel. Storage is always edited explicitly.
+            self.draft=(self.draft & FILES) | PRESETS[k]
         elif k!='tools' or self.changed:return k
     def preview_pages(self):
         order=('video','monitors','volume','microphone','keyboard','mouse','storage','image','wol','power','fullscreen','collapse')
         bar=[LABELS[k] for k in order if k in self.draft]+['Завершить доступ']
-        pages=[('Панель гостя',bar[i:i+6]) for i in range(0,len(bar),6)]
+        def split(title,items):
+            # Balance each group independently, avoiding a final orphan.
+            count=(len(items)+5)//6
+            width,extra=divmod(len(items),count)
+            start=0
+            for n in range(count):
+                end=start+width+(n<extra)
+                yield title,items[start:end]
+                start=end
+        pages=list(split('Панель гостя',bar))
         if 'storage' in self.draft:
             files=['Просмотр']+[s for k,s in LABELS.items() if k.startswith('storage_') and k in self.draft]
-            pages.extend(('Storage',files[i:i+6]) for i in range(0,len(files),6))
+            pages.extend(split('Storage',files))
         return pages
     def preview_move(self,direction):
         self.preview=max(0,min(self.preview+direction,len(self.preview_pages())-1))
@@ -119,7 +133,9 @@ class Editor:
                 col='#ff8984' if k=='erase' else '#ffd4cf' if k=='block' else 'white'
                 label((l+r)//2,y,s,r-l-8,col,False,15 if i==1 and self.limit else 16)
         d.rectangle((0,0,319,45),fill='black')
-        name=(f'Права {len(self.draft)}/{len(LABELS)}' if self.temporary else ('Storage' if self.offset>=42*getattr(self,'divider',99) else 'Панель KVM') if self.row['enabled'] else self.row['name'].split('@',1)[0] or 'Гость '+str(number))
+        if self.row['enabled']:
+            name=f'Права {len(self.draft)}/{len(LABELS)}' if self.draft & FILES else 'Панель KVM'
+        else:name=self.row['name'].split('@',1)[0] or 'Гость '+str(number)
         action=('Далее' if self.temporary else 'Сохранить') if self.row['enabled'] else None
         editor_heading(ui,d,name,action,self.temporary or self.changed,self.focus,self.seconds)
         return im

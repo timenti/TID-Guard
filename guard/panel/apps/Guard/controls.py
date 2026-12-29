@@ -107,11 +107,15 @@ class Controls:
         name,(x,y,r,b)=buttons[self.index]
         im=frame.copy()
         d=ImageDraw.Draw(im)
+        from touch_ui import BACK,back_button
+        if (x,y,r,b)==BACK:
+            back_button(d,True)
+            return im
         if name=='slide':
             x,y,r,b=5,110,315,169
             d.rounded_rectangle((66,119,264,160),radius=11,fill='#181818')
             d.text((165,139),'Нажмите колёсико',font=ui.face(16,True),anchor='mm',fill='#f5f5f5')
-        d.rounded_rectangle((x+2,y+2,r-3,b-3),radius=11,outline='#75e6c6',width=3)
+        d.rounded_rectangle((x+2,y+2,r-3,b-3),radius=16,outline='white',width=2)
         return im
     def action(self,display,touch,gesture,buttons,ui,view,image,timeout=.22,idle=True):
         if self.view!=view:

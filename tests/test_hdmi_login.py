@@ -21,6 +21,7 @@ DRIVER = r"""
             d.Paths[i].source.id=i;
             d.Paths[i].source.mode=i;
             d.Paths[i].target.id=i;
+            d.Paths[i].target.rotation=i==1 ? 2 : 1;
             d.Modes[i].type=1;
             d.Modes[i].sourceWidth=1920;
             d.Modes[i].sourceHeight=1080;
@@ -51,6 +52,8 @@ DRIVER = r"""
             if(Fault=="wrong-saved" && clone) saved=NewLayout();
         } else if(clone && Fault=="wrong") d.Paths[2].source=d.Paths[1].source;
         else if(clone && Fault=="move") d.Modes[1].sourceX++;
+        else if(!clone && Fault=="shift-hdmi") d.Modes[d.Paths[2].source.mode].sourceX++;
+        else if(!clone && Fault=="shift-physical") d.Modes[1].sourceX++;
         active=d;
         return 0;
     }
@@ -77,6 +80,23 @@ foreach($fault in 'reject','wrong','move','save','wrong-saved') {
     Check-State $false $false
 }
 [NanoKvmDisplayLayout]::Fault=''
+# Saved extended layout plus active clone, as reported by the Windows driver.
+$null=[NanoKvmDisplayLayout]::Mirror('output2','output0')
+[NanoKvmDisplayLayout]::KeepStartupMirror=$true
+Check-State $false $true
+$savedWrites=[NanoKvmDisplayLayout]::Saves
+foreach($fault in 'reject','shift-hdmi','shift-physical') {
+    [NanoKvmDisplayLayout]::Fault=$fault
+    $failed=$false
+    try { [NanoKvmDisplayLayout]::SetDefaultExtended() } catch { $failed=$true }
+    if (!$failed) {throw "Extension should reject $fault"}
+    Check-State $false $true
+}
+[NanoKvmDisplayLayout]::Fault=''
+[NanoKvmDisplayLayout]::SetDefaultExtended()
+Check-State $false $false
+if ([NanoKvmDisplayLayout]::Saves -ne $savedWrites) {throw 'Changed startup layout'}
+[NanoKvmDisplayLayout]::KeepStartupMirror=$false
 & "$PSScriptRoot\Login-HDMI.ps1"
 Check-State $true $false
 [NanoKvmDisplayLayout]::Boot()
@@ -84,8 +104,49 @@ Check-State $true $true
 [NanoKvmDisplayLayout]::KeepStartupMirror=$true
 [NanoKvmDisplayLayout]::SetDefaultExtended()
 Check-State $true $false
+$savedWrites=[NanoKvmDisplayLayout]::Saves
+foreach($fault in 'reject','wrong','move') {
+    [NanoKvmDisplayLayout]::Fault=$fault
+    $failed=$false
+    try { $null=[NanoKvmDisplayLayout]::Mirror('output2','output0') } catch { $failed=$true }
+    if (!$failed) {throw "Mirror should reject $fault"}
+    Check-State $true $false
+}
+[NanoKvmDisplayLayout]::Fault=''
+foreach($target in 0,1,0) {
+    $cur=[NanoKvmDisplayLayout]::Mirror('output2',"output$target")
+    $screens=[NanoKvmDisplayLayout]::Screens($cur)
+    if ($cur.Paths[2].target.rotation -ne $cur.Paths[$target].target.rotation) {throw 'Wrong rotation'}
+    if ($screens[2].DesktopSource -ne $screens[$target].DesktopSource -or
+        $screens[0].DesktopSource -eq $screens[1].DesktopSource) {throw 'Wrong mirror output'}
+    if ([NanoKvmDisplayLayout]::Saves -ne $savedWrites) {throw 'Logon layout changed'}
+}
+Check-State $true $true
+[NanoKvmDisplayLayout]::SetDefaultExtended()
+Check-State $true $false
 & "$PSScriptRoot\Login-HDMI.ps1"
 Check-State $false $false
+. "$PSScriptRoot\MonitorInventory.ps1"
+$root=Join-Path $env:LOCALAPPDATA 'Timenti\NanoKVM'
+$null=[NanoKvmDisplayLayout]::Mirror('output2','output0')
+foreach($fault in 'reject','save','wrong-saved') {
+    [NanoKvmDisplayLayout]::Fault=$fault
+    $failed=$false
+    try {Save-TidStartupClone $root 'output2' 'LG'} catch {$failed=$true}
+    if (!$failed) {throw "Missed startup failure $fault"}
+    Check-State $false $true
+}
+[NanoKvmDisplayLayout]::Fault=''
+$failed=$false
+try { Save-TidStartupClone $root 'output2' 'Samsung' } catch {$failed=$true}
+if (!$failed) {throw 'Incorrect physical target accepted'}
+Check-State $false $true
+$result=Save-TidStartupClone $root 'output2' 'LG'
+if ($result -notlike 'saved-primary-clone*') {throw 'Clone not saved'}
+Check-State $true $true
+[NanoKvmDisplayLayout]::Boot()
+Check-State $true $true
+if ((Save-TidStartupClone $root 'output2' 'LG') -ne 'already-mirrored') {throw 'Not idempotent'}
 """
 
 
@@ -108,7 +169,8 @@ class BootDisplayTest(unittest.TestCase):
             for root in (folder, agent):
                 (root / "NanoKVM-DisplayTopology.ps1").write_text(topology, "utf-8-sig")
                 (root / "windows-monitor-agent.ps1").write_text("# fixture", "ascii")
-            (folder / "MonitorInventory.ps1").write_bytes((src / "MonitorInventory.ps1").read_bytes())
+            inventory=(src / "MonitorInventory.ps1").read_text("utf-8-sig").replace("[TidConsole]::State()", "'unlocked'")
+            (folder / "MonitorInventory.ps1").write_text(inventory, "utf-8-sig")
             (folder / "Login-HDMI.ps1").write_text(setup, "utf-8-sig")
             (folder / "run.ps1").write_text(RUN, "utf-8-sig")
             subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "RemoteSigned", "-File", str(folder / "run.ps1")],

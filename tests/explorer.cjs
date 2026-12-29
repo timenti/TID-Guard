@@ -75,7 +75,7 @@ await p.locator('.tid-devices input').first().waitFor();
 await p.waitForTimeout(300);
 await shot('remote');
 assert.equal(await p.locator('.mode-tabs').count(),0);
-await p.getByText('Нужен Microsoft Pluton на AMD. При привязке подтвердите запрос Windows, затем сверяйте код на KVM.').waitFor();
+await p.getByText('Нужен Microsoft Pluton на AMD. Подтвердите проверку Windows и сверьте код на KVM.').waitFor();
 const version=fs.readFileSync('windows/TIDDrive.cs','utf8').match(/AssemblyVersion\("([0-9.]+)\.0"\)/)[1];
 assert.equal(await p.locator('.drive-download').getAttribute('href'),'https://github.com/timenti/TID-Guard/releases/download/v'+version+'/TIDDrive.exe');
 await click('.pair-editor .guide summary');

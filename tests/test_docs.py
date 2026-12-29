@@ -62,5 +62,9 @@ class Docs(unittest.TestCase):
     def test_tool_counts(self):
         rows = [r for r in read(DOCS / "TOOLS.md").splitlines() if r.startswith("| ") and "`" in r]
         commands = {c for r in rows for c in re.findall(r"`([a-z_]+)`", r.split("|")[-2])}
-        private = {c for r in rows if r.startswith("| Частная ") for c in re.findall(r"`([a-z_]+)`", r)}
-        self.assertEqual((len(commands), len(commands - private)), (45, 41))
+        service = {c for r in rows if r.startswith("| Служба KVM ") for c in re.findall(r"`([a-z_]+)`", r)}
+        self.assertEqual(service, {"windows_stage_command", "windows_execute_command", "windows_job_finish"})
+        self.assertEqual(sorted(commands), json.loads(read(DOCS / "mcp-catalogue.json")))
+        self.assertEqual(len(commands), 48)
+        self.assertEqual(sum(r.split("|")[-2].count("`") for r in rows), 2 * len(commands))
+        self.assertIn(f"**{len(commands - service)} из {len(commands)} команд**", read(DOCS / "TOOLS.md"))

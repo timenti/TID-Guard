@@ -1,6 +1,25 @@
+[Русский](../README.md)　·　[English guide](GUIDE.en.md)　·　[Обновления](UPDATES.md)
+
 [TID Guard](../README.md)　 / 　[Все выпуски на GitHub](https://github.com/timenti/TID-Guard/releases)
 
 # Изменения по версиям
+
+## 0.9.0 · Обновления TID Guard / Signed updates
+
+**Русский** · [English guide](https://github.com/timenti/TID-Guard/blob/v0.9.0/docs/UPDATES.en.md)
+
+- В меню совместимых КВМ появилась проверка обновлений. QR открывает описание выбранной версии на телефоне.
+- Перед заменой 28 программных файлов проверяются подпись, локальные зависимости и резервная копия. Если новая версия не подтверждена за пять минут, запускается откат. Оставьте устройство включённым.
+- В каталог вошли 48 имён MCP. Три используются внутри службы. Доступ определяется профилем.
+- Единая поставка включает локальную панель, сетевые настройки, мониторинг подключения, буфер обмена, хранилище и исходники Windows.
+- [Совместимость и ограничения](https://github.com/timenti/TID-Guard/blob/v0.9.0/docs/UPDATES.md) · [Первый запуск](https://github.com/timenti/TID-Guard/blob/v0.9.0/docs/SUITE.md)
+
+**English**
+
+- Check for updates from a compatible panel. Scan the version-specific QR code to read release notes on your phone.
+- The manager verifies the signature and local backup before replacing 28 program files. Existing profiles, settings and device credentials stay local. The five-minute recovery timer requires uninterrupted power.
+- The MCP catalogue covers 48 names, including three internal operations. Access remains profile-based.
+- [Installation and access](https://github.com/timenti/TID-Guard/blob/v0.9.0/docs/GUIDE.en.md) · [Update requirements](https://github.com/timenti/TID-Guard/blob/v0.9.0/docs/UPDATES.en.md)
 
 ## 0.8.4 · Диски Windows после перезагрузки
 

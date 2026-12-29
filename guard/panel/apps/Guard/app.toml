@@ -1,0 +1,10 @@
+[application]
+name = "Guard"
+version = "3.1.0"
+descriptions = "Review local owner requests and active web control. Slide to confirm."
+
+[author]
+name = "Timenti"
+
+[interaction]
+requires_user_input = true

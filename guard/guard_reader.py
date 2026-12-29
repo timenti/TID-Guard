@@ -38,7 +38,14 @@ async def query(http, packet):
 async def serve(http, reader, writer):
     try:
         try:
-            if peer_uid(writer.get_extra_info("socket")) != pwd.getpwnam("tid-guard").pw_uid:
+            uid = peer_uid(writer.get_extra_info("socket"))
+            allowed = {0}
+            for account in ("tid-guard", "timenti-mcp"):
+                try:
+                    allowed.add(pwd.getpwnam(account).pw_uid)
+                except KeyError:
+                    pass
+            if uid not in allowed:
                 return
             async with asyncio.timeout(5):
                 raw = await reader.readline()

@@ -324,8 +324,13 @@ def encode_physical(image, bpp):
     """Logical (x,y) -> physical (y,319-x), exactly the official Pro rotation."""
     if image.size != (WIDTH, HEIGHT) or bpp not in (16, 32):
         raise ApprovalError('invalid_image')
+    return _physical_rows(image,bpp)
+
+
+def _physical_rows(image,bpp):
     from PIL import Image
-    rotated = image.convert('RGB').transpose(Image.Transpose.ROTATE_90)
+    if image.mode!='RGB':image=image.convert('RGB')
+    rotated = image.transpose(Image.Transpose.ROTATE_90)
     if bpp == 32:
         return rotated.tobytes('raw', 'BGRX')
     from convert import pack565
@@ -350,11 +355,32 @@ class Framebuffer:
             raise
 
     def show(self, image):
-        encoded = encode_physical(image, self.metadata['bpp'])
-        row_size = 172 * (self.metadata['bpp'] // 8)
-        for row in range(320):
-            start = row * self.metadata['line_length']
-            self.memory[start:start + row_size] = encoded[row * row_size:(row + 1) * row_size]
+        self._write_rows(encode_physical(image,self.metadata['bpp']),0)
+
+    def show_icon(self,image,previous=None):
+        # A logical column becomes a physical scanline. A blinking key or
+        # a moving pupil only needs a small subset of the larger icon.
+        bpp=self.metadata['bpp']
+        if image.size!=(WIDTH,HEIGHT) or bpp not in (16,32):
+            raise ApprovalError('invalid_image')
+        start,end=0,156
+        if previous is not None and previous.mode==image.mode=='RGB':
+            from PIL import ImageChops
+            box=ImageChops.difference(previous,image).getbbox()
+            if not box:return
+            start,end=box[0],box[2]
+        self._write_rows(_physical_rows(image.crop((start,0,end,HEIGHT)),bpp),WIDTH-end)
+
+    def _write_rows(self,data,offset):
+        stride=self.metadata['line_length']
+        row_size=HEIGHT*(self.metadata['bpp']//8)
+        start=offset*stride
+        if stride==row_size:
+            self.memory[start:start+len(data)]=data
+        else:
+            for i in range(0,len(data),row_size):
+                self.memory[start:start+row_size]=data[i:i+row_size]
+                start+=stride
 
     def close(self):
         if self.memory is not None:
@@ -450,8 +476,8 @@ class Renderer:
         self._button(draw, REJECT, 'Отклонить', '#9f1239')
         return image
 
-    def notice(self, title, lines):
-        image, draw = self._base(title)
-        for index, line in enumerate(lines):
-            draw.text((10, 50 + index * 23), line, font=self.font, fill='#e5e7eb')
-        return image
+    def notice(self,title,lines):
+        from PIL import ImageFont
+        from activity import notice
+        def face(size,bold=False):return ImageFont.truetype(FONT_PATH.replace('.ttf','-Bold.ttf') if bold else FONT_PATH,size)
+        return notice(face,title,lines)

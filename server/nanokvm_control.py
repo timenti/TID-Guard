@@ -54,6 +54,27 @@ def _reset_clear():
     raise ValueError('A previous USB reset has an unknown outcome; local recovery is required')
 
 
+EXCHANGE_MARKER_NAME = 'exchange-enabled.json'
+
+
+def _exchange_reset_clear():
+    # Called only while reset_guard holds exclusive usb.lock.  Installation
+    # creates this durable root-owned marker under a shared USB lease BEFORE
+    # starting file-sharing listeners.  A daemon exit must not remove it:
+    # workers may still have files open.  Only coordinated local maintenance,
+    # after all exchange/SMB workers stop, may remove and fsync the marker.
+    # Any malformed marker also fails closed; its contents never disable it.
+    try:
+        info = os.stat(STATE / EXCHANGE_MARKER_NAME, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or
+            info.st_nlink != 1 or info.st_mode & 0o022):
+        raise ValueError('Exchange safety marker requires local review; USB reset was not started')
+    raise ValueError('File exchange is enabled; full USB reset is blocked. '
+                     'Use hid_release, or stop file sharing through local maintenance first')
+
+
 @contextmanager
 def usb_activity():
     with _file_lock('usb.lock', False):
@@ -121,6 +142,7 @@ def storage_activity():
 def reset_guard():
     with _file_lock('usb.lock', True), _file_lock('desktop.lock', True):
         _reset_clear()
+        _exchange_reset_clear()
         blocking = pending_jobs()
         if blocking:
             raise ValueError('Windows job is pending or its outcome is unknown; USB reset was not started')

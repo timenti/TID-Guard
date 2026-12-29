@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import ssl
 import subprocess
 import tempfile
 import time
@@ -111,6 +112,10 @@ class WindowsSetup:
         profile = {'schema': 1, 'device_id': device_id, 'label': 'Portable KVM',
                    'storage_origin': 'https://storage.example.invalid',
                    'host': host, 'dependencies': DEPENDENCIES}
+        cert=os.environ.get('TID_USB_DRIVE_CERT')
+        if cert:
+            der=ssl.PEM_cert_to_DER_cert(Path(cert).read_text('ascii'))
+            profile['usb_drive']={'certificate':base64.b64encode(der).decode('ascii'),'region':s3['region']}
         output = io.BytesIO()
         with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
             for name in FILES:
@@ -118,6 +123,15 @@ class WindowsSetup:
                 if name.endswith('.ps1') and not raw.startswith(b'\xef\xbb\xbf'):
                     raw = b'\xef\xbb\xbf' + raw
                 archive.writestr(name, raw)
+            if cert:
+                for dep,spec in DEPENDENCIES.items():
+                    filename=dep+'-'+spec['sha256'][:16]+Path(spec['url']).suffix
+                    package=self.source/'packages'/filename
+                    if package.is_file() and not package.is_symlink() and package.stat().st_size<=48*1024**2:
+                        raw=package.read_bytes()
+                        if hashlib.sha256(raw).hexdigest()!=spec['sha256']:
+                            fail('unavailable','Повреждён пакет Windows')
+                        archive.writestr('packages/'+filename,raw,compress_type=zipfile.ZIP_STORED)
             archive.writestr('Windows-connection.json', json.dumps(profile, ensure_ascii=False, indent=2).encode('utf-8-sig'))
             archive.writestr('Start.cmd', b'@echo off\r\ncall "%~dp0Connect-Windows.cmd" "%~dp0Windows-connection.json"\r\n')
             archive.writestr('README.txt', (
@@ -125,7 +139,8 @@ class WindowsSetup:
                 '1. Extract this ZIP into a local folder.\r\n'
                 '2. Run Start.cmd as your ordinary Windows user.\r\n'
                 '3. Approve Windows UAC for the USB-only firewall rule.\r\n'
-                '4. Open Storage in Guard. This USB profile does not mount a drive.\r\n\r\n'
+                + ('4. Compare the code on the PC and the KVM. Swipe once on the KVM for the USB drive.\r\n\r\n'
+                   if cert else '4. Open Storage in Guard. This USB profile does not mount a drive.\r\n\r\n') +
                 'No VPN, subscription or separate server is needed. The connection profile is private.\r\n'
                 'The installer consumes its extracted profile after protecting the credentials with Windows DPAPI.\r\n'
                 'Keep the original ZIP private or remove it when setup is complete.\r\n'

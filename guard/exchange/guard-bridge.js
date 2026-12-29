@@ -14,7 +14,7 @@
       if (parent === window || typeof parent.guardSession !== 'function') throw authError();
       const current = parent.guardSession();
       if (current?.state !== 'authorized') throw authError();
-      if (!['owner','guest'].includes(current.role)) throw authError('Доступ запрещён.');
+      if (!['owner','guest'].includes(current.role)) throw authError('Хранилище доступно только владельцу KVM.');
       return current;
     } catch (error) { throw error?.status === 401 ? error : authError(); }
   }
@@ -154,6 +154,14 @@
       }
     } finally { active.delete(controller); controller.abort(); }
   }
+  async function pickerFetch(op) {
+    parentSession();
+    if (!['status', 'pick', 'revoke'].includes(op)) throw new Error('Недопустимая операция выбора файла.');
+    const method = op === 'status' ? 'GET' : 'POST';
+    if (typeof parent.guardPickerRequest !== 'function') throw authError();
+    return parent.guardPickerRequest(op);
+  }
+  window.guardPickerFetch = pickerFetch;
   window.guardStorageFetch = protectedFetch;
   window.guardStorageSession = parentSession;
   window.guardStorageLogout = logout;

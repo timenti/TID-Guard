@@ -1,6 +1,7 @@
 """One-file HTTPS transfer tickets over NanoKVM's directly connected USB network."""
 
 from base64 import b64encode
+import errno
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
@@ -47,15 +48,108 @@ def read_path(name):
     return archived if archived.exists() or archived.is_symlink() else path
 
 
+def archive_health(slots, sizes, oldest, now, options):
+    """Warnings only. Never expire data, including unfinished transfers."""
+    warnings = []
+    def limit(name):
+        raw = options.get(name, '').strip()
+        if not raw:
+            return None
+        if not re.fullmatch(r'[1-9][0-9]{0,17}', raw):
+            warnings.append('invalid_' + name.lower())
+            return None
+        return int(raw)
+    cap = limit('TID_ARCHIVE_WARN_BYTES')
+    days = limit('TID_ARCHIVE_WARN_DAYS')
+    age = None if oldest is None else max(0, int(now - oldest))
+    high = MAX_FILES * 3 // 4
+    if slots >= MAX_FILES:
+        warnings.append('active_full')
+    elif slots >= high:
+        warnings.append('rotation_due')
+    if cap and sizes[1] >= cap:
+        warnings.append('archive_bytes')
+    if days and age is not None and age >= days * 86400:
+        warnings.append('archive_age')
+    return dict(active_slots=slots, free_slots=max(0, MAX_FILES-slots),
+                rotate_at=high, rotate_to=MAX_FILES // 2,
+                active_bytes=sizes[0], archive_bytes=sizes[1],
+                oldest_archive_age_seconds=age, warn_bytes=cap, warn_days=days,
+                warnings=warnings)
+
+
 def list_files():
     files = {}
+    sizes = [0, 0]
+    slots = 0
+    oldest = None
     for root, archived in ((ARCHIVE, True), (FILES, False)):
         for p in root.iterdir():
-            if not p.is_symlink() and p.is_file():
-                files[p.name] = {"name": p.name, "bytes": p.stat().st_size, "archived": archived}
+            # The slot limit includes temporary files. File totals include only
+            # completed entries, even if an interrupted move left both copies.
+            if not archived:
+                slots += 1
+            # Only completed, addressable names belong in the catalogue.
+            # .transfer-*, .assemble-* and .upload-* remain private while
+            # bytes are in flight.  One lstat also avoids following a link
+            # or failing when a completed temporary file disappears here.
+            try:
+                path_for(p.name)
+                info = p.lstat()
+            except (ValueError, FileNotFoundError):
+                continue
+            if stat.S_ISREG(info.st_mode):
+                sizes[int(archived)] += info.st_size
+                if archived:
+                    stamp = max(info.st_mtime, info.st_ctime)
+                    oldest = stamp if oldest is None else min(oldest, stamp)
+                files[p.name] = {"name": p.name, "bytes": info.st_size, "archived": archived}
     return {"files": [files[name] for name in sorted(files)], "active_limit": MAX_FILES,
+            "queue": archive_health(slots, sizes, oldest, time.time(), os.environ),
             "active_count": sum(not item['archived'] for item in files.values()),
             "archived_count": sum(item['archived'] for item in files.values())}
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def link_or_copy(source, target):
+    try:
+        os.link(source, target, follow_symlinks=False)
+        return
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+    # Stage on the destination filesystem, then publish without overwriting.
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".archive-", delete=False) as copy:
+        staged = Path(copy.name)
+    try:
+        with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream, staged.open("wb") as copy:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("Only regular files can be moved")
+            os.fchmod(copy.fileno(), stat.S_IMODE(info.st_mode) & 0o666)
+            shutil.copyfileobj(stream, copy, length=1024 * 1024)
+            copy.flush()
+            os.fsync(copy.fileno())
+        os.link(staged, target, follow_symlinks=False)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def same_contents(source, target):
+    with source.open("rb") as left, target.open("rb") as right:
+        if os.fstat(left.fileno()).st_size != os.fstat(right.fileno()).st_size:
+            return False
+        while block := left.read(1024 * 1024):
+            if block != right.read(len(block)):
+                return False
+        return right.read(1) == b""
 
 
 def archive_action(name, args):
@@ -69,23 +163,18 @@ def archive_action(name, args):
             raise ValueError('Symbolic links are not supported')
         if not source.exists() and target.is_file():
             return {'name': active.name, 'archived': name == 'file_archive', 'changed': False}
-        if source.is_file() and target.is_file() and os.path.samefile(source, target):
-            # Recover a previous link/unlink operation interrupted after link.
-            source.unlink()
+        if not source.is_file():
+            raise ValueError('Source is unavailable')
+        if target.exists():
+            if not target.is_file() or not (os.path.samefile(source, target) or same_contents(source, target)):
+                raise ValueError('Destination already exists with different contents')
         else:
-            if not source.is_file() or target.exists():
-                raise ValueError('Source is unavailable or destination already exists')
             if name == 'file_restore' and sum(1 for _ in FILES.iterdir()) >= MAX_FILES:
                 raise ValueError('Active transfer folder is full; archive another file first')
-            # Archive is a private sibling on the same filesystem, not a deletion.
-            os.link(source, target, follow_symlinks=False)
-            source.unlink()
-        for directory in (source.parent, target.parent):
-            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            link_or_copy(source, target)
+        sync_directory(target.parent)
+        source.unlink()
+        sync_directory(source.parent)
     return {'name': active.name, 'archived': name == 'file_archive', 'changed': True}
 
 
@@ -119,7 +208,12 @@ def issue(args):
             raise ValueError("File missing or exceeds 512 MiB")
     elif path.exists() or path.is_symlink() or (ARCHIVE / path.name).exists() or (ARCHIVE / path.name).is_symlink():
         raise ValueError("An upload cannot overwrite an existing file")
-    pin = (TICKETS / "public-key-pin").read_text().strip()
+    try:
+        pin = (TICKETS / "public-key-pin").read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        raise ValueError("USB exchange is not ready") from None
+    if not re.fullmatch(r"sha256//[A-Za-z0-9+/]{43}=", pin):
+        raise ValueError("USB exchange is not ready")
     for ticket in TICKETS.glob("*.ticket"):
         try:
             if time.time() - ticket.stat().st_mtime > LIFETIME + 30:

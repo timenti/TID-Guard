@@ -2,6 +2,8 @@
 param(
     [Parameter(Mandatory, ParameterSetName='New')][string]$TokenFile,
     [Parameter(Mandatory, ParameterSetName='Upgrade')][switch]$Upgrade,
+    [Parameter(ParameterSetName='Upgrade')][switch]$HostTaskUpdate,
+    [Parameter(ParameterSetName='Upgrade')][switch]$VerifyBinding,
     [Parameter(ParameterSetName='New')][string]$OutputDevicePath
 )
 
@@ -16,6 +18,24 @@ $deviceIp = '__USB_KVM__'
 $port = 8765
 $url = "http://${clientIp}:${port}/"
 
+function New-TidMonitorAction {
+    $launcher = Join-Path $directory 'TIDMonitorHost.exe'
+    New-ScheduledTaskAction -Execute $launcher -WorkingDirectory $directory
+}
+
+function Install-TidMonitorBinary {
+    $dest=Join-Path $directory 'TIDMonitorHost.exe'
+    $source=Join-Path $PSScriptRoot 'TIDMonitorHost.exe'
+    $config=Join-Path $directory 'TID-Monitor.usb'
+    foreach ($path in @($dest,$config,$source)) {
+        if ([IO.File]::Exists($path) -and ([IO.File]::GetAttributes($path) -band 1024)) {throw 'Unexpected link'}
+    }
+    $policy=if([IO.File]::Exists((Join-Path $directory 'TID-Selection.json'))){'selected'}else{'portable'}
+    [IO.File]::WriteAllLines($config,[string[]]@($clientIp,$deviceIp,$policy),[Text.Encoding]::ASCII)
+    [IO.File]::Copy($source,$dest,$true)
+    if((Get-FileHash -LiteralPath $source).Hash -ne (Get-FileHash -LiteralPath $dest).Hash){throw 'Monitor copy failed'}
+}
+
 function Wait-Listener([bool]$Running) {
     for ($i=0; $i -lt 30; $i++) {
         $listener = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
@@ -25,34 +45,88 @@ function Wait-Listener([bool]$Running) {
     throw "NanoKVM Windows agent listener did not reach running=$Running."
 }
 
+if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'TIDMonitorHost.exe') -PathType Leaf)) {
+    $null=& (Join-Path $PSScriptRoot 'Build-TidMonitorAgent.ps1') -OutFile (Join-Path $PSScriptRoot 'TIDMonitorHost.exe')
+}
 foreach ($file in $files) {
     if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot $file) -PathType Leaf)) { throw "Missing $file" }
 }
 
 if ($Upgrade) {
-    [void](Get-ScheduledTask -TaskName $task)
+    $previous = (Get-ScheduledTask -TaskName $task).Actions
+    $changedAction = $false
     if (!(Test-Path -LiteralPath (Join-Path $directory 'Start-MonitorAgent.ps1') -PathType Leaf)) {
         throw 'The existing interactive Windows agent belongs to another Windows account.'
     }
     $backup = Join-Path $directory ('before-portable-'+[guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($backup)
-    foreach ($file in $files) {
+    $binaries=@('TIDMonitorHost.exe','TID-Monitor.usb')
+    foreach ($file in ($files+$binaries)) {
         $installed = Join-Path $directory $file
         if (Test-Path -LiteralPath $installed) { Copy-Item -LiteralPath $installed -Destination $backup }
     }
-    Stop-ScheduledTask -TaskName $task
+    $action = New-TidMonitorAction
+    # Keep a running installation intact if the task cannot be updated.
+    $viaHost = $false
+    if ($previous[0].Execute -ne $action.Execute) {
+        try {
+            Set-ScheduledTask -TaskName $task -Action $action -ErrorAction Stop | Out-Null
+            $changedAction=$true
+        } catch {
+            if (!$HostTaskUpdate) { throw 'TID_TASK_UPDATE' }
+            [Console]::Out.WriteLine('TID TASK')
+            [Console]::Out.Flush()
+            $status=[Console]::In.ReadLine()
+            if ($status -ceq '36') {throw 'TID_TASK_CANCEL'}
+            if ($status -cne '0') {
+                if ($status -cmatch '^3[1-7]$') {throw ('TID_TASK_CODE'+$status)}
+                throw 'TID_TASK_UPDATE'
+            }
+            $changedAction=$true
+            $viaHost=$true
+        }
+    }
+    $stage='TID_TASK_STOP'
     try {
+        Stop-ScheduledTask -TaskName $task
         Wait-Listener $false
+        $stage='TID_TASK_COPY'
         foreach ($file in $files) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $directory -Force }
+        Install-TidMonitorBinary
+        $stage='TID_TASK_START'
         Start-ScheduledTask -TaskName $task
         Wait-Listener $true
+        if($VerifyBinding){
+            # A fresh authenticated topology read by KVM must confirm this exact process.
+            $stage='TID_TASK_BINDING'
+            $timer=Join-Path $directory 'TID-Monitor-Timing.csv'
+            $verified=$false
+            for($i=0;$i -lt 110;$i++){
+                $proc=@(Get-Process TIDMonitorHost -ErrorAction SilentlyContinue|Where-Object {$_.Path -eq $action.Execute -and $_.SessionId -eq [Diagnostics.Process]::GetCurrentProcess().SessionId})
+                if($proc.Count -eq 1 -and [IO.File]::Exists($timer)){
+                    $fields=[IO.File]::ReadAllText($timer).Split(',')
+                    if($fields.Count -eq 8 -and $fields[0] -eq [string]$proc[0].StartTime.ToUniversalTime().Ticks -and [long]$fields[7] -gt 0){$verified=$true;break}
+                }
+                Start-Sleep -Milliseconds 250
+            }
+            if(!$verified){throw 'Unverified binding'}
+        }
     } catch {
         Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+        if ($viaHost) {
+            [Console]::Out.WriteLine('TID RESTORETASK')
+            [Console]::Out.Flush()
+            if ([Console]::In.ReadLine() -cne '0') { $stage='TID_TASK_RESTORE' }
+        } elseif ($changedAction) { Set-ScheduledTask -TaskName $task -Action $previous | Out-Null }
+        foreach($file in $binaries){
+            if(![IO.File]::Exists((Join-Path $backup $file))){[IO.File]::Delete((Join-Path $directory $file))}
+        }
         foreach ($file in Get-ChildItem -LiteralPath $backup -File) {
             Copy-Item -LiteralPath $file.FullName -Destination $directory -Force
         }
         Start-ScheduledTask -TaskName $task
-        throw
+        Wait-Listener $true
+        throw $stage
     }
     Write-Output 'PORTABLE_WINDOWS_AGENT_ACTIVE'
     return
@@ -83,7 +157,7 @@ if ($OutputDevicePath) {
 $runner = Join-Path $directory 'Start-MonitorAgent.ps1'
 @'
 $ErrorActionPreference = 'Stop'
-$credential = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'token.dpapi') -Raw | ConvertTo-SecureString
+$credential = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'token.dpapi') | ConvertTo-SecureString
 $env:NANOKVM_MONITOR_AGENT_TOKEN = [Net.NetworkCredential]::new('', $credential).Password
 $output = Join-Path $PSScriptRoot 'hdmi-output.txt'
 if (Test-Path -LiteralPath $output) { $env:NANOKVM_OUTPUT_DEVICE_PATH = [IO.File]::ReadAllText($output).Trim() }
@@ -101,7 +175,8 @@ try {
         -InterfaceAlias $adapter.InterfaceAlias -LocalAddress $clientIp -RemoteAddress $deviceIp `
         -Protocol TCP -LocalPort $port -Action Allow | Out-Null
     $ruleAdded = $true
-    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy RemoteSigned -WindowStyle Hidden -File "{0}"' -f $runner)
+    Install-TidMonitorBinary
+    $action = New-TidMonitorAction
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $identity.Name
     $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries

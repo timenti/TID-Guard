@@ -163,7 +163,7 @@ def account_menu(peer,ui,touch,display,nav,user=None):
             extra=dict(auto=row['auto'],tools=sorted(ed.draft))
         if confirm(nav,display,touch,ui,caption,row['name'],action in ('restore','tools'),pulse):
             if not peer.call(action,id=row['id'],version=row['version'],**extra).get('ok'):
-                display.show(ui.notice('Данные изменились',()));time.sleep(.8)
+                ui.feedback(display,'Данные изменились',(),seconds=.8)
             if action=='erase':
                 if user:return
                 selected=None
@@ -173,6 +173,7 @@ def run(peer,ui,touch,display):
         directory='--accounts' in sys.argv
         if directory:return account_menu(peer,ui,touch,display,nav)
         mode='accounts' if directory else 'listen'
+        back=mode
         info={}
         idx=part=section=0
         minutes=15
@@ -188,8 +189,7 @@ def run(peer,ui,touch,display):
         editing={'accounts','settings','tools','block','restore','erase'}
         expiry=float("inf")
         def notify(ok,msg):
-            display.show(ui.notice(msg if ok else 'Данные изменились',() if ok else ('Повторите выбор',)))
-            time.sleep(.65)
+            ui.feedback(display,msg if ok else 'Данные изменились',() if ok else ('Повторите выбор',),seconds=.65)
         while True:
             now=time.monotonic()
             if now>=poll:
@@ -200,8 +200,7 @@ def run(peer,ui,touch,display):
             if mode not in editing:
                 if not req:
                     if last and last[1] and mode not in ('listen','accounts') and now>=expiry-.6:
-                        display.show(ui.notice('Время истекло',()))
-                        time.sleep(2)
+                        ui.feedback(display,'Время истекло',(),seconds=2)
                         last=frame=None
                     mode='listen'
                 elif last is None or req['id']!=last[1]:
@@ -347,8 +346,7 @@ def main():
         pass
     except (OSError,ValueError,KeyError,ApprovalError):
         if display:
-            display.show(ui.notice('Связь прервана',('Повторите попытку',)))
-            time.sleep(2)
+            ui.feedback(display,'Связь прервана',('Повторите попытку',),seconds=2)
     finally:
         if peer: peer.close()
         if touch: touch.close()

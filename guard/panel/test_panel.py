@@ -47,7 +47,7 @@ def check(root,device=True):
         a,b=[device_slide(ui,positive,0,t) for t in (58,4)]
         assert a.crop((0,0,320,55)).getbbox() and a.getbbox()[3]<=149
         assert a.crop((0,61,320,148)).tobytes()!=b.crop((0,61,320,148)).tobytes()
-        assert a.crop((22,80,298,128)).tobytes()==b.crop((22,80,298,128)).tobytes()
+        assert a.crop((29,80,291,128)).tobytes()==b.crop((29,80,291,128)).tobytes()
     assert device_slide(ui,True,0,45).tobytes()!=device_slide(ui,False,0,45).tobytes()
     # The countdown must never cover the identity/code or the return hint.
     def timed(t,x=0):
@@ -56,7 +56,7 @@ def check(root,device=True):
         samples=[timed(t,x) for t in (60,30,7,0)]
         for box in ((0,0,320,60),(0,149,320,172)):
             assert len({im.crop(box).tobytes() for im in samples})==1
-        counts=[sum(p>130 for p in im.crop((10,61,310,66)).convert('L').tobytes()) for im in samples]
+        counts=[sum(p>130 for p in im.crop((10,65,310,68)).convert('L').tobytes()) for im in samples]
         assert counts[0]>counts[1]>counts[2]>counts[3]==0
     for purpose in ('owner_enroll','password_reset','owner_recover','guest_recover'):
         req=NS(purpose=purpose,email='test@example.org',match_code='123456')
@@ -104,18 +104,18 @@ def check(root,device=True):
     import device_panel
     if not device:
         main.font=desk.font=lambda size,bold=False:ui.face(size,bold)
-    assert d.paint(0).size==(320,172) and [a for a,r in d.buttons()]==['2','devices','accounts','3']
-    assert len(set((u-x,v-y) for x,y,u,v in main.RECT))==1
+    assert d.paint(0).size==(320,172) and [a for a,r in d.buttons()]==['2','devices','accounts','wifi','settings']
+    assert len(set((u-x,v-y) for x,y,u,v in main.RECT[:4]))==1
     for i,(tag,rect) in enumerate(d.buttons()):
         g=Gesture()
         x,y=rect[:2]
         for kind in ('down','up'):
-            hit=g.event(kind,x+76,y+39,1,1,d.buttons())
+            hit=g.event(kind,(x+rect[2])//2,(y+rect[3])//2,1,1,d.buttons())
         assert hit==tag
-        assert main.draw(i,1,2).getpixel((x+15,y+35))==(239,239,242)
-    assert main.draw(-1,1,0).getpixel((137,22))!=main.draw().getpixel((137,22))
-    assert main.draw(-1,0,1).getpixel((295,22))!=main.draw().getpixel((295,22))
-    assert main.draw().getpixel((160,86))==(0,0,0)
+        assert main.draw(i,1,2).tobytes()!=main.draw(-1,1,2).tobytes()
+    for box,args in [((115,7,154,47),(1,0)),((166,7,205,47),(0,1)),((115,121,154,164),(0,0,2))]:
+        assert main.draw(-1,*args).crop(box).tobytes()!=main.draw().crop(box).tobytes()
+    assert main.draw().crop((136,62,185,108)).getbbox()
     replies=[]
     row=dict(id='synthetic',name='Notebook',state='active',mode='confirm',version=7,
              kind='windows',rights=['download'],volumes=['builtin'],ip='192.0.2.1',last_seen=0)
@@ -193,11 +193,20 @@ def check(root,device=True):
                 sys.modules.pop(mod,None)
             loop._sessions(Pad(),NS(_rpc=session_rpc),display,None,ui)
         assert next(route,None) is None
-    import local_cards
+    import local_cards,keyboard_ui
     from PIL import ImageDraw
     card_frames=[]
     class EntryPad:
+        index=0
+        visible=False
         def __init__(self,choices):self.choices=iter(choices)
+        def read(self,touch,timeout):
+            if time.monotonic()<self.ready:return [],[]
+            action=next(self.choices)
+            _,(x,y,u,v)=next(k for k in self.keys if k[0]==action)
+            now=time.monotonic()
+            return [(phase,(x+u)//2,(y+v)//2,now) for phase in ('down','up')],[]
+
         def reset(self,*a,**kw):pass
         def action(self,display,touch,gesture,keys,screen,view,image,*args):
             action=next(self.choices)
@@ -206,18 +215,34 @@ def check(root,device=True):
             return action
     with tempfile.TemporaryDirectory() as cards:
         target=dict(id='a'*32,name='Мой ПК',alias='')
-        pin=list('abcdefghijkl')+['save']
+        import pc_binding_v5
         def interact(steps):
             pad=EntryPad(steps)
-            with patch.object(local_cards,'Notebook',lambda host:factory(host,Path(cards)/'data')),patch.object(time,'sleep',lambda n:None):
+            import keyboard_ui
+            original=keyboard_ui.Editor.frame
+            def frame(editor,face,held=None):
+                im,pad.keys=original(editor,face,held)
+                if not hasattr(pad,'ready'):pad.ready=time.monotonic()+.105
+                if not held:card_frames.append(im)
+                return im,pad.keys
+            def reset(*args,**kw):pad.ready=time.monotonic()+.105
+            pad.reset=reset
+            with patch.object(keyboard_ui.Editor,'frame',frame),patch.object(local_cards,'V5Notebook',lambda host:factory(host,Path(cards)/'data')),patch.object(time,'sleep',lambda n:None):
                 local_cards.accounts(target,display,NS(rearm=lambda:None),pad,ui)
             assert not list(pad.choices)
-        factory=local_cards.Notebook
+        factory=local_cards.V5Notebook
         interact(['back'])
-        interact(['login','a','b','c','save','password','layout','p','save','save','go']+pin+pin+['back'])
-        interact(pin+['0','edit','password','c','d','save','save','back'])
+        with patch.object(pc_binding_v5,'approve') as approve:
+            interact(['login','a','b','c','save','password','layout','p','save','save','slide','back'])
+            approve.assert_called_once_with(target['id'],'abc')
+            approve.reset_mock()
+            interact(['0','edit','password','layout','c','d','save','save','slide','back'])
+            approve.assert_called_once_with(target['id'],'abc')
+            approve.reset_mock()
+            interact(['0','bind','slide','back'])
+            approve.assert_called_once_with(target['id'],'abc')
         record=factory(target['id'],Path(cards)/'data')
-        record.open(''.join(pin[:-1]))
+        record.open()
         assert record.rows==[dict(login='abc',password='cd')]
         record.close()
         if not device:
@@ -225,7 +250,7 @@ def check(root,device=True):
             for n,i in enumerate((0,1,3,4,5,6)):sheet.paste(card_frames[i],(324*(n%3),176*(n//3)))
             sheet.save(Path(tempfile.gettempdir())/'TID-local-cards.png')
             preview=Image.new('RGB',(968,524),'#454549')
-            keyboard=local_cards.keyboard_frame(0,False,'Пароль Windows','',True,ui.face)[0]
+            keyboard=keyboard_ui.Editor('ПИН или пароль',True).frame(ui.face)[0]
             for n,im in enumerate([profile_frames[x] for x in ('Устройства','ПК по USB','Home PC','Доступ к файлам','Владелец','password')]+[card_frames[0],keyboard,profile_frames['factor']]):
                 preview.paste(im,(324*(n%3),176*(n//3)))
             preview.save(Path(tempfile.gettempdir())/'TID-usb-menu.png')
@@ -270,10 +295,24 @@ def check(root,device=True):
         with patch('time.time',return_value=150.0):
             device_panel.manage(NS(client=NS(_rpc=sample)),NS(show=capture),NS(rearm=lambda:None),c,ui,request_only=True)
         assert len(frames)==5 and frames[0].tobytes()==frames[4].tobytes()
-        assert len({im.crop((0,0,320,47)).tobytes() for im in frames})==1
+        # Only the full-screen swipe has its own action title. Returning from
+        # it restores the same target, and the next assertion checks code isolation.
+        heads=[im.crop((0,0,320,47)) for im in frames]
+        assert len({heads[i].tobytes() for i in (0,1,3,4)})==1
+        assert heads[2].getbbox() and heads[2].tobytes()!=heads[1].tobytes()
+        assert frames[3].tobytes()==frames[1].tobytes()
         return [im.tobytes() for im in frames[:3]]
     first,second=preview('123456'),preview('987654')
     assert first[0]!=second[0] and first[1:]==second[1:]
+    def owner_pc(packet):
+        if packet['action']=='show':
+            return dict(ok=True,device=dict(row,state='pending',initial_pair=True,approval_until=time.time()+60),
+                        code='123456',count=1,index=0,request=False)
+        return local(packet)
+    inputs=iter([[(240,140)],[(240,140)],[(42,100),(154,100),(260,100),(290,100)]])
+    device_panel.manage(NS(client=NS(_rpc=owner_pc)),NS(show=render),NS(rearm=lambda:None),c,ui,request_only=True)
+    assert replies==[dict(op='devices',action='approve',id='synthetic',version=7,remember=True)]
+    replies.clear()
     def proposal(packet):
         if packet['action']=='show':
             return dict(ok=True,device=dict(row,approval_until=time.time()+60),code='123456',
@@ -310,12 +349,13 @@ def check(root,device=True):
             if replies:
                 assert replies[0][0]=='volume_rights' and replies[0][1]['volume']==volume
                 assert replies[0][1]['rights']==['delete','mkdir','overwrite','upload']
-    for command in ('disconnect','block','approve','revoke'):
+    for command in ('disconnect','block','approve','revoke','remember','forget_trust'):
         for yes in (True,False):
             calls=[]
-            def rpc(cmd,**data):
+            def rpc(cmd,command=command,calls=calls,**data):
                 if cmd=='show':
-                    return dict(device=dict(row,state='blocked' if command=='approve' else 'active'),connected=True)
+                    return dict(device=dict(row,state='blocked' if command=='approve' else 'active',
+                                            remembered=command=='forget_trust',can_remember=True),connected=True)
                 calls.append(cmd)
             with patch.object(touch_ui,'choose_row',side_effect=[command,'back']),patch.object(touch_ui,'confirm',return_value=yes):
                 device_panel.client_menu(rpc,row['id'],display,None,c,ui)
@@ -324,7 +364,7 @@ def check(root,device=True):
         for command in ('all','end'):
             for yes in (True,False):
                 calls=[]
-                def sessions(packet):
+                def sessions(packet,visit=visit,calls=calls):
                     if packet['op']=='sessions':return dict(ok=True,session=dict(owner,visit=visit))
                     calls.append(packet);return dict(ok=True)
                 route=['all','back'] if command=='all' else ['session1','end','back','back']
@@ -347,7 +387,7 @@ def check(root,device=True):
             alerts.update(NS(id='test',purpose='password_reset') if target==0 else None,
                           dict(id=1,user='alex',ip='192.0.2.1') if target==2 else None,
                           dict(at=99,ip='192.0.2.1') if target==1 else None,100)
-            assert alerts.card[0]==target and alerts.buttons()[0]==('dismiss',touch_ui.BACK)
+            assert alerts.card[0]==target and 'dismiss' not in dict(alerts.buttons())
             assert alerts.paint(-1).size==(320,172)
             expected=target if target<4 else ('activity','device','Права изменены')
             assert alerts.pick(action)==(expected if action=='show' else None)
@@ -364,7 +404,7 @@ def check(root,device=True):
     assert len(alerts.queue)==1
     alerts.update(None,None,None,108)
     assert alerts.card[0]==5
-    assert alerts.buttons()[0]==('dismiss',touch_ui.BACK)
+    assert list(dict(alerts.buttons()))==['account']
     assert alerts.paint(0).size==(320,172)
     try:check_alert(NS(pending_alert=lambda:bool(alerts.card)))
     except ReturnHome:pass
@@ -417,7 +457,7 @@ def check(root,device=True):
     for command in ('block','restore','erase','verify','rights','bans'):
         for confirmed in (False,True):
             actions=[]
-            def member(op,**kw):
+            def member(op,command=command,actions=actions,**kw):
                 if op=='pause':return dict(ok=True)
                 if op=='bans':return dict(rows=['192.0.2.1'])
                 if op=='directory':
@@ -426,7 +466,7 @@ def check(root,device=True):
                 return dict(ok=True)
             steps=iter((['bans','192.0.2.1','back','back'] if command=='bans' else
                         [5,command]+(['no'] if command=='verify' else [])+['back','back']))
-            def choose_member(nav,display,touch,ui,title,rows,**kw):
+            def choose_member(nav,display,touch,ui,title,rows,steps=steps,**kw):
                 item=next(steps)
                 values={r[0] for r in rows}|{'back'}
                 if kw.get('tool'):values.add(kw['tool'][0])
@@ -446,8 +486,8 @@ def check(root,device=True):
     assert walk(['list','settings','monitors','auto','tools','back','all','tools','slide','back','back','exit'])==['tools']
     start=['duration','visit_rights']
     assert walk(start+['allow','slide'],True)==[('allow',dict(id='test',minutes=15,tools=sorted(editor.STANDARD)))]
-    assert walk(start+['all','allow','slide'],True)==[('allow',dict(id='test',minutes=15,tools=sorted(set(editor.LABELS)-{'storage_delete'})))]
-    assert walk(start+['all','storage_delete','allow','slide'],True)==[('allow',dict(id='test',minutes=15,tools=sorted(editor.LABELS)))]
+    assert walk(start+['all','allow','slide'],True)==[('allow',dict(id='test',minutes=15,tools=sorted(editor.PANEL)))]
+    assert walk(start+['storage','storage_delete','all','allow','slide'],True)==[('allow',dict(id='test',minutes=15,tools=sorted(editor.PANEL|{'storage','storage_delete'})))]
     assert walk(start+['none','allow','slide'],True)==[('allow',dict(id='test',minutes=15,tools=[]))]
     assert walk(start+['none','storage','allow','back','back','m+','visit_rights','allow','slide'],True)==[
         ('allow',dict(id='test',minutes=16,tools=['storage']))]
@@ -455,6 +495,8 @@ def check(root,device=True):
     for key in editor.LABELS:
         sample=editor.Editor.visit()
         sample.choose('all')
+        if key.startswith('storage_'):sample.choose('storage')
+        if key=='storage_links':sample.choose('storage_download')
         before=key in sample.draft
         sample.choose(key)
         assert before!=(key in sample.draft)
@@ -507,7 +549,8 @@ def check(root,device=True):
     ed.choose('none')
     assert not ed.draft
     ed.choose('all')
-    assert 'storage' in ed.draft and 'storage_delete' not in ed.draft
+    assert ed.draft==set(editor.PANEL)
+    ed.choose('storage')
     ed.choose('storage_delete')
     assert 'storage_delete' in ed.draft
     assert len({i for k,_,_,_,i in ed.items if k in ('storage_delete','block','erase')})==3

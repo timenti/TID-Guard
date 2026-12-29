@@ -12,7 +12,6 @@ import ssl
 import subprocess
 import sys
 import time
-from zipfile import ZipFile, ZIP_DEFLATED
 
 import bundle
 
@@ -81,9 +80,7 @@ def stage(base, args, fingerprint):
         return base / path.relative_to("/")
     for name, raw in device.items():
         write(at(APP) / name, raw, 0o755 if name in ("tid", "install.sh") else 0o644)
-    with ZipFile(at(APP) / "Windows-Setup.zip", "x", ZIP_DEFLATED) as z:
-        for name, raw in windows.items():
-            z.writestr(name, raw)
+    bundle.windows_zip(at(APP) / "Windows-Setup.zip", windows)
     write(at(CONF) / "usb.lock", b"")
     guard = dict(origin="https://" + hosts[0], storage_origin="https://" + hosts[1],
                  static_root=str(at(APP) / "guard/web"),

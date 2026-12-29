@@ -17,6 +17,7 @@ from functools import partial
 import ipaddress
 import json
 import math
+import os
 from pathlib import Path
 import re
 import secrets
@@ -358,6 +359,45 @@ def strict_json(value):
     return json.loads(value, object_pairs_hook=object_pairs, parse_constant=bad_constant)
 
 
+# Control replies and video share an ordered WebSocket. A successful send
+# to a local proxy does not mean that the browser has received the frame.
+class VideoWindow:
+    paths = ("/api/stream/h264/direct", "/api/stream/h265/direct", "/api/stream/mjpeg")
+
+    def __init__(self, path):
+        self.jpeg = path.endswith("/mjpeg")
+        self.sent = self.received = 0
+        self.pending = []
+        self.pending_bytes = 0
+        self.need_key = True
+
+    def acknowledge(self, number):
+        if type(number) is not int or not self.received < number <= self.sent:
+            return
+        count = number - self.received
+        self.pending_bytes -= sum(self.pending[:count])
+        del self.pending[:count]
+        self.received = number
+
+    def reserve(self, frame):
+        # The direct worker reads byte zero as the key flag and the next
+        # eight bytes as timestamp. Never forward deltas after a skipped frame.
+        key = self.jpeg or (len(frame) >= 9 and frame[0] == 1)
+        if self.need_key and not key:
+            return False
+        # Allow one large keyframe and a short burst of dependent frames.
+        # Keep draining the encoder when the WAN is slower than the source.
+        if len(self.pending) >= 16 or (len(self.pending) >= 3 and
+                self.pending_bytes + len(frame) > 256 * 1024):
+            self.need_key = True
+            return False
+        self.need_key = False
+        self.pending.append(len(frame))
+        self.pending_bytes += len(frame)
+        self.sent += 1
+        return True
+
+
 @dataclass
 class Operation:
     identifier: int
@@ -367,6 +407,13 @@ class Operation:
     upstream: aiohttp.ClientWebSocketResponse | None = None
     credit: int = INITIAL_CREDIT
     credit_ready: asyncio.Event = field(default_factory=asyncio.Event)
+    video: VideoWindow | None = None
+
+    def opened(self):
+        message = {"type": "opened", "id": self.identifier}
+        if self.video is not None:
+            message["videoAck"] = True
+        return message
 
 
 from guard_visits import Visitors, enroll_permission, automatic
@@ -377,7 +424,25 @@ import guest_policy as policy
 
 class Gateway:
     history=None
+    def lcd_event(self,channel,code):
+        # No packet, IP, keycode, URL or clipboard data enters the LCD feed.
+        if code not in ('in','out','mouse','keys','power','shot','screen','view','media','hid','stream',
+                        'terminal','network','monitor','wol','script','storage','security','password','invite',
+                        'revoke','delete','purge','rename','folder','entry','link','unlink','restore','preview',
+                        'cancel','settings','update','reboot','failure','hid_config','deny','image','verify','eject','up','copy','paste'):return
+        user=channel.principal
+        if not user or not getattr(channel,'display_id',None):return
+        now=time.monotonic()
+        key=(channel.display_id,code)
+        if now-self.lcd_recent.get(key,-10)<1:return
+        self.lcd_recent[key]=now
+        if len(self.lcd_recent)>64:self.lcd_recent.popitem(last=False)
+        self.lcd_events[key]=(now,code,channel.display_id,(getattr(user,'email',None) or getattr(user,'username',None) or 'Гость')[:80])
+        if len(self.lcd_events)>12:self.lcd_events.popitem(last=False)
+
     def __init__(self, config, auth, mail_client=None, physical=None):
+        self.lcd_events=OrderedDict()
+        self.lcd_recent=OrderedDict()
         self.config, self.auth = config, auth
         self.mail = mail_client
         self.physical = physical or PhysicalBroker(config.approval_socket)
@@ -451,12 +516,18 @@ class Gateway:
             await self.mail.start()
         self.physical.gateway = self
         await self.physical.start()
+        if os.environ.get("TID_MONITOR_CONTROL") == "1":
+            from guard_monitors import monitor_service
+            self.monitor_listener = await monitor_service(self.http)
         if self.config.exchange_base:
             self.guest_task=asyncio.create_task(self.guest_renew())
         if self.config.storage_origin and self.history is not None:
             self.file_audit_task = asyncio.create_task(self.file_audit())
 
     async def shutdown(self, _app):
+        if getattr(self, "monitor_listener", None):
+            self.monitor_listener.close()
+            await self.monitor_listener.wait_closed()
         if self.guest_task:
             self.guest_task.cancel()
             await asyncio.gather(self.guest_task,return_exceptions=True)
@@ -560,6 +631,7 @@ class Gateway:
             channel.authorized_at = channel.last_activity = time.monotonic()
             channel.display_id = secrets.token_hex(16)
             self.attach(channel)
+            self.lcd_event(channel,'in')
             tid_events.record(self,"Вход",channel,note="Storage" if getattr(channel,'files_only',False) else "KVM")
             await channel.send({
                 "type": "authorized", "username": principal.username, "email": principal.email, "role": principal.role,
@@ -661,6 +733,7 @@ class Channel:
         if self.gateway.visitors.pending is self:
             self.gateway.visitors.pending = None
         if self.gateway.detach(self):
+            self.gateway.lcd_event(self,'out')
             tid_events.record(self.gateway,"Выход",self,reason)
         current = asyncio.current_task()
         tasks = [op.task for op in list(self.operations.values()) if op.task and op.task is not current]
@@ -1015,6 +1088,11 @@ class Channel:
             async with asyncio.timeout(5):
                 if operation.path=='/api/ws' and self.principal.role=='guest':return
                 await operation.upstream.send_str(text)
+        elif kind == "video_ack":
+            # Acknowledgements for a closed stream may still be in transit.
+            op = self.operations.get(checked_id(packet.get("id")))
+            if op and op.video is not None:
+                op.video.acknowledge(packet.get("frame"))
         elif kind == "credit":
             identifier = checked_id(packet.get("id"))
             operation = self.operations.get(identifier)
@@ -1042,6 +1120,8 @@ class Channel:
         if operation.path in {"/api/ws", "/api/vm/terminal"}:
             self.last_activity = time.monotonic()
         if operation.path=='/api/ws' and not policy.hid_allowed(self,data[4:]):return
+        if operation.path=='/api/ws' and len(data)>4 and data[4] in (1,2):
+            self.gateway.lcd_event(self,'keys' if data[4]==1 else 'mouse')
         pointer = getattr(operation, 'projected_pointer', None)
         if pointer and pointer.offer(data[4:]):
             return
@@ -1134,9 +1214,45 @@ class Channel:
             await self.local_response(identifier, data=cached, status=200, code=0)
             return
         if path=='/guard/guest-tools':
+            self.require_authorized()
             if method!='GET' or query or body or streaming or identifier in self.operations or self.principal.role!='guest':
                 raise ProtocolError('forbidden')
             await self.local_response(identifier,data={'tools':list(self.tid_tools)})
+            return
+        if path == '/guard/clipboard':
+            if streaming or query or method != 'POST':
+                raise ProtocolError('forbidden')
+            from guard_monitors import clipboard_request
+            def eligible():
+                self.require_authorized()
+                return (not getattr(self, 'files_only', False)
+                        and self.principal.role in ('owner', 'guest')
+                        and policy.enabled(self, 'keyboard') and policy.enabled(self, 'video')
+                        and any(o.kind == 'ws' and o.path == '/api/ws' and o.upstream is not None
+                                and not o.upstream.closed for o in self.operations.values()))
+            if not eligible() or getattr(self, '_clip_busy', False):
+                await self.local_response(identifier, status=403, code=-1, message='clipboard_denied')
+                return
+            if not hasattr(self, '_clip_scope'):
+                self._clip_scope = secrets.token_hex(16)
+            operation = self.reserve(identifier, 'http', path)
+            self._clip_busy = True
+            async def clipboard_task():
+                try:
+                    status, result = await clipboard_request(self.gateway.http, body, self._clip_scope, eligible)
+                    if not eligible():
+                        status, result = 403, None
+                    if status == 200 and result['next'] == result['total']:
+                        self.last_activity = time.monotonic()
+                        self.gateway.lcd_event(self, 'copy' if result['data'] else 'paste')
+                    await self.local_response(identifier, data=result, status=status,
+                        code=0 if status == 200 else -1, message='' if status == 200 else 'clipboard_unavailable')
+                except ProtocolError:
+                    pass
+                finally:
+                    self._clip_busy = False
+                    self.operations.pop(identifier, None)
+            operation.task = asyncio.create_task(clipboard_task())
             return
         if path.startswith('/guard/monitors/'):
             from guard_monitors import monitor_input, monitor_response, monitor_target
@@ -1174,6 +1290,9 @@ class Channel:
                 try:
                     status, result = await monitor_response(self.gateway.http, target, event)
                     self.require_authorized()
+                    if status==200:
+                        if method=='POST':self.gateway.lcd_event(self,'mouse' if path.endswith('/input') else 'screen')
+                        elif path.endswith('/frame'):self.gateway.lcd_event(self,'view')
                     await self.local_response(identifier, data=result, status=status,
                         code=0 if status == 200 else -1,
                         message='' if status == 200 else 'monitor_unavailable')
@@ -1266,10 +1385,13 @@ class Channel:
                     return await self.storage_denied(identifier, streaming, path)
             checked_target(suffix)
             if not getattr(self,'storage_logged',False):
+                self.gateway.lcd_event(self,'storage')
                 tid_events.record(self.gateway, 'Storage', self, note='Открытие хранилища')
                 self.storage_logged = True
             url = config.exchange_base.rstrip("/") + suffix
             from urllib.parse import quote
+            # Opaque LCD-only reference, never a Guard token or browser session cookie.
+            headers['x-tid-lcd-ref']=getattr(self,'display_id','')
             headers['x-tid-lcd']=quote((getattr(self.principal,'email',None) or getattr(self.principal,'username',None) or ('Гость' if guest else 'Владелец'))[:48],safe='')
             fixed_headers, ssl = config.exchange_headers, True
         else:
@@ -1333,6 +1455,7 @@ class Channel:
                     if self.closing:
                         return
                     self.principal = updated
+                    self.gateway.lcd_event(self,'password')
                     await self.local_response(identifier, {'changed': True})
                     for channel in list(self.gateway.channels):
                         if channel.principal and channel.principal.user_id == updated.user_id:
@@ -1353,9 +1476,11 @@ class Channel:
                 result = await self.gateway.authenticate(partial(self.gateway.auth.create_invitation,
                     self.principal, email, data.get('code'), recover_user_id=recover_id))
                 result['expiresAt'] = datetime.fromtimestamp(result['expiresAt'], timezone.utc).isoformat()
+                self.gateway.lcd_event(self,'invite')
                 await self.local_response(identifier, result)
             elif path == '/guard/accounts/invite/revoke':
                 await self.gateway.authenticate(self.gateway.auth.revoke_invitation, self.principal, data.get('id'), data.get('code'))
+                self.gateway.lcd_event(self,'revoke')
                 await self.local_response(identifier, {'revoked': True})
             elif path == '/guard/accounts/revoke':
                 user_id = data.get('userId')
@@ -1365,6 +1490,7 @@ class Channel:
                 for channel in list(self.gateway.channels):
                     if channel.principal and channel.principal.user_id == changed.user_id:
                         await channel.close('revoked')
+                self.gateway.lcd_event(self,'revoke')
                 await self.local_response(identifier, {'userId': changed.user_id, 'enabled': False})
         except AuthError as error:
             await self.local_response(identifier, status=429 if error.code=='rate_limited' else 400,
@@ -1374,6 +1500,7 @@ class Channel:
                 data.pop(key, None)
 
     async def storage_denied(self, identifier, streaming, path):
+        self.gateway.lcd_event(self,'deny')
         operation = self.reserve(identifier, "stream" if streaming else "http", path)
         try:
             await self.storage_reply(operation, 403, {"ok":False, "error":{
@@ -1423,9 +1550,31 @@ class Channel:
             async with self.gateway.http.request(method, URL(url, encoded=True), headers=headers,
                     data=body if body else None, ssl=ssl, allow_redirects=False) as response:
                 self.require_authorized()
+                if 200<=response.status<300 and operation.path.startswith('/exchange/'):
+                    if method=='POST':
+                        code={'folders':'folder','action':'entry','grants':'link','revoke':'unlink',
+                              'rename':'rename','delete':'delete','restore':'restore','purge':'purge',
+                              'abort':'cancel'}.get(operation.path.rsplit('/',1)[-1])
+                        if code:self.gateway.lcd_event(self,code)
+                    elif method=='GET' and operation.path.endswith('/preview'):self.gateway.lcd_event(self,'preview')
+                elif response.status in (401,403):self.gateway.lcd_event(self,'deny')
+                elif response.status>=500:self.gateway.lcd_event(self,'failure')
                 if ticket:
                     return await self.guest_storage_response(operation, ticket, response)
                 response_headers = safe_response_headers(response)
+                if 200<=response.status<300 and method in ('POST','DELETE') and operation.path.startswith('/api/'):
+                    path=operation.path
+                    code={'/api/vm/gpio':'power','/api/hid/paste':'keys','/api/hid/reset':'hid',
+                          '/api/network/wol':'wol','/api/vm/script/run':'script','/api/vm/ssh/enable':'security',
+                          '/api/vm/ssh/disable':'security','/api/vm/system/reboot':'reboot',
+                          '/api/storage/image/mount':'media','/api/storage/image/upload':'up',
+                          '/api/storage/image/checksum':'verify','/api/storage/image/delete':'delete',
+                          '/api/storage/download/image':'image'}.get(path)
+                    if not code:
+                        code=next((v for k,v in (('/api/network/','network'),('/api/hid/','hid_config'),
+                            ('/api/stream/','stream'),('/api/vm/hdmi/','monitor'),('/api/application/update','update'),
+                            ('/api/vm/','settings')) if path.startswith(k)),None)
+                    if code:self.gateway.lcd_event(self,code)
                 if operation.kind == "stream":
                     await self.send({"type": "response_start", "id": operation.identifier,
                         "status": response.status, "headers": response_headers})
@@ -1467,6 +1616,8 @@ class Channel:
         if path not in allowed or query:
             raise ProtocolError("forbidden")
         operation = self.reserve(packet.get("id"), "ws", path)
+        if packet.get("videoAck") is True and path in VideoWindow.paths:
+            operation.video = VideoWindow(path)
         operation.task = asyncio.create_task(self.proxy_websocket(operation))
 
     async def proxy_websocket(self, operation):
@@ -1484,17 +1635,19 @@ class Channel:
             ) as upstream:
                 operation.upstream = upstream
                 self.require_authorized()
+                if operation.path == '/api/vm/terminal':self.gateway.lcd_event(self,'terminal')
                 if operation.path == '/api/ws' and policy.enabled(self,'mouse'):
                     from guard_projection import ProjectedPointer
                     operation.projected_pointer = ProjectedPointer(
                         self.gateway.http, upstream, self.require_authorized)
-                await self.send({"type": "opened", "id": operation.identifier})
+                await self.send(operation.opened())
                 async for message in upstream:
                     self.require_authorized()
                     if message.type == WSMsgType.TEXT:
                         await self.send({"type": "data", "id": operation.identifier, "text": message.data})
                     elif message.type == WSMsgType.BINARY:
-                        await self.send(struct.pack("!I", operation.identifier) + message.data)
+                        if operation.video is None or operation.video.reserve(message.data):
+                            await self.send(struct.pack("!I", operation.identifier) + message.data)
                     elif message.type == WSMsgType.ERROR:
                         break
         except asyncio.CancelledError:
@@ -1521,7 +1674,7 @@ class Channel:
             if response.status != 200 or response.content_type != "multipart/x-mixed-replace":
                 raise ProtocolError("upstream_unavailable")
             reader = aiohttp.MultipartReader.from_response(response)
-            await self.send({"type": "opened", "id": operation.identifier})
+            await self.send(operation.opened())
             async for part in reader:
                 self.require_authorized()
                 if not isinstance(part, aiohttp.BodyPartReader) or part.headers.get("Content-Type") != "image/jpeg":
@@ -1538,7 +1691,8 @@ class Channel:
                     self.require_authorized()
                 if len(frame) != int(length):
                     raise ProtocolError("invalid_video_frame")
-                await self.send(struct.pack("!I", operation.identifier) + frame)
+                if operation.video is None or operation.video.reserve(frame):
+                    await self.send(struct.pack("!I", operation.identifier) + frame)
 
 
 async def static_file(request):

@@ -1,0 +1,10 @@
+[application]
+name = "Guests"
+version = "1.0.0"
+descriptions = "Accept one-time requests or revoke guest accounts on this device."
+
+[author]
+name = "Timenti"
+
+[interaction]
+requires_user_input = true

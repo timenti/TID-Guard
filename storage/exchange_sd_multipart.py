@@ -368,18 +368,12 @@ class SDMultipartStore:
             fail('publication_conflict', 'Журнал публикации не совпал с собранным файлом')
         if row['replacement_id']:
             if prior is None:
-                # Preserve the exact old file in the existing SD trash. Both
-                # this intent and the new verified upload are durable before
-                # the first rename. Recovery never replaces an intervening file.
                 current = self.store._entry(db, row['replacement_id'])
-                self.store._check_entry(lease, current)
-                db.execute("INSERT INTO operations(id,request,kind,entry_id,source,target,state) VALUES(?,?,'delete',?,?,?,'pending')",
-                           (replacement_operation, encoded({'s3_replace': uid, 'revision': row['replacement_revision']}),
-                            current['id'], current['location'], workspace + '/trash/' + current['id']))
-                db.commit()
+                self.store._begin_version(db, lease, replacement_operation, uid, current, workspace)
                 prior = db.execute('SELECT * FROM operations WHERE id=?', (replacement_operation,)).fetchone()
             self.store._finish_operation(db, lease, prior)
-        self.store._name_free(db, lease, key, except_id=uid)
+        if not prior or 'publish' not in json.loads(prior['request']):
+            self.store._name_free(db, lease, key, except_id=uid)
         upload = self.store._upload(db, uid, 's3:' + actor)
         if upload['state'] == 'failed' and upload['error_code'] == 'name_exists':
             # The unexpected target must still be removed explicitly by its

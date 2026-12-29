@@ -60,7 +60,10 @@ def badge(title,width,device):
         f=ImageFont.truetype(path,size)
         if f.getlength(title)<width*s-66:break
     x=round((width*s-f.getlength(title)-42)/2)
-    if device:
+    if device=='user':
+        d.ellipse((x+8,12,x+24,28),outline=8,width=3)
+        d.arc((x,31,x+32,55),180,360,fill=8,width=3)
+    elif device:
         d.rounded_rectangle((x+5,14,x+26,45),radius=5,outline=8,width=3)
         d.line((x+12,39,x+19,39),fill=8,width=3)
     else:
@@ -109,7 +112,7 @@ def frame(minute,count,devices,tx=0,old=(0,0,0),t=1):
         full=max(w0,w1)
         pill=arrows(n) if i==2 else badge(caption(n,i==1),full,i==1)
         if w<full:
-            pill=pill.crop(((full-w)//2,0,(full-w)//2+w,30)).point(lambda c:c*w/full)
+            pill=pill.crop(((full-w)//2,0,(full-w)//2+w,30)).point(lambda c,w=w,full=full:c*w/full)
         im.paste(pill,(x,5))
     digits=dt.strftime('%H%M')
     widths=[44 if c=='1' else 62 for c in digits]
@@ -143,40 +146,5 @@ def transition(display,minute,old,new):
     display.show(clock(minute,*new))
 
 def transfer_frame(ui,row,multiple=False):
-    from touch_ui import short,glyph
-    im=Image.new('RGB',(320,172),'black')
-    d=ImageDraw.Draw(im)
-    d.rounded_rectangle((5,4,314,42),18,fill='#1b1c1f')
-    glyph(d,'devices' if row['device'] else 'person',28,23)
-    d.text((53,22),short(ui,row['who'],220,16,True),anchor='lm',font=ui.face(16,True),fill='white')
-    glyph(d,'right',292,23,'#b3b4ba')
-    up=row['up']
-    path=row['path'].replace('\\','/')
-    folder,_,name=path.rpartition('/')
-    d.line([(17,63),(48,63),(62,77),(62,121),(17,121),(17,63)],fill='white',width=3,joint='curve')
-    d.line([(47,64),(47,78),(61,78)],fill='white',width=2)
-    a,b=(109,86) if up else (86,109)
-    d.line((39,a,39,b),'white',3)
-    y=b+(9 if up else -9)
-    d.line([(30,y),(39,b),(48,y)],fill='white',width=3)
-    status='Загрузка' if up else 'Скачивание'
-    if row['finished']:status='Прервано' if row['total'] and row['done']<row['total'] else 'Завершено'
-    d.text((80,63),status,anchor='lm',font=ui.face(14),fill='#aaaab1')
-    if multiple:
-        d.rounded_rectangle((245,49,314,80),12,fill='#242427')
-        d.text((280,64),'Все',anchor='mm',font=ui.face(14,True),fill='white')
-    shown=short(ui,name,230,18,True)
-    stem,sep,suffix=name.rpartition('.')
-    if shown!=name and stem and sep and 1<=len(suffix)<=8:
-        width=230-ui.face(18,True).getlength(sep+suffix)
-        if width>60:shown=short(ui,stem,width,18,True)+sep+suffix
-    d.text((80,91),shown,anchor='lm',font=ui.face(18,True),fill='white')
-    d.text((80,118),short(ui,folder,230,14),anchor='lm',font=ui.face(14),fill='#c5c6cb')
-    d.rounded_rectangle((13,145,306,153),4,fill='#303136')
-    if row['total']:
-        end=min(306,13+round(293*row['done']/row['total']))
-        if end>13:d.rounded_rectangle((13,145,end,153),4,fill='white')
-    else:
-        x=13+round(213*abs(time.monotonic()%2-1))
-        d.rounded_rectangle((x,145,x+80,153),4,fill='white')
-    return im
+    from activity import transfer
+    return transfer(ui.face,row,time.monotonic(),multiple)

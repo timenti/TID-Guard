@@ -6,46 +6,9 @@ from pathlib import Path
 import sqlite3,time
 from PIL import Image,ImageDraw
 
-@lru_cache(maxsize=3)
-def _rail(left):
-    # Supersample only the rail. Reuse it for all movement within a second.
-    from panel import timed_outline
-    track=Image.new('RGB',(960,270),'black')
-    rect=(16,13,946,259)
-    ImageDraw.Draw(track).rounded_rectangle(rect,123,fill='#19191c',outline='#39393e',width=3)
-    if left is not None:timed_outline(track,rect,left,radius=123,width=6)
-    return track.resize((320,90),Image.Resampling.LANCZOS)
-
-
-@lru_cache(maxsize=2)
-def _thumb(positive):
-    thumb=Image.new('RGBA',(210,210))
-    d=ImageDraw.Draw(thumb)
-    d.ellipse((2,2,207,207),fill='#f6f6f7' if positive else '#ff938a')
-    d.line([(69,105),(135,105)],fill='black',width=10)
-    d.line([(105,72),(138,105),(105,138)],fill='black',width=10,joint='curve')
-    return thumb.resize((70,70),Image.Resampling.LANCZOS)
-
-
 def slide_frame(ui,title,subtitle,x,positive=False,remaining=None,action=None,icon=None):
-    im,d=header(ui,title,subtitle=subtitle,icon=icon)
-    def center(y,s,size,heavy=False,color='white',at=160,w=304):
-        while size>12 and ui.face(size,heavy).getlength(s)>w:size-=1
-        face=ui.face(size,heavy)
-        while s and face.getlength(s)>w:s=s[:-2]+'…'
-        d.text((at,y),s,anchor='mm',font=face,fill=color)
-    left=None if remaining is None else max(0,min(60,int(remaining)))
-    im.paste(_rail(left),(0,59))
-    travel=min(226,max(0,int(x)))
-    cx=47+travel
-    if travel<28:
-        shade=round(25+(245-25)*(28-travel)/28)
-        center(103,action or 'Подтвердить',21,True,(shade,shade,shade),193,204)
-    if travel:
-        d.rounded_rectangle((12,69,cx+34,139),35,fill='#303035' if positive else '#412626')
-    thumb=_thumb(positive)
-    im.paste(thumb,(cx-35,69),thumb)
-    return im
+    from tid_ui import confirmation
+    return confirmation(ui,title,subtitle,x,positive,remaining,action)
 
 def swipe(gesture,event,now):
     kind,x,y,at=event
@@ -64,17 +27,17 @@ def swipe(gesture,event,now):
         gesture.press=None
         gesture.x=0
         return
-    valid=sx<=87 and 61<=sy<=150 and 48<=y<=162 and x>=sx-15
+    valid=(sx-54)**2+(sy-107)**2<=40**2 and 48<=y<=162 and x>=sx-15
     if kind=='move':
         if not valid:
             gesture.press=(999,sy,start)
             gesture.x=0
         else:
             gesture.mid|=100<=x<=233
-            gesture.x=max(0,min(226,x-47))
+            gesture.x=max(0,min(212,x-54))
         return
     gesture.press=None
-    ok=valid and gesture.mid and x>=264 and gesture.x>=195 and at-start>=.14
+    ok=valid and gesture.mid and x>=264 and x-sx>=186 and gesture.x>=188 and at-start>=.14
     gesture.x=0
     return 'slide' if ok else 'back'
 
@@ -151,17 +114,15 @@ SAVE=(219,3,315,41)
 
 
 def back_button(d,focus=False,rect=BACK):
-    d.rounded_rectangle(rect,13,fill='#1b1c1f',outline='white' if focus else None,width=2)
+    cx=(rect[0]+rect[2])//2;cy=(rect[1]+rect[3])//2
+    d.ellipse((cx-18,cy-18,cx+18,cy+18),fill='#1b1c1f',outline='white' if focus else '#343436',width=2 if focus else 1)
     glyph(d,'back',(rect[0]+rect[2])//2,(rect[1]+rect[3])//2)
 
 
 def alert_frame(ui,title,who,detail,action,focus=-1,danger=False):
-    im,d=header(ui,title)
-    if focus==0:back_button(d,True)
-    for label,y,size,bold,col in ((who,66,19,True,'white'),(detail,94,16,False,'#ff948e' if danger else '#b6b7bd')):
-        d.text((160,y),short(ui,label,300,size,bold),font=ui.face(size,bold),anchor='mm',fill=col)
-    button(ui,d,FULL,action,primary=True,focus=focus==1)
-    return im
+    from activity import render
+    return render(ui.face,'error' if danger else 'info',title,time.monotonic(),
+                  title=who,detail=detail,button=action,back=True,focus=focus)
 
 
 def editor_heading(ui,d,title,action='Сохранить',active=True,focus=None,remaining=None):
@@ -231,30 +192,8 @@ def header(ui,title,tool=None,*,subtitle=None,icon=None):
     return im,d
 
 def menu_frame(ui,title,rows,pos=0,tool=None,empty='Список пуст',focus=None):
-    im,d=header(ui,title,tool and tool[1])
-    buttons=[('back',BACK)]
-    if tool:buttons.append((tool[0],TOOLS))
-    if not rows:d.text((160,102),empty,anchor='mm',font=ui.face(17),fill='#b9bbc1')
-    for i,r in enumerate(rows[pos:pos+2]):
-        key,label,icon,*detail=r
-        sub=detail[0] if detail else ''
-        y=47+62*i
-        rect=(5,y,311 if len(rows)>2 else 314,y+56)
-        buttons.append((key,rect))
-        d.rounded_rectangle(rect,14,fill='#1b1c1f')
-        col='#ff948e' if icon in ('ban','trash','exit') else 'white'
-        glyph(d,icon,31,y+28,col)
-        size=16
-        while size>14 and ui.face(size,True).getlength(label)>223:size-=1
-        d.text((56,y+(18 if sub else 27)),short(ui,label,223,size,True),anchor='lm',font=ui.face(size,True),fill=col)
-        if sub:d.text((56,y+39),short(ui,sub,224,13),anchor='lm',font=ui.face(13),fill='#b6b7bd')
-        glyph(d,'right',292,y+28,'#adb0b8')
-    if len(rows)>2:
-        y=47+round(84*pos/(len(rows)-2))
-        d.rounded_rectangle((315,y,318,y+34),2,fill='#95969e')
-    if focus is not None and 0<=focus<len(buttons):
-        d.rounded_rectangle(buttons[focus][1],13,outline='white',width=2)
-    return im,buttons
+    from tid_ui import rows as render
+    return render(ui,title,rows,pos,tool,empty,focus)
 
 class ReturnHome(Exception):
     """Stop only a passive list. No editor or decision reads this signal."""
@@ -266,23 +205,46 @@ def check_alert(nav):
     if os.environ.get('TID_PANEL_LISTENER')=='1' and select.select([0],[],[],0)[0]:
         if os.read(0,1)==b'!':raise SystemExit(25)
 
-def choose_row(nav,display,touch,ui,title,rows,*,tool=None,empty='Список пуст',position=None,refresh=0,pulse=None):
+def choose_row(nav,display,touch,ui,title,rows,*,tool=None,empty='Список пуст',position=None,refresh=0,pulse=None,compact=False,painter=None,repaint=None):
     from panel import Gesture
     count=len(rows)
-    limit=max(0,count-2)
+    limit=max(0,count-(3 if compact else 2))
     pos=min(limit,position.get(title,0) if position is not None else 0)
     head=1+int(bool(tool))
-    armed=time.monotonic()+.16
+    resume=position.pop(('wheel',title),None) if position is not None else None
+    # Only passive lists use the short debounce. Keep the decision handlers,
+    # credential editors and gestures on their dedicated arm intervals.
     touch.rearm()
-    nav.reset(('rows',title),time.monotonic(),0,False,.16)
+    now=time.monotonic()
+    delay=.16 if pulse else .045
+    armed=now+delay
+    nav.reset(('rows',title),now,0,False,delay)
     focus=None
     gesture=Gesture(armed)
     started=last=time.monotonic()
     dirty=True
     origin=None
+    cached_pos=None
+    generation=None
     while True:
+        # Live passive status only. Keep the current gesture, wheel and idle
+        # deadline intact; never change a target during a press.
+        if repaint and origin is None and gesture.press is None:
+            current=repaint()
+            if generation!=current:
+                generation=current
+                cached_pos=None
+                dirty=True
         if dirty:
-            im,buttons=menu_frame(ui,title,rows,pos,tool,empty,focus)
+            from tid_ui import rows as render,list_focus
+            if cached_pos!=pos:
+                base,buttons=(painter or render)(ui,title,rows,pos,tool,empty,None,compact)
+                cached_pos=pos
+                if resume is not None:
+                    focus=next((i for i,(k,_) in enumerate(buttons) if i>=head and k==resume),None)
+                    resume=None
+            im=base.copy()
+            list_focus(im,buttons,focus,bool(tool))
             display.show(im)
             if position is not None:position[title]=pos
             dirty=False
@@ -291,13 +253,13 @@ def choose_row(nav,display,touch,ui,title,rows,*,tool=None,empty='Список �
         if now-last>=60:return 'back'
         if origin is None and gesture.press is None and now-last>.4:
             check_alert(nav)
-        if refresh and now-started>=refresh and origin is None and focus is None:return 'refresh'
+        if refresh and now-started>=refresh and origin is None and gesture.press is None and focus is None:return 'refresh'
         events,turns=nav.read(touch,.25)
         if events or turns:last=time.monotonic()
         for ev in events:
             kind,x,y,stamp=ev
             if kind=='down':
-                origin=y if stamp>=armed and y>=45 else None
+                origin=y if stamp>=armed and y>=41 else None
                 if focus is not None:focus=None;dirty=True
             if kind=='up' and origin is not None:
                 dy=origin-y;origin=None
@@ -309,16 +271,24 @@ def choose_row(nav,display,touch,ui,title,rows,*,tool=None,empty='Список �
         for turn in turns:
             gesture.press=None;origin=None
             if turn=='click':
-                if focus is not None:return buttons[focus][0]
+                if dirty:break  # Do not activate a target that has not been drawn yet.
+                if focus is not None:
+                    key=buttons[focus][0]
+                    if position is not None and focus>=head:
+                        position[('wheel',title)]=key
+                    return key
                 # Always let the controller resolve the selected action.
                 nav.index=head if count else 0
                 return nav.turn(turn,buttons)
             if focus is None:focus=head if count else 0
-            elif turn==1 and focus==len(buttons)-1 and pos<limit:pos+=1
-            elif turn==-1 and focus==head and pos:pos-=1
+            elif turn==1 and focus==len(buttons)-1 and pos<limit:
+                pos+=1
+                if isinstance(buttons[-1][0],tuple) and buttons[-1][0][0]=='info':focus-=1
+            elif turn==-1 and focus==head and pos:
+                pos-=1
+                if isinstance(buttons[-1][0],tuple) and buttons[-1][0][0]=='info':focus+=1
             else:focus=(focus+turn)%len(buttons)
             dirty=True
-            if dirty:break
 
 def confirm(nav,display,touch,ui,title,subtitle,positive=False,pulse=None):
     from panel import Gesture

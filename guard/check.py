@@ -75,7 +75,7 @@ async def check_visits(gateway):
             visit_code='123456',source='192.0.2.1',ask_email=None,waiting_guest=None,send=AsyncMock())
         wire=asyncio.StreamReader()
         responses=[]
-        def receive(data):
+        def receive(data,responses=responses,ch=ch):
             if not responses:vis.pending=ch
             responses.append(json.loads(data))
         writer=SimpleNamespace(is_closing=lambda:False,write=receive,drain=AsyncMock())
@@ -291,6 +291,24 @@ async def check():
         assert mapping("POST", "/exchange/api/folders", "guest", guest_read=True) is None
         assert mapping("GET", "/exchange/api/windows/bundle", "guest", guest_read=True) is None
         assert guard_monitors.monitor_target("/guard/monitors/topology", "")[0] == "/topology"
+        revision = "a" * 32
+        switch = dict(tool="monitor_select", monitor=2, revision=revision)
+        topology = dict(mode=2, revision=revision, monitors=[1, 2])
+        with patch.object(guard_monitors, "monitor_response", new_callable=AsyncMock) as route:
+            route.side_effect = [(200, {"state":"locked"})]
+            assert "error" in await guard_monitors.monitor_command(None, switch)
+            assert route.await_count == 1
+            route.side_effect = [(200, {"state":"unlocked"}), (200, topology)]
+            assert await guard_monitors.monitor_command(None, switch) == topology
+            assert route.await_args.args[2] == {"mode": 2, "revision": revision}
+            route.side_effect = [(200, {"state":"unlocked"}), (200, topology)]
+            assert "error" in await guard_monitors.monitor_command(None, dict(switch, revision="b"*32))
+            for bad_id in (True, 0, 65, 1.5):
+                try:
+                    await guard_monitors.monitor_command(None, dict(switch, monitor=bad_id))
+                except ValueError:
+                    continue
+                raise AssertionError("Invalid display id")
         print("Guard · database, journal, channel, permissions and monitor route OK")
 
 

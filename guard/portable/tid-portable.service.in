@@ -1,0 +1,46 @@
+# Resolve and verify service identities before installation.
+[Unit]
+Description=TID portable channels
+After=tid-usr.service timenti-session-guard.service timenti-nanokvm-tunnel.service timenti-openai-mcp.service
+PartOf=timenti-session-guard.service
+Requisite=timenti-session-guard.service
+ConditionPathExists=/run/tid-usr/permit
+ConditionPathExists=/dev/net/tun
+ConditionPathExists=!/usr/local/lib/tid-portable/hold
+ConditionArchitecture=arm64
+
+[Service]
+Type=simple
+Environment=TID_GUARD_USER=@GUARD_ACCOUNT@
+ExecStartPre=/usr/bin/python3 -IB @LIB@/broker.py cleanup
+ExecStart=/usr/bin/python3 -IB @LIB@/broker.py serve
+ExecStopPost=/usr/bin/python3 -IB @LIB@/broker.py cleanup
+User=root
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+LimitCORE=0
+UMask=0077
+RuntimeDirectory=tid-portable
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+StateDirectory=tid-portable
+StateDirectoryMode=0700
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_CHOWN CAP_KILL
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+KillMode=mixed
+TimeoutStopSec=24s
+Restart=on-failure
+RestartSec=10
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=timenti-session-guard.service
+

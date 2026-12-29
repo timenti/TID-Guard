@@ -1,3 +1,5 @@
+[Русский](../README.md)　·　[English guide](GUIDE.en.md)　·　[Обновления](UPDATES.md)
+
 [TID Guard](../README.md)　 / 　Установка　 / 　[Права](../SECURITY.md)
 
 # Установка только моста MCP
@@ -16,22 +18,22 @@
 
 ## 1　Запустите мост
 
-В терминале NanoKVM выполните блок целиком. Он скачает [архив 0.8.4](https://github.com/timenti/TID-Guard/releases/download/v0.8.4/tid-guard-0.8.4.tar.gz) и [SHA256SUMS](https://github.com/timenti/TID-Guard/releases/download/v0.8.4/SHA256SUMS), проверит архив до распаковки и затем сверит файлы по манифесту. Нужны `curl`, `awk`, `sha256sum`, `tar` и Python 3.
+В терминале NanoKVM выполните блок целиком. Он скачает [архив 0.9.0](https://github.com/timenti/TID-Guard/releases/download/v0.9.0/tid-guard-0.9.0.tar.gz) и [SHA256SUMS](https://github.com/timenti/TID-Guard/releases/download/v0.9.0/SHA256SUMS), проверит архив до распаковки и затем сверит файлы по манифесту. Нужны `curl`, `awk`, `sha256sum`, `tar` и Python 3.
 
 ```sh
 (
   set -eu
-  mkdir -m 700 tid-release-0.8.4
-  cd tid-release-0.8.4
-  release=https://github.com/timenti/TID-Guard/releases/download/v0.8.4
-  archive=tid-guard-0.8.4.tar.gz
+  mkdir -m 700 tid-release-0.9.0
+  cd tid-release-0.9.0
+  release=https://github.com/timenti/TID-Guard/releases/download/v0.9.0
+  archive=tid-guard-0.9.0.tar.gz
   curl -fL "$release/$archive" -o "$archive"
   curl -fL "$release/SHA256SUMS" -o SHA256SUMS
   awk -v file="$archive" '$2 == file { print }' SHA256SUMS | sha256sum -c -
   tar -xzf "$archive"
-  cd TID-Guard-0.8.4
+  cd TID-Guard-0.9.0
   python3 tools/bundle.py --check
-) && cd tid-release-0.8.4/TID-Guard-0.8.4
+) && cd tid-release-0.9.0/TID-Guard-0.9.0
 ```
 
 Дождитесь успешной проверки манифеста. Прочитайте `install.sh`. В терминале администратора **на KVM** выполните одну команду.
@@ -81,6 +83,8 @@ sh install.sh
 
 ### Диагностика Windows через MCP
 
+Одна сборка содержит [все 48 команд MCP](TOOLS.md). Профиль `health` по умолчанию открывает две. У профилей запуска и дополнительных разрешений 45 разных имён, включая V5. У трёх операций Windows отдельные требования к полной службе KVM. Переход на общую сборку сам по себе прав не добавляет.
+
 Установите [полный комплект](SUITE.md) и запустите его парный установщик на ПК. Нужны работающие `tid-web`, USB-сеть и Windows-агент из той же версии. Отдельная установка моста MCP не создаёт эту связь.
 
 На NanoKVM выберите один вариант запуска. Для чтения состояния и отчётов используйте
@@ -91,7 +95,7 @@ sh install.sh
 
 Для работы с клавиатурой и мышью используйте `--profile desktop --windows-read`. В `desktop` также доступно открытие диалога «Выполнить» без ввода текста. По умолчанию чтение Windows выключено.
 
-Проверьте `pc_status` и [получите список дисплеев](TOOLS.md#операции-windows-в-публичной-версии). Снимок монитора требует подтверждённой разблокированной консоли. Если статус неизвестен, проверьте соединение и работу агента в локальном сеансе пользователя.
+Проверьте `pc_status` и [получите список дисплеев](TOOLS.md#операции-windows). Снимок монитора требует подтверждённой разблокированной консоли. Если статус неизвестен, проверьте соединение и работу агента в локальном сеансе пользователя.
 
 ### Дополнительно · ATX
 

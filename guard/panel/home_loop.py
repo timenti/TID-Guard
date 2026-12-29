@@ -1,10 +1,54 @@
 """Standalone home loop for the TID panel."""
-import time
+import time,select,sqlite3,os,sys,runpy
+from functools import lru_cache
+from pathlib import Path
+from approval import ApprovalError,ApprovalClient
 from controls import Controls
 from clockface import clock,transition
 from hardware import TouchDevice,Framebuffer
 from panel import Gesture
-IDLE=60
+MENU_IDLE=4.8  # Leave a little headroom for drawing before the five-second mark.
+JOURNAL_IDLE=60
+WEB_INTERVAL=.19
+@lru_cache(maxsize=1)
+def _menus():
+    # The same installed modules and singleton lock as the standalone apps.
+    # Cache only their code. Channels, models, and decisions are per opening.
+    import loop
+    guests=Path(loop.__file__).resolve().parents[1]/'Guests/main.py'
+    path=sys.path[:]
+    try:
+        guest=runpy.run_path(str(guests))
+        return guest['lock_app'],guest['Panel'],guest['account_menu'],loop._sessions
+    finally:
+        sys.path[:]=path
+
+def local_menu(key,nav,display,touch,ui):
+    try:
+        lock,Peer,account,sessions=_menus()
+        fd=lock()
+        try:
+            if key=='guests':
+                peer=Peer()
+                try:account(peer,ui,touch,display,nav)
+                finally:peer.close()
+            elif key=='sessions':
+                sessions(nav,ApprovalClient(),display,touch,ui,guard=False)
+            else:raise ValueError('unknown local menu')
+        finally:os.close(fd)
+    except (OSError,ValueError,KeyError,ApprovalError,ImportError):
+        ui.feedback(display,'Связь прервана',('Повторите попытку',),seconds=1.2)
+    finally:
+        touch.rearm()
+        nav.last=time.monotonic()
+
+def read_home(nav,touch,timeout,feed):
+    if feed.socket is None:return nav.read(touch,timeout)
+    # Wake from the same wait as touch and encoder. No thread, idle polling
+    # or background redrawing. Never use this path inside a working submenu.
+    ready=select.select([feed.socket,touch.fd,*nav.fds],[],[],max(0.,timeout))[0]
+    if feed.socket in ready:feed.drain(time.monotonic())
+    return nav.read(touch,0) if touch.fd in ready or any(fd in ready for fd in nav.fds) else ([],[])
 def choose(focus,desk,sleeping=False):
     display=touch=None
     try:
@@ -18,10 +62,9 @@ def choose(focus,desk,sleeping=False):
                 now=time.monotonic()
                 if now<next_check:return False
                 next_check=now+1
-                desk.alerts_enabled=True
-                try:desk.poll()
-                finally:desk.alerts_enabled=False
-                return bool(desk.card)
+                desk.alerts_enabled=False
+                desk.poll()
+                return desk.urgent()
             nav.pending_alert=pending
             while True:
                 try:return run(focus,desk,nav,display,touch,sleeping)
@@ -36,10 +79,62 @@ def run(focus,desk,nav,display,touch,sleeping):
     from touch_ui import Timeline
     from guard_history import FILE
     from panel import Screen,wrap
+    from preferences import settings,account_count,load,level
+    from wifi_panel import Wifi,networks
+    cfg=load()
+    desk.animate=cfg['icons']
+    if 'level' in cfg:
+        try:level(cfg['level'])
+        except (OSError,ValueError):pass
+    radio=Wifi()
+    home_refresh=0
+    positions={}
+    return_log=False
+    idle=cfg['delay']-.2
     screen=Screen()
+    def open_section(section):
+        nonlocal idle,journal,return_log,focus,last,refresh,home_refresh
+        return_log=False
+        try:
+            if section=='settings':
+                while True:
+                    key=settings(nav,display,touch,screen,cfg,positions)
+                    if key in ('guests','sessions'):
+                        local_menu(key,nav,display,touch,screen)
+                        continue
+                    if key!='storage':break
+                    from device_panel import manage
+                    manage(desk,display,touch,nav,screen,settings_only=True)
+                if key is not None:
+                    journal=Timeline(FILE)
+                    if key in journal.ids:journal.move(journal.ids.index(key))
+                    desk.log=return_log=True
+            elif section=='sessions':local_menu('sessions',nav,display,touch,screen)
+            else:networks(nav,display,touch,screen,radio)
+        except (OSError,ValueError,TimeoutError,sqlite3.Error):
+            screen.feedback(display,'Настройки недоступны',(),seconds=1.2)
+        idle=cfg['delay']-.2
+        desk.animate=cfg['icons']
+        focus=-1;last=None;refresh=home_refresh=0
+        nav.last=time.monotonic()
     journal=None
     active=None
-    known=set()
+    from activity import Dissolve
+    fade=Dissolve()
+    animation=0
+    def present(now,change=None):
+        image=clock(minute,count,devices,tx) if show_clock else desk.paint(focus)
+        just_icon=(change is None and fade.source is None and desk.card and
+                   desk.card[0] in (1,2,4,6) and hasattr(display,'show_icon'))
+        previous=fade.last
+        image=fade.frame(image,now,change)
+        if just_icon:
+            if previous!=image:display.show_icon(image,previous)
+        else:display.show(image)
+        # Skip missed frames instead of accumulating work after a slow draw.
+        # Back off dynamically on small boards, including conversion and write.
+        cost=max(0,time.monotonic()-now)
+        return now+max(1/24,cost*(3 if fade.source is not None else 7))
     def pick_transfer(rows):
         from touch_ui import choose_row
         if len(rows)==1:return rows[0]['uid']
@@ -49,17 +144,32 @@ def run(focus,desk,nav,display,touch,sleeping):
     focus=-1
     last=None
     refresh=0
+    web=0
     wake=0
-    if sleeping:nav.last-=IDLE
+    if sleeping:
+        # A fresh Desk has no cached account or device state. Draw the clock
+        # before any local RPC, then refresh just the badges after the poll.
+        nav.last-=idle
+        minute=int(time.time()//60)
+        initial=clock(minute,0,0,0)
+        display.show(initial)
+        fade.frame(initial,time.monotonic(),False)
     while True:
         now=time.monotonic()
         if now>=refresh:
-            desk.alerts_enabled=not sleeping
+            desk.alerts_enabled=not desk.log
             desk.poll()
             desk.alerts_enabled=False
             now=time.monotonic()
-            if desk.card:nav.last=now
-            refresh=now+(.65 if desk.transfers else 2.0 if now-nav.last>=IDLE else 1.0)
+            refresh=now+(.52 if desk.transfers else .78)
+            web=min(refresh,now+WEB_INTERVAL)
+        elif not desk.log:
+            if now>=web and desk.live and desk.had_feed and not desk.offline:
+                desk.poll_web_events()
+                now=time.monotonic()
+                web=now+WEB_INTERVAL
+                if refresh-web<.055:web=refresh
+            desk.schedule(now)
         if desk.card and desk.card[0]==3:
             from device_panel import manage
             desk.card=None
@@ -70,20 +180,23 @@ def run(focus,desk,nav,display,touch,sleeping):
             refresh=0
             nav.last=time.monotonic()
             continue
-        if desk.card:sleeping=False
-        elif now-nav.last>=IDLE:
+        # An informational card always fades back to the clock, even if it
+        # arrived over the launcher. Explicit navigation resets last below.
+        ended=last and last[0]=='card' and last[1][0] not in (0,3)
+        if not desk.card and not desk.log and (ended or now-nav.last>=idle):
             sleeping=True
-            if desk.log:
-                desk.log=False
-                desk.rows=[]
-                focus=-1
+        if desk.log and not desk.card and now-nav.last>=JOURNAL_IDLE:
+            sleeping=True
+            desk.log=False
+            desk.rows=[]
+            focus=-1
         if desk.log and not desk.card and not sleeping:
             if journal is None:
                 journal=Timeline(FILE)
             if last!='journal':
                 touch.rearm()
-                nav.reset('journal',now,0,False,.14)
-                armed=now+.14
+                nav.reset('journal',now,0,False,.045)
+                armed=now+.045
                 display.show(journal.paint(screen,wrap))
                 last='journal'
             events,turns=nav.read(touch,min(1.,refresh-time.monotonic()))
@@ -103,6 +216,8 @@ def run(focus,desk,nav,display,touch,sleeping):
                 desk.log=False
                 desk.rows=[]
                 journal=None
+                nav.last=time.monotonic()
+                if return_log:open_section('settings')
                 focus=-1
                 last=None
                 continue
@@ -119,64 +234,56 @@ def run(focus,desk,nav,display,touch,sleeping):
         devices=0 if desk.offline else desk.device_count
         items=desk.transfers
         tx=(1 if any(not t['up'] and not t['finished'] for t in items) else 0)|(2 if any(t['up'] and not t['finished'] for t in items) else 0)
-        known.intersection_update(t['uid'] for t in items)
-        if sleeping and items:
-            fresh=[t for t in items if t['uid'] not in known]
-            known.update(t['uid'] for t in items)
-            if fresh and not active:active=fresh[0]['uid']
-            shown=next((t for t in items if t['uid']==active),None)
-            if shown:
-                from clockface import transfer_frame
-                if not last or last[0]!='transfer' or last[1]!=active:
-                    touch.rearm();nav.reset('transfer',now,0,False,.16)
-                    armed=now+.16
-                frame=('transfer',active,shown['done'],len(items),shown['finished'])
-                if frame!=last or not shown['total']:display.show(transfer_frame(screen,shown,len(items)>1))
-                last=frame
-                events,turns=nav.read(touch,.25 if not shown['total'] else .55)
-                press=next(((x,y) for kind,x,y,stamp in events if kind=='down' and stamp>=armed),None)
-                if not (press or turns):continue
-                active=None
-                if press and press[1]<=44:
-                    if shown['device']:
-                        from device_panel import manage
-                        manage(desk,display,touch,nav,screen,selected=shown['device'])
-                    else:return 2
-                elif len(items)>1 and (turns or (press and press[0]>=235 and press[1]<=84)):
-                    active=pick_transfer(items)
-                last=None
-                refresh=0
-                continue
+        if active:
+            desk.present_transfer(active)
             active=None
-        elif not sleeping or not items:active=None
-        view=('clock',minute,count,devices,tx) if sleeping else desk.view()
+        show_clock=sleeping and not desk.card
+        if not (show_clock or desk.card or desk.log) and now>=home_refresh:
+            desk.home_info=(account_count(desk.client),radio.home())
+            home_refresh=now+3
+        view=('clock',minute,count,devices,tx) if show_clock else desk.view()
         buttons=desk.buttons()
         if view!=last:
             if desk.card:focus=-1
             elif desk.log:focus=min(focus,len(buttons)-1)
-            elif last:focus=-1
-            if focus>=len(buttons):focus=0
-            if sleeping and last and last[0]=='clock':
+            elif last and last[0] is not None:focus=-1
+            if focus>=len(buttons):focus=-1
+            if cfg['transition'] and show_clock and last and last[0]=='clock':
                 transition(display,minute,last[2:],(count,devices,tx))
-            else:display.show(clock(minute,count,devices,tx) if sleeping else desk.paint(focus))
+                fade.frame(clock(minute,count,devices,tx),now,False)
+            else:
+                old_card=last and last[0]=='card'
+                # Never cross-fade a confirmation or a view from another menu.
+                blend=bool(cfg['transition'] and last and (desk.card or old_card) and not desk.urgent()
+                           and not (old_card and last[1][0] in (0,3)))
+                animation=present(now,blend)
             touch.rearm()
             now=time.monotonic()
-            delay=0 if sleeping else .30 if desk.card else .14
+            delay=fade.duration if fade.source is not None else 0 if show_clock else .16 if desk.card else .05
             nav.reset(view,now,max(0,focus),focus>=0,delay)
             gesture=Gesture(now+delay)
             last=view
+        elif (desk.card and desk.animate or fade.source is not None) and now>=animation:
+            animation=present(now)
         wait=refresh-time.monotonic()
-        if sleeping:wait=min(wait,60-time.time()%60)
-        elif not desk.card:wait=min(wait,IDLE-(time.monotonic()-nav.last))
-        events,turns=nav.read(touch,wait)
+        if desk.live and desk.had_feed and not desk.offline:wait=min(wait,web-time.monotonic())
+        if desk.card and desk.animate or fade.source is not None:wait=min(wait,animation-time.monotonic())
+        if desk.card:wait=min(wait,desk.expires()-time.monotonic())
+        if desk.card and desk.card[0]!=6 and desk.expires()<=time.monotonic():refresh=0
+        if show_clock:wait=min(wait,60-time.time()%60)
+        elif not desk.card:wait=min(wait,idle-(time.monotonic()-nav.last))
+        events,turns=read_home(nav,touch,wait,desk.feed)
         if not (events or turns):continue
-        if sleeping:
+        if fade.source is not None:continue
+        if show_clock:
             from clockface import layout
             hit=next(((x,y) for kind,x,y,_ in events if kind=='down'),None)
             if hit and 4<=hit[1]<=36:
                 for i,(x,w) in enumerate(layout(count,devices,tx)):
                     if w and x<=hit[0]<x+w:
-                        if i==0:return 2
+                        if i==0:
+                            open_section('sessions')
+                            break
                         if i==2:
                             active=pick_transfer(items)
                             last=None;refresh=0
@@ -186,9 +293,9 @@ def run(focus,desk,nav,display,touch,sleeping):
                         break
             if active:continue
             sleeping=False
-            wake=time.monotonic()+.32
+            wake=time.monotonic()+.065
             nav.last=time.monotonic()
-            nav.dial.reset(nav.last,.32)
+            nav.dial.reset(nav.last,.065)
             refresh=0
             last=None
             continue
@@ -204,8 +311,14 @@ def run(focus,desk,nav,display,touch,sleeping):
                     getattr(gesture,'origin',(320,0))[0]<=24 and x>=196 and
                     abs(y-gesture.origin[1])<=44 and gesture.armed<=stamp<=time.monotonic()+.05):
                 return 4
-            action=gesture.event(*event,time.monotonic(),buttons)
+            targets=buttons
+            if not desk.card and not desk.log and buttons:
+                if 126<=x<=193 and 54<=y<=117:
+                    targets=buttons[-1:]
+                    if kind=='up' and gesture.press and gesture.press[0]!='settings':gesture.press=None
+            action=gesture.event(*event,time.monotonic(),targets)
             if action is not None:break
+        if not buttons:continue
         before=focus
         for ev in turns:
             gesture.press=None
@@ -218,21 +331,26 @@ def run(focus,desk,nav,display,touch,sleeping):
             focus=nav.index
             if action is not None:break
         if action is not None:
+            if not desk.card and action in ('settings','wifi','2'):
+                open_section('sessions' if action=='2' else action)
+                continue
             if action in ('accounts','devices'):
                 from device_panel import directory
-                if directory(desk,display,touch,nav,screen,action)=='guests':return 5
+                while directory(desk,display,touch,nav,screen,action)=='guests':
+                    local_menu('guests',nav,display,touch,screen)
                 focus=-1
                 last=None
                 refresh=0
                 nav.last=time.monotonic()
                 continue
             waslog=desk.log
-            if not desk.card and action=='3':
-                desk.log=True
-                desk.rows=[]
-                last=None
-                continue
             selected=desk.pick(action)
+            if isinstance(selected,tuple) and selected[0]=='profile':
+                from loop import open_profile
+                open_profile(desk.client,selected[1],display,touch,nav,screen)
+                last=None
+                refresh=0
+                continue
             if isinstance(selected,tuple) and selected[0]=='activity':
                 if selected[2]=='Доступ отозван':
                     desk.log=True
@@ -250,4 +368,4 @@ def run(focus,desk,nav,display,touch,sleeping):
             elif not waslog:focus=-1
             last=None
             refresh=0
-        elif before!=focus:display.show(desk.paint(focus))
+        elif before!=focus:animation=present(time.monotonic(),False)

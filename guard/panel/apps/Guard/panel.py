@@ -69,17 +69,22 @@ def wrap(text, font, width):
     return lines + [line]
 
 
+# Guard, Guests and Sessions may run outside the launcher.
+import sys
+from pathlib import Path
+_PANEL=str(Path(__file__).resolve().parents[2])
+if _PANEL not in sys.path:sys.path.insert(1,_PANEL)
 class Screen(Renderer):
     def __init__(self):
         super().__init__()
-        from PIL import ImageFont
-        self.fonts = ImageFont
         self.font = self.face(17)
 
+    @staticmethod
     @lru_cache(maxsize=24)
-    def face(self, size, bold=False):
+    def face(size, bold=False):
+        from PIL import ImageFont
         path = FONT_PATH.replace('.ttf', '-Bold.ttf') if bold else FONT_PATH
-        return self.fonts.truetype(path, size)
+        return ImageFont.truetype(path, size)
 
     def label(self, pos, text, size, color=WHITE, bold=False, width=298, center=False):
         font = self.face(size, bold)
@@ -101,13 +106,13 @@ class Screen(Renderer):
         self.img,self.draw=header(self,title,subtitle=subtitle)
         return self.img
 
+    def feedback(self,display,title,lines=(),seconds=1.):
+        from activity import show
+        show(display,self,title,lines,seconds)
+
     def notice(self, title, lines):
-        self.img = self.Image.new('RGB',(320,172),DARK)
-        self.draw = self.ImageDraw.Draw(self.img)
-        self.label((160,38 if lines else 86),title,21 if lines else 24,WHITE,True,center=True)
-        for n,line in enumerate(lines):
-            self.label((160,78+n*26),line,18,WHITE,center=True)
-        return self.img
+        from activity import notice
+        return notice(self.face,title,lines)
 
     def slider(self,x,positive=False,subtitle='',remaining=None):
         from touch_ui import slide_frame

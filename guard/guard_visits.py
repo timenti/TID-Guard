@@ -144,6 +144,7 @@ class Visitors:
         self.reader=self.writer=self.pending=None
         self.until=self.next_allowed=0
         self.ready=False
+        self._closing_tasks=set()
 
     _desk=None
 
@@ -182,7 +183,9 @@ class Visitors:
     def reject(self):
         ch,self.pending=self.pending,None
         if ch is not None and not ch.closing:
-            asyncio.create_task(ch.close('physical_expired' if time.monotonic()>=ch.deadline else 'visit_denied'))
+            task=asyncio.create_task(ch.close('physical_expired' if time.monotonic()>=ch.deadline else 'visit_denied'))
+            self._closing_tasks.add(task)
+            task.add_done_callback(self._closing_tasks.discard)
 
     def available(self):
         return self.live()

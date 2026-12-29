@@ -1,3 +1,5 @@
+[English guide](docs/GUIDE.en.md)　·　[Обновление действующей КВМ](docs/UPDATES.md)
+
 [TID Guard](README.md)　 / 　Задание для агента
 
 # Установить комплект на новой KVM

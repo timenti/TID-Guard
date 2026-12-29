@@ -3,7 +3,7 @@
 published/ is a read-only SMB view; ordinary SMB writes do not implement this
 protocol. Existing NanoKVM guards must be supplied by a live deployment.
 """
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, ExitStack
 import base64
 import fcntl
 import hashlib
@@ -57,10 +57,30 @@ def syncdir(path):
 
 def open_regular(path, flags=os.O_RDONLY):
     fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            fail("not_regular", "Ожидался обычный файл")
+        return fd
+    except BaseException:
         os.close(fd)
-        fail("not_regular", "Ожидался обычный файл")
-    return fd
+        raise
+
+
+@contextmanager
+def locked_descriptor(fd, *, immediate=False):
+    """Own fd even if acquisition, unlock, or SQLite cleanup fails."""
+    try:
+        try:
+            fcntl.flock(fd,fcntl.LOCK_EX | (fcntl.LOCK_NB if immediate else 0))
+        except BlockingIOError:
+            if not immediate:raise
+            fail("upload_busy", "Передача уже обрабатывается; проверьте её состояние")
+        try:
+            yield
+        finally:
+            fcntl.flock(fd,fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
 def secure_dir(path, mode):
@@ -146,9 +166,7 @@ class Exchange:
     @contextmanager
     def _locked(self):
         # Metadata transactions only: no network reads or whole-file hashing.
-        with self.mutex:
-            fd = open_regular(self.lock_path, os.O_RDWR)
-            fcntl.flock(fd, fcntl.LOCK_EX)
+        with self.mutex, locked_descriptor(open_regular(self.lock_path, os.O_RDWR)):
             db = None
             try:
                 db = sqlite3.connect(self.db_path, timeout=10)
@@ -159,23 +177,14 @@ class Exchange:
                 yield db
             finally:
                 if db is not None: db.close()
-                fcntl.flock(fd, fcntl.LOCK_UN)
-                os.close(fd)
 
     @contextmanager
     def _upload_lock(self, upload_id):
         if not isinstance(upload_id, str) or not ID.fullmatch(upload_id): fail("unknown_upload", "Передача недоступна")
         try: fd = os.open(self.locks / upload_id, os.O_RDWR | os.O_NOFOLLOW)
         except FileNotFoundError: fail('unknown_upload','Передача недоступна')
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            os.close(fd)
-            fail("upload_busy", "Передача уже обрабатывается; проверьте её состояние")
-        try: yield
-        finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-            os.close(fd)
+        with locked_descriptor(fd,immediate=True):
+            yield
 
     def _capacity(self, db):
         vfs = os.statvfs(self.root)
@@ -594,31 +603,28 @@ class Exchange:
             return {k:row[k] for k in ('id','name','size','sha')}
 
     def iter_download(self,token=None,*,object_id=None,start=0,end=None,still_authorized=lambda:True,head=False):
-        with self.download_guard():
+        # Also own the descriptor if metadata validation or releasing the DB lock fails.
+        with self.download_guard(), ExitStack() as opened:
             with self._locked() as db:
                 row=self._grant_object(db,token) if token is not None else self._object(db,object_id)
                 stop=row['size'] if end is None else end
                 if type(start) is not int or type(stop) is not int or not 0<=start<=stop<=row['size']: fail('invalid_range','Диапазон вне файла')
                 fd=open_regular(self.objects/row['id'])
+                opened.callback(os.close,fd)
                 if identity(os.fstat(fd))!=(row['dev'],row['ino'],row['size'],row['mtime']):
-                    os.close(fd); fail('file_changed','Опубликованный объект изменился')
+                    fail('file_changed','Опубликованный объект изменился')
                 if token is not None and not head:
-                    try:
-                        if not still_authorized():fail('unavailable','Доступ отозван')
-                        # The exchange lock spans validation and the first GET, including an empty file.
-                        db.execute('UPDATE single_downloads SET used=1 WHERE request_id=(SELECT request_id FROM grants WHERE digest=?)',(hashlib.sha256(token.encode()).hexdigest(),))
-                        db.commit()
-                    except BaseException:
-                        os.close(fd)
-                        raise
-            try:
-                os.lseek(fd,start,os.SEEK_SET); left=stop-start
-                while left:
-                    if not still_authorized(): fail('unavailable','Доступ отозван')
-                    with self._locked() as db:
-                        if token is not None: self._grant_object(db,token,streaming=True)
-                        else: self._object(db,row['id'])
-                    block=os.read(fd,min(BLOCK,left))
-                    if not block: fail('file_changed','Опубликованный объект усечён')
-                    left-=len(block); yield block
-            finally: os.close(fd)
+                    if not still_authorized():fail('unavailable','Доступ отозван')
+                    # The exchange lock spans validation and the first GET, including an empty file.
+                    db.execute('UPDATE single_downloads SET used=1 WHERE request_id=(SELECT request_id FROM grants WHERE digest=?)',(hashlib.sha256(token.encode()).hexdigest(),))
+                    db.commit()
+            if head:return
+            os.lseek(fd,start,os.SEEK_SET); left=stop-start
+            while left:
+                if not still_authorized(): fail('unavailable','Доступ отозван')
+                with self._locked() as db:
+                    if token is not None: self._grant_object(db,token,streaming=True)
+                    else: self._object(db,row['id'])
+                block=os.read(fd,min(BLOCK,left))
+                if not block: fail('file_changed','Опубликованный объект усечён')
+                left-=len(block); yield block

@@ -1,4 +1,7 @@
 // The surface is driven by time, independently of the React form lifecycle.
+// A single persistent, local animation. No remote assets or connection status claims.
+// The only interaction signals are the focused control's type and form step.
+// The film is independent from authentication and never represents a successful login.
 function motion(canvas){
  const box=document.createElement('div'), reduce=matchMedia('(prefers-reduced-motion: reduce)');
  box.className='tid-cinema flow interactive';

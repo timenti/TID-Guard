@@ -395,5 +395,14 @@ progress::-moz-progress-bar{background:#d6d6da;border-radius:10px}
 .modal:has(.file-conflict){width:min(580px,calc(100vw - 32px))}
 .modal:has(.file-conflict) #modal-content{overflow-wrap:anywhere}
 #modal-actions.file-conflict{display:flex;gap:10px;justify-content:center}
-#modal-actions.file-conflict button{flex:1 1 auto;min-height:46px;margin:0}
-@media(max-width:540px){#modal-actions.file-conflict{flex-direction:column-reverse}}
+#modal-actions.file-conflict button{display:flex;align-items:center;justify-content:center;text-align:center;flex:1 1 0;min-width:0;min-height:46px;margin:0;white-space:normal;line-height:1.25}
+@media(max-width:540px),(orientation:landscape) and (max-height:540px) and (max-width:1024px){
+ .modal:has(.file-conflict){width:min(440px,calc(100vw - 32px));max-height:calc(100dvh - 16px);overflow:auto}
+ #modal-actions.file-conflict{flex-direction:column-reverse}
+ #modal-actions.file-conflict button{flex:0 0 auto;width:100%}
+}
+@media(orientation:landscape) and (max-height:405px){
+ .modal:has(.file-conflict) #modal-content{padding-block:8px}
+ .modal:has(.file-conflict) #modal-actions{padding-block:8px;gap:6px}
+ .modal:has(.file-conflict) #modal-actions button{min-height:42px}
+}

@@ -27,11 +27,12 @@ class History:
             return
         with closing(sqlite3.connect(self.file,timeout=.3)) as db,db:
             db.execute('CREATE TABLE IF NOT EXISTS file_cursor (id INTEGER PRIMARY KEY, last INTEGER)')
+            db.execute('BEGIN IMMEDIATE')
             state=db.execute('SELECT last FROM file_cursor WHERE id=1').fetchone()
             last=state[0] if state else 0
-            for entry in rows:
-                if not isinstance(entry,list) or len(entry)!=3:
-                    continue
+            # The cursor covers the entire batch, even when events arrive out of order.
+            entries=(row for row in rows if isinstance(row,list) and len(row)==3 and type(row[0]) is int)
+            for entry in sorted(entries,key=lambda row:row[0]):
                 seq,stamp,label=entry
                 if (type(seq) is not int or not last<seq<2**63 or type(stamp) is not int
                         or not 0<stamp<4102444800 or not isinstance(label,str) or label not in labels):
@@ -61,9 +62,7 @@ class History:
         self.write('Запуск',note='Предыдущий сеанс прерван' if state and state[0]=='Вход' else 'Guard')
     def write(self,kind,ch=None,note='',source=None,minor=False):
         now=time.monotonic()
-        if minor:
-            if now-self.last.get(kind,-60)<30:return
-            self.last[kind]=now
+        if minor and now-self.last.get(kind,-60)<30:return
         try:
             pr=getattr(ch,'principal',None)
             try:ip=str(ipaddress.ip_address(source or getattr(ch,'source',None)))
@@ -83,6 +82,7 @@ class History:
                 if db.execute('SELECT last_insert_rowid()').fetchone()[0]%128==0:
                     for part,cap in [(1,50000),(0,5000)]:
                         db.execute('DELETE FROM events WHERE main=? AND id<=(SELECT id FROM events WHERE main=? ORDER BY id DESC LIMIT 1 OFFSET ?)',(part,part,cap))
+            if minor:self.last[kind]=now
             self.failed=False
         except (OSError,ValueError,sqlite3.Error,OverflowError):
             if not self.failed:print('TID event storage unavailable',file=sys.stderr,flush=True)

@@ -138,7 +138,183 @@ export async function toggleFullscreen() {
   catch{flash('Браузер не разрешил полноэкранный режим')}
 }
 
-export function desktopKeys({transport, Report, mods, keys, enabled, reset, kind}) {
+// Native browser paste events supply data for this action only. Never read the
+// client clipboard in the background. Keep local form fields and dialogs local.
+const clipBlock=384*1024, clipLimit=8*1024*1024
+async function transferClipboard(post, current, op, bytes, format) {
+  const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')
+  let total=bytes?.length, offset=0
+  if(op==='paste' && (!total || total>clipLimit))throw Error()
+  do {
+    if(!current())throw Error()
+    const msg={op,id,offset}
+    if(op==='paste'){
+      const chunk=bytes.subarray(offset,offset+clipBlock)
+      let raw=''
+      for(let i=0;i<chunk.length;i+=16384)raw+=String.fromCharCode(...chunk.subarray(i,i+16384))
+      Object.assign(msg,{format,total,data:btoa(raw)})
+    }
+    const result=await post('/guard/clipboard',msg)
+    if(!current() || result?.code!==0 || result.data?.ok!==true)throw Error()
+    const v=result.data
+    if(!Number.isInteger(v.total) || v.total<=offset || v.total>clipLimit ||
+       !['text','png'].includes(v.format) || v.next!==Math.min(offset+clipBlock,v.total))throw Error()
+    if(!bytes){total=v.total;format=v.format;bytes=new Uint8Array(total)}
+    if(total!==v.total || format!==v.format)throw Error()
+    if(op==='copy'){
+      const chunk=atob(v.data)
+      if(chunk.length!==v.next-offset)throw Error()
+      for(let i=0;i<chunk.length;i++)bytes[offset+i]=chunk.charCodeAt(i)
+    }
+    offset=v.next
+  } while(offset<total)
+  return {bytes,format}
+}
+// No clipboard content, keys, file names, URLs, exception messages or account IDs in diagnostics.
+// The journal lives in this desktop tab only and is discarded on exit.
+function webClipboard({rpc,on,live,release}){
+  let pending=false, epoch=0, armed=0
+  const log=[]
+  const stop=()=>{epoch++;armed=0}
+  const record=(op,stage,start,format,size)=>{
+    const stamp=new Date().toISOString().slice(11,23)
+    const info=['png','text'].includes(format)&&Number.isSafeInteger(size)?' '+format+' '+size+' Б':''
+    log.push(stamp+' '+(op==='copy'?'ПК → браузер':'Браузер → ПК')+' · '+stage+info+' · '+Math.round(performance.now()-start)+' мс')
+    if(log.length>48)log.shift()
+  }
+  const reasons={
+    busy:'Предыдущий обмен ещё не завершён',input:'Браузер не передал данные',focus:'Окно потеряло фокус',
+    denied:'Нет доступа к управлению экраном',agent:'TID Host не подтвердил операцию',
+    host:'Не подтверждена привязка TID Host',network:'Нет ответа Guard',unavailable:'Нет связи с TID Host',
+    large:'Размер превышает 8 МБ',format:'Нужен текст или PNG. Для файлов используйте «Хранилище»',
+    write:'Браузер не разрешил запись',read:'Браузер не разрешил чтение',encoding:'Неверный формат ответа',
+    wait:'Браузер не передал вставку',unsupported:'Браузер не поддерживает эту операцию'
+  }
+  const fail=(op,code,start)=>{
+    record(op,code,start)
+    if(live())flash((reasons[code]||reasons.network)+' · '+code)
+  }
+  const run=async(op,get,via)=>{
+    const start=performance.now()
+    if(pending){fail(op,'busy',start);return}
+    pending=true
+    const serial=epoch
+    const active=()=>serial===epoch && live()
+    let stage='read'
+    record(op,via,start)
+    try{
+      const data=await get()
+      if(!active()){record(op,'focus',start);return}
+      if(op==='paste' && !data?.bytes?.length){fail(op,'format',start);return}
+      if(data?.bytes?.length>clipLimit){fail(op,'large',start);return}
+      stage='network'
+      record(op,'Guard',start,data?.format,data?.bytes?.length)
+      const post=async(path,m)=>{
+        try{
+          const reply=await rpc.post(path,m)
+          stage=reply?.code===0?'encoding':'agent'
+          return reply
+        }catch(e){
+          const status=e?.response?.status
+          stage=({403:'denied',409:'agent',413:'large',502:'unavailable',503:'unavailable'})[status]||'network'
+          throw Error()
+        }
+      }
+      const {format,bytes}=await transferClipboard(post,active,op,data?.bytes,data?.format)
+      if(!active()){record(op,'focus',start);return}
+      record(op,'TID Host',start,format,bytes.length)
+      if(op==='copy'){
+        stage='write'
+        if(format==='text')await navigator.clipboard.writeText(new TextDecoder('utf-8',{fatal:true}).decode(bytes))
+        else await navigator.clipboard.write([new ClipboardItem({'image/png':new Blob([bytes],{type:'image/png'})})])
+      }
+      record(op,op==='copy'?'записано':'Ctrl+V отправлен',start)
+    }catch{
+      if(active())fail(op,stage,start)
+      else record(op,'focus',start)
+    } finally {pending=false}
+  }
+  const textData=value=>{
+    if(!value || value.includes('\0'))return null
+    if(value.length>clipLimit)return {bytes:{length:clipLimit+1}}
+    return {format:'text',bytes:new TextEncoder().encode(value)}
+  }
+  const pngData=async file=>{
+    if(file?.type!=='image/png')return null
+    if(file.size>clipLimit)return {bytes:{length:file.size}}
+    return {format:'png',bytes:new Uint8Array(await file.arrayBuffer())}
+  }
+  function keyboardTarget(e){
+    return !!(e.isTrusted && live() && !local(e) && !e.isComposing)
+  }
+  function copy(via){
+    if(!navigator.clipboard?.writeText){fail('copy','unsupported',performance.now());return}
+    void run('copy',()=>null,via)
+  }
+  on(window,'blur',stop)
+  on(window,'pagehide',stop)
+  on(document,'visibilitychange',stop)
+  on(window,'copy',e=>{
+    if(!keyboardTarget(e) || window.getSelection?.()?.toString())return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    if(!pending){release();copy('copy')}
+  },true)
+  on(window,'paste',e=>{
+    // A native Paste command may come from the browser menu or an IME, without keydown.
+    if(!keyboardTarget(e))return
+    const via=armed?'Ctrl+V':'paste'
+    const released=!!armed
+    armed=0
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    if(pending)return
+    if(!released)release()
+    const data=e.clipboardData
+    if(!data){fail('paste','input',performance.now());return}
+    const files=Array.from(data.files||[])
+    if(files.length){
+      void run('paste',()=>files.length===1?pngData(files[0]):null,via)
+    }else{
+      const text=data.getData('text/plain')
+      void run('paste',()=>textData(text),via)
+    }
+  },true)
+  function key(e){
+    if(!rpc || e.type!=='keydown' || !e.ctrlKey || e.shiftKey || e.altKey || e.metaKey ||
+        !['KeyC','KeyV'].includes(e.code) || !keyboardTarget(e))return false
+    e.stopImmediatePropagation()
+    if(e.repeat || pending){e.preventDefault();return true}
+    release()
+    if(e.code==='KeyC'){
+      e.preventDefault()
+      copy('Ctrl+C')
+    }else{
+      const deadline=armed=performance.now()
+      setTimeout(()=>{if(armed===deadline){armed=0;if(live())fail('paste','wait',deadline)}},1400)
+    }
+    return true
+  }
+  key.history=()=>log.join('\n')
+  // Only an explicit, trusted press of the clipboard button may request a browser read.
+  key.menu=(op,click)=>{
+    if(!click.isTrusted || !live() || pending || !['copy','paste'].includes(op))return
+    release()
+    if(op==='copy'){copy('меню');return}
+    void run('paste',async()=>{
+      if(!navigator.clipboard?.read)return textData(await navigator.clipboard.readText())
+      const items=await navigator.clipboard.read()
+      if(items.length!==1)return null
+      const item=items[0]
+      if(item.types.includes('image/png'))return pngData(await item.getType('image/png'))
+      if(item.types.includes('text/plain'))return textData(await (await item.getType('text/plain')).text())
+      return null
+    },'меню')
+  }
+  return key
+}
+
+export function desktopKeys({transport, rpc, Report, mods, keys, enabled, reset, kind}) {
   const state={locked:false, pending:false, alternates:readPref(), dialog:null, enabled, keys, mods}
   let epoch=0, disposed=false, needsRelease=false
   const report=new Report(), held=new Set()
@@ -182,6 +358,7 @@ export function desktopKeys({transport, Report, mods, keys, enabled, reset, kind
     state.refresh?.()
   }
   function key(e) {
+    if(bridge(e))return
     const down=e.type==='keydown'
     const plainEscape=(e.code==='Escape'||e.key==='Escape') &&
       !(e.altKey||e.shiftKey||e.ctrlKey||e.metaKey)
@@ -241,6 +418,9 @@ export function desktopKeys({transport, Report, mods, keys, enabled, reset, kind
   }
   const listen=new AbortController()
   const on=(el,event,handler,capture=false)=>el.addEventListener(event,handler,{capture,signal:listen.signal})
+  const bridge=rpc ? webClipboard({rpc,on,release:()=>{clear();reset()},
+    live:()=>!disposed && !state.dialog && enabled() && transport.isConnected && !document.hidden &&
+      document.hasFocus() && !local({target:document.activeElement})}) : ()=>false
   on(document,'fullscreenchange',change)
   on(window,'keydown',key,true)
   on(window,'keyup',key,true)
@@ -250,7 +430,7 @@ export function desktopKeys({transport, Report, mods, keys, enabled, reset, kind
   on(document,'visibilitychange',()=>{if(document.hidden)clear()})
   const offClose=transport.onClose(()=>{clear();state.dialog?.close()})
   const offOpen=transport.onOpen(()=>{if(needsRelease)clear()})
-  active=Object.assign(state,{lock,chord,clear,reset,release})
+  active=Object.assign(state,{lock,chord,clear,reset,release,bridge})
   if (document.fullscreenElement) lock()
   return ()=>{
     disposed=true
@@ -345,6 +525,17 @@ export function showWindowsKeys(event) {
   const tabs=add(dlg,'div','','tabs')
   const view=add(dlg,'div','','view')
   const footer=add(dlg,'footer')
+  if(s.bridge?.history){
+    footer.style.cssText='display:grid;grid-template-columns:minmax(0,1fr)'
+    const audit=add(footer,'details')
+    audit.style.cssText='width:100%;font-size:12px;cursor:pointer;color:#bbb;padding:4px 8px'
+    add(audit,'summary','Буфер обмена · R23')
+    const lines=add(audit,'pre')
+    lines.style.cssText='max-height:142px;overflow:auto;white-space:pre-wrap;font:11px/1.5 monospace;user-select:text'
+    audit.ontoggle=()=>{
+      if(audit.open){lines.textContent=s.bridge.history()||'Операций пока нет';lines.scrollTop=lines.scrollHeight;place()}
+    }
+  }
   const alternate=button(footer,'',()=>{
     s.clear()
     s.alternates=!s.alternates
@@ -400,7 +591,13 @@ export function showWindowsKeys(event) {
     for(const id of groups[index][1]){
       const [combo,hint]=presets[id]
       const parts=combo.split('+')
-      const row=button(view,'',()=>run(parts.map(resolve)),'entry')
+      const row=button(view,'',e=>{
+        if(s.bridge?.menu && (combo==='Ctrl+C'||combo==='Ctrl+V')){
+          if(!e.isTrusted)return
+          dlg.close()
+          s.bridge.menu(combo==='Ctrl+C'?'copy':'paste',e)
+        }else run(parts.map(resolve))
+      },'entry')
       add(row,'span',hint)
       const keys=add(row,'span','','chord')
       for(const k of parts)add(keys,'kbd',({Left:'←',Right:'→',Up:'↑',Down:'↓'})[k]||k)

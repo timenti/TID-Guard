@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$BundlePath,
     [switch]$ConsumeBundle,
@@ -25,7 +25,7 @@ function Test-KvmWinFsp {
     return $false
 }
 
-function Get-KvmDependency($Spec, [string]$Name, [string]$Packages) {
+function Get-KvmDependency($Spec, [string]$Name, [string]$Packages, [string]$OfflineDirectory=(Join-Path $PSScriptRoot 'packages')) {
     $url = [string](Get-KvmProperty $Spec 'url' '')
     $uri = Assert-KvmHttpsUrl $url
     $expected = ([string](Get-KvmProperty $Spec 'sha256' '')).ToLowerInvariant()
@@ -44,8 +44,12 @@ function Get-KvmDependency($Spec, [string]$Name, [string]$Packages) {
     $partial = $destination + '.partial-' + [Guid]::NewGuid().ToString('N')
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     try {
+        $offline = Join-Path $OfflineDirectory ([IO.Path]::GetFileName($destination))
         $curl = Join-Path $env:WINDIR 'System32\curl.exe'
-        if (Test-Path -LiteralPath $curl) {
+        if ([IO.File]::Exists($offline)) {
+            # Verify the local copy below, just like an HTTPS download.
+            [IO.File]::Copy($offline, $partial, $false)
+        } elseif (Test-Path -LiteralPath $curl) {
             $download = Start-KvmProcess $curl @('--fail', '--location', '--retry', '2', '--connect-timeout', '10', '--max-time', '180', '--proto', '=https', '--proto-redir', '=https', '--silent', '--show-error', '--output', $partial, $url)
             $download.WaitForExit()
             if ($download.ExitCode -ne 0) { throw ('The ' + $Name + ' download failed (curl exit ' + $download.ExitCode + ').') }
@@ -190,7 +194,23 @@ if ($null -ne $oldProfile) { $devices = @($oldProfile.devices | Where-Object { [
 if (@($devices | Where-Object { [string]$_.label -eq [string]$bundle.label }).Count -gt 0) { throw 'Another device already uses this label. Give the new device a unique name in Storage.' }
 $dependencies = Get-KvmProperty $bundle 'dependencies'
 if ($null -eq $dependencies) { throw 'This pairing file has no pinned Windows dependencies.' }
-$hasDrive = ($null -ne (Get-KvmProperty $bundle 's3')) -or @($devices | Where-Object { Get-KvmProperty $_ 's3' }).Count -gt 0
+$pairUsb = $null -ne (Get-KvmProperty $bundle 'usb_drive')
+if ($pairUsb) {
+    $bundle.PSObject.Properties.Remove('s3')
+    if (@($devices | Where-Object { Get-KvmProperty $_ 's3' }).Count) { throw 'Another KVM drive is configured.' }
+    if ($null -ne $oldProfile) {
+        $prior = @($oldProfile.devices | Where-Object { $_.device_id -eq $bundle.device_id })
+        if ($prior.Count -eq 1 -and (Get-KvmProperty (Get-KvmProperty $prior[0] 's3') 'usb_id') -and
+            $prior[0].usb_drive.certificate -ceq $bundle.usb_drive.certificate) {
+            $bundle | Add-Member -NotePropertyName s3 -NotePropertyValue $prior[0].s3
+            if ($HostGrant -and (Get-KvmProperty $prior[0] 'usb_drive')) {
+                $bundle|Add-Member -NotePropertyName usb_drive -NotePropertyValue $prior[0].usb_drive
+            }
+            $pairUsb = $false
+        }
+    }
+}
+$hasDrive = $pairUsb -or ($null -ne (Get-KvmProperty $bundle 's3')) -or @($devices | Where-Object { Get-KvmProperty $_ 's3' }).Count -gt 0
 $winfspPath = ''
 if ($hasDrive) {
     $rcloneArchive = Get-KvmDependency (Get-KvmProperty $dependencies 'rclone') 'rclone' (Join-Path $appRoot 'packages')
@@ -209,7 +229,7 @@ if ($null -ne $hostConfig) {
         $roots = @(Get-KvmApprovedRoots $mountDrive)
         if ($roots.Count -eq 0) { throw 'No ready local Windows disks can be shared.' }
         $hostConfig | Add-Member -NotePropertyName roots -NotePropertyValue $roots -Force
-    } elseif (@(Get-KvmProperty $hostConfig 'roots' @()).Count -eq 0) { throw 'The host pairing does not approve any Windows disks.' }
+    } elseif (!$HostGrant -and !(Get-KvmProperty $hostConfig "tid_host" $false) -and @(Get-KvmProperty $hostConfig 'roots' @()).Count -eq 0) { throw 'The host pairing does not approve any Windows disks.' }
     foreach ($rootEntry in @($hostConfig.roots)) {
         if (-not [string](Get-KvmProperty $rootEntry 'volumeSerial' '')) { throw 'Each approved Windows root must include its volume identity.' }
         Assert-KvmNoReparsePath ([string]$rootEntry.path)
@@ -223,6 +243,7 @@ if ($null -ne $hostConfig) {
     $hostConfig | Add-Member -NotePropertyName exclude_paths -NotePropertyValue $excluded -Force
     $hostConfig | Add-Member -NotePropertyName state_directory -NotePropertyValue (Join-Path $appRoot ('runtime\host-' + (Get-KvmStableId ([string]$hostConfig.host_id)))) -Force
 }
+if ($pairUsb) { Connect-KvmUsbDrive $bundle; Assert-KvmBundle $bundle }
 Stop-KvmForInstall $appRoot
 $backup = Join-Path $appRoot ('previous\' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ'))
 Protect-KvmDirectory $backup

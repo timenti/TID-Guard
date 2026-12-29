@@ -11,15 +11,20 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          python3 tools/bundle.py --check
+          python3 -IB tools/bundle.py --check
+          git archive --format=tar.gz --prefix="TID-Guard-0.0.0-preview/" HEAD > "$RUNNER_TEMP/source.tar.gz"
+          python3 -IB tools/check_release_catalogue.py "$RUNNER_TEMP/source.tar.gz"
           sh -n install.sh
           sh -n tid
           node --check demo/device.js
+          node tests/mcp-desktop.mjs
           PYTHONPATH=server python3 -B -m unittest discover -v -s tests
       - run: |
           python3 -m venv "$RUNNER_TEMP/tid-test-env"
           . "$RUNNER_TEMP/tid-test-env/bin/activate"
           python3 -m pip install 'aiohttp>=3.12,<4' 'Pillow>=11,<14' 'botocore>=1.35,<2' 'cryptography>=43'
+          python3 -IB -m unittest discover -s tools/maintenance -p test_releases.py
+          python3 -IB tools/build_update.py v0.9.0 "$RUNNER_TEMP/verified-release"
           python3 -B -m unittest discover -s tests -p test_devices.py
           python3 -B guard/check.py
           python3 -B guard/check_storage.py
@@ -44,6 +49,8 @@ jobs:
         shell: powershell
         run: |
           & windows/Remote-Drive.ps1 -BuildOnly "$env:RUNNER_TEMP/TIDDrive.exe"
+          & tests/drive-wake.ps1 -Executable "$env:RUNNER_TEMP/TIDDrive.exe"
+          & tests/usb-drive.ps1
           & tests/drive-layout.ps1 -Executable "$env:RUNNER_TEMP/TIDDrive.exe"
           $errors = $null
           $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path windows/windows-monitor-agent.ps1),[ref]$null,[ref]$errors)

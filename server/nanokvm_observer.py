@@ -144,6 +144,7 @@ class _Frame:
     started: float
     received: float
     generation: int = 0
+    attempt: int = 0
 
 
 @dataclass
@@ -187,6 +188,7 @@ class FrameObserver:
         self._last_capture_started = 0.0
         self._failures = 0
         self._frames = 0
+        self._attempt = 0
         self._inflight = None
 
     def _check_owner_locked(self, owner, adopt=False):
@@ -355,6 +357,8 @@ class FrameObserver:
                 self._check_owner_locked(owner, adopt=self._run is None)
                 if run is not None and (self._run is not run or run.stop.is_set()):
                     raise ObservationError("Observer was stopped")
+                self._attempt += 1
+                attempt = self._attempt
                 self._inflight = (token, run, binding.cancel_capture)
             started = time.monotonic()
             if started >= deadline:
@@ -392,7 +396,7 @@ class FrameObserver:
                 while len(self._seen) > MAX_ID_HISTORY:
                     self._seen.popitem(last=False)
                 self._frames += 1
-                frame = _Frame(current, frame.encoded, started, received, self._generation)
+                frame = _Frame(current, frame.encoded, started, received, self._generation, attempt)
                 if run is not None and run.revision == revision and run.options["quality"] == quality:
                     self._latest = frame
                     self._state = "ready"
@@ -477,7 +481,11 @@ class FrameObserver:
         timeout_ms = _integer(timeout_ms, "timeoutMs", 100, 10000)
         quality = _integer(quality, "quality", 1, 100)
         deadline = time.monotonic() + timeout_ms / 1000
-        barrier = time.monotonic()
+        # Both the reader and the producer order their starts under the same lock.
+        # In-flight acquisitions already have a number, including on coarse clocks.
+        with self._condition:
+            barrier = time.monotonic()
+            prior_attempt = self._attempt
         binding = _Binding(capture, authorization_valid, cancel_capture)
         self._authorize(binding)
         if not self._delivery_gate.acquire(timeout=max(0, deadline - time.monotonic())):
@@ -495,9 +503,8 @@ class FrameObserver:
                 while self._run is not None and not self._run.stop.is_set():
                     now = time.monotonic()
                     candidate = self._latest
-                    # A coarse clock can assign the same tick to an earlier
-                    # capture and the request. Equal timestamps prove nothing.
-                    if candidate is not None and (not fresh or candidate.started > barrier):
+                    if candidate is not None and (not fresh or (
+                            candidate.attempt > prior_attempt and candidate.started >= barrier)):
                         if (now - candidate.started) * 1000 <= max_age_ms:
                             frame = candidate
                         break

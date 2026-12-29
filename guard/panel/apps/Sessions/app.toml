@@ -1,0 +1,10 @@
+[application]
+name = "Sessions"
+version = "1.0.0"
+descriptions = "Show the active Guard account, IP and duration. Slide to disconnect."
+
+[author]
+name = "Timenti"
+
+[interaction]
+requires_user_input = true

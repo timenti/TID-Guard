@@ -81,7 +81,14 @@ function tabSnapshot() {
 }
 function saveActiveTab() {const tab=state.tabs.find(x=>x.id===state.activeTab);if(tab)Object.assign(tab,tabSnapshot());}
 function blankTab() {return {id:uuid(),view:'drives',volume:'builtin',generation:null,path:'',search:'',entries:[],total:0,selected:new Set(),anchor:null,focused:null,sort:state.sort,order:state.order,mode:state.mode,history:[{view:'drives',path:'',volume:'builtin',generation:null}],historyIndex:0,capacity:null,uploads:[],transferOffset:0,scroll:0,details:false};}
-function tabLabel(tab) {return tab.view==='files'?(tab.path?basename(tab.path):volumeName(tab.volume)):viewLabels[tab.view]||'Portable KVM';}
+function tabBase(tab) {return tab.view==='files'?(tab.path?basename(tab.path):volumeName(tab.volume)):viewLabels[tab.view]||'Portable KVM';}
+function tabLabel(tab) {
+  const title=tabBase(tab);
+  if(tab.view!=='files'||!tab.path||!state.tabs.some(other=>
+    other.view==='files'&&other.path&&other.volume!==tab.volume&&tabBase(other)===title))return title;
+  const source=tab.volume==='builtin'?'KVM':tab.volume==='sd'?'SD':volumeName(tab.volume);
+  return source+' · '+title;
+}
 function tabIcon(tab) {return tab.view==='files'?(tab.path?'folder':tab.volume==='sd'?'sd':'drive'):{drives:'drive',trash:'trash',transfers:'transfer',connections:'link',phone:'phone',windows:'computer',links:'link',settings:'settings'}[tab.view]||'folder';}
 function renderTabs() {
   saveActiveTab();const host=$('explorer-tabs');host.replaceChildren();
@@ -292,8 +299,8 @@ function hostName(){
 function renderWindowsStatus(){
   const online=livePC().length>0;
   $('windows-status').textContent=online?hostName():'Нет связи с ПК';
-  $('usb-hint').textContent=online?'Выберите диск или откройте все накопители.':'Проверьте питание, USB и запуск Portable KVM в Windows.';
-  $('windows-open').disabled=!online;$('usb-install').hidden=online;
+  $('usb-hint').textContent=online?'Выберите диск или откройте все накопители.':'Проверьте USB и запустите TID Host на подключённом ПК.';
+  $('windows-open').disabled=!online;$('usb-install').hidden=online||!state.owner;
   $('host-connect-button').hidden=!state.owner||online;
   $('windows-hosts').replaceChildren(...livePC().map(v=>{
     const button=actionButton(v.name,()=>openVolume(v.id),{iconName:'drive'});
@@ -1024,7 +1031,7 @@ async function renderDevices(fields,config) {
     const extra=el(old?'div':'details',undefined,'guide');
     if(!old)extra.append(el('summary','Диски и права'));
     if(kind==='windows'&&!old){
-      box.append(note('Нужен Microsoft Pluton на AMD. При привязке подтвердите запрос Windows, затем сверяйте код на KVM.'));
+      box.append(note('Нужен Microsoft Pluton на AMD. Подтвердите проверку Windows и сверьте код на KVM.'));
     }
     const grid=el('div',undefined,'access-grid');extra.append(grid);
     function checks(title,choices,defaults){
@@ -1071,7 +1078,7 @@ async function renderDevices(fields,config) {
     const card=el('article'),description=el('div',undefined,'device-description'),controls=el('div',undefined,'device-actions');
     const status=el('span',row.connected?(row.kind==='phone'?'Недавно активно':'В сети'):names[row.state],'device-status');
     if(row.connected)status.classList.add('online');
-    const mode=row.kind==='phone'?'S3':row.tpm_pinned?(row.ek_verified?'TPM подтверждён':'Проверьте TPM в Tid Drive'):row.state==='active'?'Подключите заново для проверки TPM':'Свайп на KVM';
+    const mode=row.kind==='usb'?'Диск по USB · Права на KVM':row.kind==='phone'?'S3':row.tpm_pinned?(row.ek_verified?(row.remembered?'Автоподключение · TPM':'TPM подтверждён'):'Проверьте TPM в Tid Drive'):row.state==='active'?'Подключите заново для проверки TPM':'Свайп на KVM';
     const title=el('div',undefined,'device-title');title.append(el('strong',row.name),status);
     description.append(title,note([mode,row.ip,row.last_seen?new Date(row.last_seen*1000).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):''].filter(Boolean).join(' · ')));
     const scope=el('details',undefined,'device-scope');
@@ -1088,7 +1095,7 @@ async function renderDevices(fields,config) {
       const act=(label,action)=>button(label,()=>{
         controls.replaceChildren(button('Отмена',paint),button(label+'?',async()=>{await call({action,id:row.id,version:row.version});await reload();}));
       });
-      if(state.owner&&['active','blocked'].includes(row.state))controls.append(button('Настроить',()=>editor(row.kind,row)));
+      if(state.owner&&row.kind!=='usb'&&['active','blocked'].includes(row.state))controls.append(button('Настроить',()=>editor(row.kind,row)));
       if(row.state==='active')controls.append(act('Заблокировать','block'));
       if(row.state==='blocked')controls.append(note('Возобновить на KVM'));
       controls.append(act('Отозвать','revoke'));
@@ -1247,6 +1254,14 @@ async function* droppedEntries(sources) {
 }
 async function* pickedEntries(files,folder) {for(const file of files)yield {type:'file',path:folder&&file.webkitRelativePath?file.webkitRelativePath:file.name,readFile:async()=>file};}
 function uploadTarget(destination,context=volumeContext(),tabId=state.activeTab) {return {tabId,volume:context.volume,generation:context.generation||null,path:destination};}
+function uploadedFolderCount(knownFolders,destination) {
+  // ensureDirectory records only checked paths, including implicit parents.
+  // Never count the destination, its ancestors, or a failed directory.
+  const prefix=destination?destination.normalize('NFC')+'/':'';
+  let count=0;
+  for(const path of knownFolders)if(path&&path.startsWith(prefix)&&path.length>prefix.length)count++;
+  return count;
+}
 async function enqueueEntries(entries,target,{note=null}={}) {
   if(state.uploading){message('Дождитесь текущей загрузки или приостановите её.');return;}
   const context={volume:target.volume,generation:target.generation};requireVolume(context,'upload');
@@ -1263,7 +1278,7 @@ async function enqueueEntries(entries,target,{note=null}={}) {
         if(entry.type==='error')throw entry.error;
         const relative=uploadRelativePath(entry.path),path=uploadRelativePath(joinPath(target.path,relative));currentPath=path;
         if(seen.has(relative))throw Error('В выбранных файлах повторяется этот путь. Вторая копия пропущена.');seen.add(relative);
-        if(entry.type==='directory'){updateUpload('Создаём папку «'+relative+'»');await ensureDirectory(path,knownFolders,context);report.directories++;}
+        if(entry.type==='directory'){updateUpload('Создаём папку «'+relative+'»');await ensureDirectory(path,knownFolders,context);}
         else{const file=await entry.readFile();stopRequested();await ensureFolders(path,knownFolders,context);$('pause-upload').disabled=false;if(await sendFile(file,path,context)!==false)report.files++;}
       }catch(error){
         if(state.paused||['paused','volume_changed','volume_unavailable','volume_read_only','connection_lost'].includes(error.code)||error.status===401)throw error;
@@ -1274,13 +1289,24 @@ async function enqueueEntries(entries,target,{note=null}={}) {
     }
   }catch(error){report.interrupted=state.paused?'Загрузка приостановлена. Необработанные файлы и папки остались на исходном устройстве.':error.message||'Загрузка прервалась.';if(currentPath&&!state.paused)report.failures.push({path:currentPath,message:report.interrupted});}
   finally{
+    report.directories=uploadedFolderCount(knownFolders,target.path);
     report.finished=true;state.uploading=false;state.queue=[];state.upload=null;state.uploadContext=null;state.uploadTarget=null;state.uploadController=null;
     $('file-input').disabled=false;$('folder-input').disabled=false;$('pause-upload').disabled=false;$('upload-strip').hidden=true;
     message(uploadSummary(report)+'.'+(report.interrupted?' '+report.interrupted:'')+(report.note?' '+report.note:'')+(report.failures.length?' Подробности — в разделе «Передачи».':''),!!report.failures.length||!!report.interrupted);
     await refresh().catch(error=>message(uploadSummary(report)+'. Список не обновлён: '+error.message,true));if(state.view==='transfers')renderTransfers();
   }
 }
-async function enqueueFiles(files,destination,{folder=false,context=volumeContext(),tabId=state.activeTab}={}) {if(!files.length)return;return enqueueEntries(pickedEntries(files,folder),uploadTarget(destination,context,tabId),{note:folder?'Браузер передал только файлы. Пустые папки не включены; их можно скопировать перетаскиванием папки целиком.':null});}
+async function enqueueFiles(files,destination,{folder=false,context=volumeContext(),tabId=state.activeTab}={}) {if(!files.length)return;
+  if(folder){
+    requireVolume(context,'upload');requireVolume(context,'mkdir');
+    // Validate the entire selection before creating anything. A missing relative
+    // path must never silently flatten a tree into the current directory.
+    for(const f of files){
+      const path=uploadRelativePath(f.webkitRelativePath);
+      if(!path.includes('/')||basename(path)!==uploadName(f.name))throw Error('Браузер не передал путь файла. Выберите папку повторно.');
+    }
+  }
+  return enqueueEntries(pickedEntries(files,folder),uploadTarget(destination,context,tabId),{note:folder?'Браузер передал только файлы. Пустые папки не включены; их можно скопировать перетаскиванием папки целиком.':null});}
 function receiveDrop(e,target) {
   e.preventDefault();e.stopPropagation();dragDepth=0;$('drop-overlay').hidden=true;clearTabHover();
   if(target.view!=='files'){message('Откройте папку назначения на нужном накопителе.',true);return;}
@@ -1290,12 +1316,12 @@ function receiveDrop(e,target) {
   const sources=captureDroppedItems(e.dataTransfer),destination=uploadTarget(target.path,{volume:target.volume,generation:target.generation},target.tabId);
   invoke(()=>enqueueEntries(droppedEntries(sources),destination));
 }
-async function pickFiles(folder=false) {
+async function pickFiles(folder=false, filesOnly=false) {
   if(state.view!=='files'&&state.view!=='transfers')return;
   if(state.uploading||folderPickerPending){message('Дождитесь текущей загрузки или выбора папки.');return;}
   const context=volumeContext();requireVolume(context,'upload');if(folder)requireVolume(context,'mkdir');
   const destination=state.view==='files'?state.path:'',tabId=state.activeTab;
-  if(folder&&typeof window.showDirectoryPicker==='function'){
+  if(folder&&!filesOnly&&typeof window.showDirectoryPicker==='function'){
     folderPickerPending=true;
     try{
       // Request the handle while this click still has user activation. Unlike
@@ -1345,7 +1371,10 @@ $('select-all').addEventListener('change',()=>{state.selected=$('select-all').ch
 $('more-files').addEventListener('click',()=>invoke(()=>loadEntries(true)));
 $('details-view-button').addEventListener('click',()=>setViewMode('details'));$('icons-view-button').addEventListener('click',()=>setViewMode('icons'));
 document.querySelectorAll('[data-sort]').forEach(b=>b.addEventListener('click',()=>invoke(()=>{const sort=b.dataset.sort,order=state.sort===sort&&state.order==='asc'?'desc':'asc';return setSort(sort,order);})));
-$('new-button').addEventListener('click',()=>showMenu([{label:'Папка',icon:'folder',disabled:!can('mkdir'),action:createFolder},{label:'Загрузить файлы',icon:'upload',disabled:!can('upload'),action:()=>pickFiles(false)},{label:'Загрузить папку',icon:'folder',disabled:!can('upload')||!can('mkdir'),action:()=>pickFiles(true)}],$('new-button').getBoundingClientRect(),$('new-button')));
+$('new-button').addEventListener('click',()=>showMenu([{label:'Папка',icon:'folder',disabled:!can('mkdir'),action:createFolder},{label:'Загрузить файлы',icon:'upload',disabled:!can('upload'),action:()=>pickFiles(false)},{label:'Загрузить папку',icon:'folder',disabled:!can('upload')||!can('mkdir'),action:()=>pickFiles(true)},
+  ...(typeof window.showDirectoryPicker==='function'&&'webkitdirectory' in $('folder-input')
+    ?[{label:'Файлы из папки',icon:'upload',disabled:!can('upload')||!can('mkdir'),action:()=>pickFiles(true,true)}]:[])
+],$('new-button').getBoundingClientRect(),$('new-button')));
 $('upload-button').addEventListener('click',()=>invoke(()=>pickFiles(false)));$('empty-upload').addEventListener('click',()=>invoke(()=>pickFiles(false)));$('transfers-upload').addEventListener('click',()=>invoke(()=>pickFiles(false)));
 $('sort-button').addEventListener('click',()=>showMenu([{caption:'Сортировать по'},...Object.entries({name:'Имени',mtime:'Дате изменения',type:'Типу',size:'Размеру'}).map(([sort,label])=>({label,icon:state.sort===sort?'check':'sort',active:state.sort===sort,action:()=>setSort(sort,state.order)})),'-',{label:'По возрастанию',icon:state.order==='asc'?'check':'up',active:state.order==='asc',action:()=>setSort(state.sort,'asc')},{label:'По убыванию',icon:state.order==='desc'?'check':'down',active:state.order==='desc',action:()=>setSort(state.sort,'desc')}],$('sort-button').getBoundingClientRect(),$('sort-button')));
 $('view-button').addEventListener('click',()=>showMenu([{label:'Таблица',icon:'list',active:state.mode==='details',action:()=>setViewMode('details')},{label:'Крупные значки',icon:'grid',active:state.mode==='icons',action:()=>setViewMode('icons')}],$('view-button').getBoundingClientRect(),$('view-button')));

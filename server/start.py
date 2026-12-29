@@ -30,6 +30,8 @@ VIEW = HEALTH | {"screenshot", "observe", "observe_start", "observe_stop"}
 DESKTOP = VIEW | {"click_mouse", "move_mouse", "press_keys", "type_text", "scroll_mouse",
                   "hid_key_sequence", "windows_show_windows", "windows_open_run"}
 WINDOWS_READ = {"pc_status", "windows_job_prepare", "windows_job_result", "windows_job_screenshot"}
+PC_UNLOCK = {"pc_status", "pc_unlock", "pc_unlock_result"}
+MONITOR_CONTROL = {"monitor_list", "monitor_select"}
 PROFILES = {"health": HEALTH, "view": VIEW, "desktop": DESKTOP}
 FILES = {"file_list", "file_read", "file_read_chunk", "file_write", "file_assemble",
          "file_archive", "file_restore"}
@@ -185,6 +187,8 @@ def command(executable, tunnel, address):
     if not re.fullmatch(r"tunnel_[a-zA-Z0-9_-]{8,128}", tunnel):
         raise ValueError("Invalid tunnel ID")
     return [str(executable), "run", "--control-plane.tunnel-id", tunnel,
+            # Bound how long an empty poll from a previous process can remain pending.
+            "--control-plane.poll-timeout", "5s",
             "--health.listen-addr", "127.0.0.1:0", "--admin-ui.enabled=false",
             "--mcp.oauth-discovery", "disabled", "--log.format", "json", "--log.level", "warn",
             "--mcp.server-url", "url=http://localhost/api/mcp,channel=main,unix-socket=" + address,
@@ -195,6 +199,8 @@ def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=PROFILES, default="health")
     parser.add_argument("--windows-read", action="store_true", help="Read paired Windows console and display reports")
+    parser.add_argument("--pc-unlock", action="store_true", help="Enable the local V5 PC unlock command")
+    parser.add_argument("--monitor-control", action="store_true", help="Allow desktop agents to choose a TID Host display")
     parser.add_argument("--files", action="store_true", help="Enable private transfer directory")
     parser.add_argument("--usb-interface", metavar="usb0", help="Enable USB transfer tickets with --files")
     parser.add_argument("--hid", action="store_true", help="Enable the local HID module with desktop")
@@ -224,6 +230,16 @@ def run():
         if core.windows_read.fetch({"kind": "ping"}) != {"ready": True}:
             parser.error("Start the matching TID Guard Windows reader first")
         allowed = allowed | WINDOWS_READ
+    if args.pc_unlock:
+        if args.profile != "desktop" or not args.hid:
+            parser.error("--pc-unlock requires --profile desktop and --hid")
+        allowed = allowed | PC_UNLOCK
+    if args.monitor_control:
+        if args.profile != "desktop":
+            parser.error("--monitor-control requires the desktop profile")
+        if core.windows_read.monitor_call("ping", {}) != {"ready": True}:
+            parser.error("Enable TID_MONITOR_CONTROL in Guard first")
+        allowed = allowed | MONITOR_CONTROL
     if args.usb_interface and not args.files:
         parser.error("--usb-interface requires --files")
     if args.usb_interface:

@@ -1,0 +1,110 @@
+"""Common data-only delta. No site values are written to the common artifact.
+The trust root and the exact code-only scope are local to the updater.
+"""
+import io,ipaddress,zipfile,hashlib,json,re
+from pathlib import Path
+KEYS=frozenset("""
+guard/exchange/app.js guard/exchange/index.html guard/guard_auth.py guard/guest_policy.py guard/web/assets/guard.css
+mcp/mcp-extra.py mcp/monitor_view.py mcp/nanokvm_control.py mcp/nanokvm_hid_reset.py mcp/nanokvm_transfer.py
+mcp/rotate-transfers-v1.py mcp/windows_read.py panel/apps/Guard/editor.py panel/apps/Guard/hardware.py
+panel/wifi_check.py panel/preferences.py panel/home_loop.py portable/base-deps.json storage/exchange_usb_guard.py storage/web/app.js
+storage/windows/Build-StorageApp.ps1 storage/windows/HostBridge.cs storage/windows/Install-PortableKVM.ps1
+storage/windows/PortableKVM.Common.ps1 storage/windows/PortableKVM.Mount.ps1 storage/windows/Start-PortableKVM.ps1
+storage/windows/StorageApp.cs storage/windows/Uninstall-PortableKVM.ps1
+""".split())
+TRANSFER='mcp/nanokvm_transfer.py'
+ORIGINS={
+'storage/windows/StorageApp.cs':(b'AllowedOrigin = "https://',6),
+'storage/windows/Start-PortableKVM.ps1':(b"'storage_origin' 'https://",2),
+'storage/windows/Install-PortableKVM.ps1':(b"storage_origin = 'https://",1)}
+SITE=b'storage.example.test'
+LOCAL=b'@@TID_LEGACY_USB_IPV4@@'
+KEY=b'TID-Guard / board programme delta / schema 1\0'
+def require(a,why):
+    if not a:raise ValueError(why)
+def digest(b):return hashlib.sha256(b).hexdigest()
+def encode(v):return json.dumps(v,sort_keys=True,separators=(',',':')).encode('ascii')
+def packed(rows):
+    out=io.BytesIO()
+    with zipfile.ZipFile(out,'w') as z:
+        for path,body in sorted(rows.items()):
+            zi=zipfile.ZipInfo(path,(2026,1,1,0,0,0));zi.create_system=3;zi.external_attr=0o100600<<16
+            # Reproducible across the release host and CI, independent of zlib.
+            z.writestr(zi,body,compress_type=zipfile.ZIP_STORED)
+    return out.getvalue()
+def normalize(k,b):
+    if k==TRANSFER:
+        exp=rb'(?m)^USB_ADDRESS = "([0-9.]+)"\r?\nUSB_SUBNET = ipaddress\.ip_network\("([0-9./]+)"\)$'
+        hits=list(re.finditer(exp,b))
+        require(len(hits)==1,'unsupported USB deployment')
+        m=hits[0];addr=ipaddress.IPv4Address(m[1].decode())
+        net=ipaddress.IPv4Network(m[2].decode())
+        require(net.prefixlen==24 and addr in net and addr not in (net.network_address,net.broadcast_address)
+                and any(addr in ipaddress.ip_network(cidr) for cidr in ('10.0.0.0/8','192.168.0.0/16','172.16.0.0/12')),'USB profile')
+        return b[:m.start()]+LOCAL+b[m.end():],m[0]
+    if k in ORIGINS:
+        anchor,expected=ORIGINS[k]
+        seen=re.findall(re.escape(anchor)+rb'([a-z0-9.-]{3,253})["\x27]',b)
+        require(len(seen)==1 and seen[0].count(b'.')>=1 and seen[0]!=SITE,'local storage profile')
+        host=seen[0]
+        require(all(re.fullmatch(rb'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',label) for label in host.split(b'.')) and b.count(host)==expected,'origin consistency')
+        return b.replace(host,SITE),host
+    return b,None
+def compile_common(before,after,build):
+    require(set(after)==KEYS,'scope')
+    rows={}; old={};new={}
+    for k in sorted(KEYS):
+        lhs,v=normalize(k,before[k]);rhs,w=normalize(k,after[k])
+        require(v==w,'deployment must not change')
+        old[k]=digest(lhs);new[k]=digest(rhs)
+        rows['program/'+k]=rhs
+    rows['manifest.json']=encode(dict(product='TID-Guard',schema=1,build=build,before=old,after=new))
+    return packed(rows)
+def for_device(raw,build,inventory,read):
+    """For verified artifacts only. Also used offline by the release builder."""
+    require(len(raw)<=4*1024*1024 and inventory['schema']==1 and not inventory['links'],'layout')
+    data={};sites=set()
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        expected={'program/'+k for k in KEYS}|{'manifest.json'}
+        require(len(z.namelist())==len(expected) and set(z.namelist())==expected,'unexpected archive entries')
+        require(all(0<x.file_size<=1048576 for x in z.infolist()) and sum(x.file_size for x in z.infolist())<8*1024*1024,'sizes')
+        m=json.loads(z.read('manifest.json'))
+        require(set(m)=={'product','schema','build','before','after'} and m['schema']==1 and m['product']=='TID-Guard' and m['build']==build,'release')
+        require(set(m['before'])==set(m['after'])==KEYS,'scope')
+        for k in sorted(KEYS):
+            orig=read(k); entry=inventory['files'][k]
+            require(entry[:2]==[digest(orig),len(orig)] and entry[2] in (0o400,0o600,0o644,0o755) and entry[3:]==[0,0,1],'inventory drift '+k)
+            old,local=normalize(k,orig)
+            require(digest(old)==m['before'][k],'unsupported program '+k)
+            new=z.read('program/'+k)
+            require(digest(new)==m['after'][k],'payload')
+            if k in ORIGINS:
+                sites.add(local)
+                require(new.count(SITE)==ORIGINS[k][1],'unresolved origin')
+                new=new.replace(SITE,local)
+            if k==TRANSFER:
+                require(new.count(LOCAL)==1,'unresolved address')
+                new=new.replace(LOCAL,local)
+            require(LOCAL not in new and b'.example.test' not in new,'placeholder')
+            if k.endswith('.py'):compile(new,k,'exec')
+            data[k]=new
+    require(len(sites)==1,'inconsistent local origins')
+    for n,h in json.loads(data['portable/base-deps.json']).items():
+        name='panel/'+n
+        require(name in inventory['files'] and (digest(data[name]) if name in data else inventory['files'][name][0])==h,'panel dependency')
+    return data
+def verified(raw,signature,pinned_public_key,build,inventory,read):
+    # The verifying key belongs to the existing installation, never to the downloaded ZIP.
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    require(len(raw)<=4*1024*1024,'archive size')
+    Ed25519PublicKey.from_public_bytes(pinned_public_key).verify(signature,KEY+raw)
+    return for_device(raw,build,inventory,read)
+def specialize(data,inventory,template,collector,tag):
+    """Private transaction bound to this installation. Only trusted, local updater code is executable."""
+    require(set(data)==KEYS and template.count(b'PRODUCT_PLAN=None')==1,'updater template')
+    plan=dict(schema=1,tag=tag,base=inventory,targets={k:digest(v) for k,v in data.items()})
+    raw=encode(plan)
+    transaction=template.replace(b'PRODUCT_PLAN=None',b'PRODUCT_PLAN='+repr(digest(raw)).encode())
+    bundle={'__main__.py':b'from transaction import main\nmain()\n','inventory.py':collector,'transaction.py':transaction,'plan.json':raw}
+    bundle.update({'payload/'+n:v for n,v in data.items()})
+    return packed(bundle)

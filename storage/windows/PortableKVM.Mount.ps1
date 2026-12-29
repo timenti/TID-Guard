@@ -40,6 +40,12 @@ function Get-KvmMountPlan($Profile) {
         $device = $devices[0]
         Assert-KvmBundle $device
         $namespace = ([string](Get-KvmProperty $device.s3 'prefix' $device.label)).TrimEnd('/')
+        if (Get-KvmProperty $device.s3 'usb_id') {
+            if ($device.s3.endpoint -cne (Get-KvmUsbEndpoint $device) -or $device.s3.usb_id -cnotmatch '^[a-f0-9]{32}$') { throw 'Incorrect USB drive profile.' }
+            # A trailing slash selects the directory directly. rclone otherwise
+            # probes a same-named object first and may reject the mount as a file.
+            return @{remote=('device_' + (Get-KvmStableId ([string]$device.device_id)) + ':kvm/Portable KVM/KVM/'); read_only=$false; mode='usb'}
+        }
         if ([string]$device.label -ceq 'Portable KVM' -and $namespace -ceq 'Portable KVM') {
             # rclone 1.76 combine.Object.Update does not rebase its source
             # path before S3 multipart updates. Direct mounting preserves
@@ -74,7 +80,21 @@ function Start-KvmMount([string]$Root, $Profile) {
         '--rc', '--rc-addr', ('127.0.0.1:' + [int]$Profile.rc.port), '--no-console'
     )
     if ($plan.read_only) { $arguments += '--read-only' }
-    return (Start-KvmProcess $executable $arguments (Get-KvmMountEnvironment $Profile))
+    $envMap = Get-KvmMountEnvironment $Profile
+    if ($plan.mode -eq 'usb') {
+        $dev = @($Profile.devices | Where-Object { Get-KvmProperty $_ 's3' })[0]
+        if (!(Get-KvmUsbAdapter $dev.host)) { throw 'USB disconnected.' }
+        $pem = Join-Path $Root 'runtime\usb-server.pem'
+        $der = [Convert]::FromBase64String($dev.usb_drive.certificate)
+        $content = [Convert]::ToBase64String($der,[Base64FormattingOptions]::InsertLineBreaks)
+        [IO.File]::WriteAllLines($pem,[string[]]@('-----BEGIN CERTIFICATE-----',$content,'-----END CERTIFICATE-----'),[Text.Encoding]::ASCII)
+        $envMap['NO_PROXY'] = '*'
+        $envMap['HTTPS_PROXY'] = ''
+        $envMap['HTTP_PROXY'] = ''
+        $arguments[[array]::IndexOf($arguments,'--cache-dir')+1] = Join-Path $Root ('cache\usb-' + $dev.s3.usb_id)
+        $arguments += @('--ca-cert',$pem,'--bind',[string]$dev.host.usb_host_ipv4)
+    }
+    return (Start-KvmProcess $executable $arguments $envMap)
 }
 
 function Start-KvmHostBridge([string]$Root, $Device) {

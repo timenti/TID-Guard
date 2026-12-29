@@ -27,8 +27,12 @@ test "$answer" = TID || exit 1
 umask 022
 mkdir "$app"
 trap 'echo "Installation interrupted. See docs/SETUP.md."' EXIT
-for module in start atx approve_iso mcp_extra windows_read nanokvm_control nanokvm_hid nanokvm_hid_reset nanokvm_media nanokvm_observer nanokvm_observer_capture nanokvm_transfer; do
+for module in start atx approve_iso mcp_extra monitor_view tid_host_media windows_read pc_access_v5 pc_screen_v5 pc_console_v5 pc_panel_v5 pc_unlock_v5 pc_binding_v5 nanokvm_control nanokvm_hid nanokvm_hid_reset nanokvm_media nanokvm_observer nanokvm_observer_capture nanokvm_transfer nanokvm_pc_hid_backend nanokvm_windows_jobs nanokvm_pc_access rotate-transfers-v1; do
     install -m 0644 "server/$module.py" "$app/$module.py"
+done
+install -d -m 0755 "$app/windows-jobs"
+for asset in archive monitors recovery runner; do
+    install -m 0644 "server/windows-jobs/$asset.ps1" "$app/windows-jobs/$asset.ps1"
 done
 install -m 0755 tid "$app/tid"
 useradd --system --user-group --home-dir "$home" --no-create-home --shell /usr/sbin/nologin tid-guard

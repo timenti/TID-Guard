@@ -234,6 +234,10 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(data,dict): fail('invalid_body','Ожидался объект JSON')
         return data
 
+    def _lcd_ref(self):
+        ref=self.headers.get('X-Tid-Lcd-Ref','') if self.app.guard_id else ''
+        return ref if re.fullmatch('[a-f0-9]{32}',ref) else ''
+
     def _lcd_user(self):
         from urllib.parse import unquote
         if self.app.guard_id:
@@ -270,7 +274,8 @@ class Handler(BaseHTTPRequestHandler):
             self._headers(206 if partial else 200,'application/octet-stream',stop-start,extra)
             if self.command!='HEAD':
                 self.app.devices.activity.pump(self,first,stream,getattr(self,'lcd_root','KVM')+'/'+str(info.get('path') or info['name']),
-                                               stop-start,'Общая ссылка' if token is not None else self._lcd_user())
+                                               stop-start,'Общая ссылка' if token is not None else self._lcd_user(),
+                                               lcd_ref='' if token is not None else self._lcd_ref())
         finally: stream.close()
 
     def do_GET(self): self._dispatch()
@@ -459,7 +464,7 @@ class Handler(BaseHTTPRequestHandler):
                 if self.headers.get_content_type()!='application/octet-stream': fail('invalid_body','Ожидались байты файла')
                 value=store.append(actor,match[1],int(query['offset'][0]),self.rfile,count)
                 self.app.devices.activity.update(match[1],self._lcd_user(),self.lcd_root+'/'+str(value.get('path') or value.get('name') or 'Файл'),
-                                                 True,value.get('offset',0),value.get('size'))
+                                                 True,value.get('offset',0),value.get('size'),lcd_ref=self._lcd_ref())
                 self._json(200,{'ok':True,'upload':upload_result(value)}); return
             if self.command=='POST':
                 if path=='/api/windows/bundle':

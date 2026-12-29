@@ -49,6 +49,22 @@ def owner_profile(client,display,touch,nav,ui):
     directory(SimpleNamespace(client=client),display,touch,nav,ui,'owner')
 
 
+def open_profile(client,sid,display,touch,nav,ui):
+    try:s,_=read_session(client,sid)
+    except (OSError,ValueError,TypeError,KeyError,ApprovalError):s=None
+    if not s or s['id']!=sid or s.get('visit'):
+        ui.feedback(display,'Сеанс недоступен',(),seconds=.8)
+        return
+    if s['role']=='owner':
+        owner_profile(client,display,touch,nav,ui)
+    elif s.get('account_id'):
+        from pathlib import Path
+        import runpy
+        guest=runpy.run_path(str(Path(__file__).resolve().parents[1]/'Guests/main.py'))
+        peer=guest['Panel']()
+        try:guest['account_menu'](peer,ui,touch,display,nav,s['account_id'])
+        finally:peer.close()
+
 def _sessions(nav,client,display,touch,ui,*,guard=False):
     from touch_ui import choose_row,confirm
     positions={}
@@ -77,7 +93,7 @@ def _sessions(nav,client,display,touch,ui,*,guard=False):
         if action=='all':
             if confirm(nav,display,touch,ui,'Завершить все сеансы?','Включая сеанс владельца'):
                 reply=client._rpc({'op':'disconnect_all','snapshot':first['snapshot']})
-                if not reply.get('ok'):display.show(ui.notice('Список изменился',()));time.sleep(.8)
+                if not reply.get('ok'):ui.feedback(display,'Список изменился',(),seconds=.8)
             continue
         target=next((p for p in people if p['id']==action),None)
         if not target:continue
@@ -92,15 +108,7 @@ def _sessions(nav,client,display,touch,ui,*,guard=False):
             act=choose_row(nav,display,touch,ui,title,rows,refresh=3)
             if act=='back':break
             if act=='account':
-                if s['role']=='owner':
-                    owner_profile(client,display,touch,nav,ui)
-                elif s.get('account_id'):
-                    from pathlib import Path
-                    import runpy
-                    guest=runpy.run_path(str(Path(__file__).resolve().parents[1]/'Guests/main.py'))
-                    peer=guest['Panel']()
-                    try:guest['account_menu'](peer,ui,touch,display,nav,s['account_id'])
-                    finally:peer.close()
+                open_profile(client,s['id'],display,touch,nav,ui)
             if act=='end' and confirm(nav,display,touch,ui,'Отключить сеанс?',title):
                 current,_=read_session(client,s['id'])
                 if identity(current)==identity(s):client._rpc({'op':'disconnect','id':s['id']})
@@ -163,7 +171,6 @@ def _review(nav,request,client,display,touch,ui):
                 check()
                 client.decide(request,mode)
                 ok=mode=='approve'
-                display.show(ui.notice('Подтверждено' if ok else 'Отклонено',('Продолжите в браузере.',)))
-                time.sleep(1.15)
+                ui.feedback(display,'Подтверждено' if ok else 'Отклонено',('Продолжите в браузере.',),seconds=1.15)
                 return 'APPROVED' if ok else 'REJECTED'
             continue

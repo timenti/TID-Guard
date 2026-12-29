@@ -1,7 +1,8 @@
 ﻿[CmdletBinding(SupportsShouldProcess)]
 param(
     [string]$BundlePath = (Join-Path $PSScriptRoot 'Windows-connection.json'),
-    [string]$MonitorTokenFile = (Join-Path $PSScriptRoot 'monitor-pairing.token')
+    [string]$MonitorTokenFile = (Join-Path $PSScriptRoot 'monitor-pairing.token'),
+    [scriptblock]$ShowCode
 )
 $ErrorActionPreference = 'Stop'
 if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Remote-Drive.ps1')) {
@@ -83,7 +84,7 @@ if (!$task -and (!(Test-Path -LiteralPath $MonitorTokenFile -PathType Leaf) -or
     throw 'Рядом с профилем нужен файл monitor-pairing.token этой NanoKVM.'
 }
 if (!$PSCmdlet.ShouldProcess($env:COMPUTERNAME, 'Настроить выбранные диски и мониторы NanoKVM')) { return }
-& (Join-Path $storage 'Install-PortableKVM.ps1') -BundlePath $BundlePath -WithMonitors -MonitorTokenFile $MonitorTokenFile
+& (Join-Path $storage 'Install-PortableKVM.ps1') -BundlePath $BundlePath -WithMonitors -MonitorTokenFile $MonitorTokenFile -ShowCode $ShowCode
 if (!(Test-Path -LiteralPath (Join-Path (Get-KvmRoot) 'profile.dpapi'))) { throw 'Профиль Storage не установлен.' }
 Wait-PortableReady
 & (Join-Path $PSScriptRoot 'Choose-HDMI.ps1') -OnlyIfNeeded

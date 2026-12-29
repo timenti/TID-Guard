@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [ipaddress]$ListenAddress,
     [ipaddress]$KvmAddress,
@@ -33,6 +33,14 @@ public static class NanoMonitorMouse {
     [DllImport("user32.dll", SetLastError = true)]
     static extern bool SetCursorPos(int x, int y);
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct Point { public int x, y; }
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")]
+    static extern int GetSystemMetrics(int index);
+    public static string PositionFailure { get; private set; }
+
     static int held;
 
     static int Map(int origin, int size, int normalized) {
@@ -60,8 +68,41 @@ public static class NanoMonitorMouse {
 
     public static void Release() { SetButtons(0); }
 
-    public static void Report(int left, int top, int width, int height, int x, int y, int buttons, int scrollX, int scrollY) {
-        if (!SetCursorPos(Map(left, width, x), Map(top, height, y))) {
+    // SendInput addresses the entire virtual desktop, including negative origins.
+    // Aim at the centre of the pixel's interval, including on rotated displays.
+    static int Axis(int pixel, int origin, int size) {
+        long offset = (long)pixel - origin;
+        if (size <= 0 || size > 65536 || offset < 0 || offset >= size)
+            throw new System.ArgumentOutOfRangeException("pixel");
+        return (int)((offset * 65536 + 32768) / size);
+    }
+
+    static bool MoveOnce(int x, int y) {
+        int dx = Axis(x, GetSystemMetrics(76), GetSystemMetrics(78));
+        int dy = Axis(y, GetSystemMetrics(77), GetSystemMetrics(79));
+        // MOVE | VIRTUALDESK | ABSOLUTE. No buttons, no fallback on rejection.
+        var input = new Input { mouse = new MouseInput { dx = dx, dy = dy, flags = 0xC001 } };
+        return SendInput(1, new[] { input }, Marshal.SizeOf(typeof(Input))) == 1;
+    }
+
+    public static void Report(int left, int top, int width, int height, int x, int y, int buttons, int scrollX, int scrollY, bool verify) {
+        PositionFailure = null;
+        int targetX = Map(left, width, x), targetY = Map(top, height, y);
+        Point actual;
+        bool move = held == 0 && buttons == 0 && scrollX == 0 && scrollY == 0;
+        bool positioned = move ? MoveOnce(targetX, targetY) : SetCursorPos(targetX, targetY);
+        if (!positioned)
+            PositionFailure = Marshal.GetLastWin32Error() == 5 ? "position-denied" : "position-failed";
+        else if (verify || move) {
+            // Read only. Windows can queue the move behind other input.
+            for (int attempt = 0; ; attempt++) {
+                if (!GetCursorPos(out actual)) { PositionFailure = "position-unverified"; break; }
+                if (actual.x == targetX && actual.y == targetY) break;
+                if (attempt == 4) { PositionFailure = "position-changed"; break; }
+                System.Threading.Thread.Sleep(4);
+            }
+        }
+        if (PositionFailure != null) {
             Release();
             throw new System.InvalidOperationException("Windows rejected cursor positioning");
         }
@@ -75,7 +116,10 @@ public static class NanoMonitorMouse {
                Map(-1920, 1920, 65535) == -1 &&
                Map(0, 1920, 65535) == 1919 &&
                Map(1920, 2560, 0) == 1920 &&
-               Map(-1080, 1080, 65535) == -1;
+               Map(-1080, 1080, 65535) == -1 &&
+               Axis(-1080, -1080, 3000) * 3000 / 65536 == 0 &&
+               Axis(1919, -1080, 3000) * 3000 / 65536 == 2999 &&
+               Axis(0, -441, 1920) * 1920 / 65536 == 441;
     }
 }
 '@
@@ -92,13 +136,37 @@ $script:inventoryRevision = [guid]::NewGuid().ToString('N')
 
 . (Join-Path $PSScriptRoot 'MonitorInventory.ps1')
 
-function Update-ProjectionInventory {
+$script:selectionPath=Join-Path $PSScriptRoot 'TID-Selection.json'
+$script:hostId=''
+$script:limited=$false
+function Get-TidScreens {
+    $screens=@([Windows.Forms.Screen]::AllScreens)
+    if (!$script:limited) {return $screens}
+    foreach($screen in $screens) {
+        foreach ($entry in $script:inventory.Entries) {
+            if ($entry.Bounds.Equals($screen.Bounds)) {$screen;break}
+        }
+    }
+}
+$script:mirrorFailure=''
+function Update-ProjectionInventory([string]$RequestedDisplay='') {
     $layout = [NanoKvmDisplayLayout]::Read()
     $displays = @([NanoKvmDisplayLayout]::Screens($layout))
     $preferred = Get-KvmPreferredPath $OutputDevicePath
+    $pref=$null
+    $script:limited=[IO.File]::Exists($script:selectionPath)
+    $script:hostId=''
+    if ($script:limited) {
+        try {
+            $pref=[IO.File]::ReadAllText($script:selectionPath) | ConvertFrom-Json -ErrorAction Stop
+            if ($pref.schema -ne 1 -or $pref.monitors -isnot [array]) {throw 'Bad monitor preferences'}
+            if ($pref.PSObject.Properties['host_id'] -and $pref.host_id -cmatch '^[a-f0-9]{32}$') {$script:hostId=$pref.host_id}
+        } catch {$pref=@{monitors=@()}}
+    }
+    $mirror=$pref -and $pref.mirror -eq $true
     $clone = Get-KvmVerifiedClone $displays $preferred
     $key = if ($clone) { $clone.Key } else { '' }
-    if ($clone) {
+    if ($clone -or $mirror) {
         if ([TidConsole]::State() -ne 'unlocked') {return}
         $setupLock=$null
         if ([Threading.Mutex]::TryOpenExisting('Local\TID-Startup-Display',[ref]$setupLock)) {
@@ -107,7 +175,7 @@ function Update-ProjectionInventory {
             return
         }
     }
-    if (Test-KvmExtendOnce $script:cloneCheck $key $script:plugClock.ElapsedMilliseconds) {
+    if (!$mirror -and (Test-KvmExtendOnce $script:cloneCheck $key $script:plugClock.ElapsedMilliseconds)) {
         if (Get-NetIPAddress -IPAddress $ListenAddress.IPAddressToString -AddressState Preferred -ErrorAction SilentlyContinue) {
             # Use only the current hardware, never restore an old PC's saved layout.
             try {
@@ -119,6 +187,11 @@ function Update-ProjectionInventory {
                 [NanoKvmDisplayLayout]::KeepStartupMirror=([IO.File]::Exists($startup) -and
                     [IO.File]::ReadAllText($startup).Trim() -eq $clone.Output)
                 [NanoKvmDisplayLayout]::VerifiedOutput=$clone.Output
+                if ([NanoKvmDisplayLayout]::KeepStartupMirror -and ![NanoKvmDisplayLayout]::MirrorsPrimary($latest)) {
+                    $primary=@($latest|Where-Object {$_.IsPrimary -and $_.DevicePath -ne $clone.Output})
+                    if ($primary.Count -ne 1) {throw 'No primary display'}
+                    $null=[NanoKvmDisplayLayout]::Mirror($clone.Output,$primary[0].DevicePath)
+                }
                 & (Join-Path $PSScriptRoot 'NanoKVM-DisplayTopology.ps1') -Action Extend -SnapshotPath $fresh
             } catch { Write-Warning 'Windows kept the HDMI clone. Direct HDMI remains available.' }
             finally { [NanoKvmDisplayLayout]::VerifiedOutput=$null; [NanoKvmDisplayLayout]::KeepStartupMirror=$false }
@@ -126,14 +199,63 @@ function Update-ProjectionInventory {
             $displays = @([NanoKvmDisplayLayout]::Screens($layout))
         } else { $script:cloneCheck.key = '' }
     }
-    $inventory = Get-NanoKvmInventory $layout $displays ([Windows.Forms.Screen]::AllScreens) $preferred
+    $currentMode=$null
+    if ($mirror) {
+        $script:cloneCheck.key=''
+        $physical=Get-NanoKvmInventory $layout $displays ([Windows.Forms.Screen]::AllScreens) $preferred -Physical
+        $output=@($physical.Entries|Where-Object Hdmi)
+        $available=@($physical.Entries|Where-Object {!$_.Hdmi -and !$_.Identity.Contains('|') -and (Get-TidDisplayId $_.Identity) -in $pref.monitors})
+        $current=$available|Where-Object Mirrored|Select-Object -First 1
+        $target=$current
+        if ($RequestedDisplay) {
+            $target=$available|Where-Object Identity -eq $RequestedDisplay|Select-Object -First 1
+            if (!$target) {throw 'Display changed'}
+        } elseif (!$target) {
+            $target=$available|Where-Object {$_.Bounds.X -eq 0 -and $_.Bounds.Y -eq 0}|Select-Object -First 1
+            if (!$target -and $available.Count) {$target=$available[0]}
+        }
+        if ($target -and !$target.Mirrored -and $output.Count -eq 1) {
+            $attempt=$output[0].Identity+'|'+$target.Identity+'|'+$key
+            if (($RequestedDisplay -or $attempt -ne $script:mirrorFailure) -and
+                (Get-NetIPAddress -IPAddress $ListenAddress.IPAddressToString -AddressState Preferred -ErrorAction SilentlyContinue)) {
+                [NanoMonitorMouse]::Release()
+                if ($script:projection) { $script:projection.Dispose(); $script:projection=$null }
+                try {
+                    $null=[NanoKvmDisplayLayout]::Mirror($output[0].Identity,$target.Identity)
+                    $current=$target
+                    $script:mirrorFailure=''
+                } catch {
+                    $script:mirrorFailure=$attempt
+                    if ($RequestedDisplay) {throw}
+                }
+            }
+        } elseif ($current) { $script:mirrorFailure='' }
+        $inventory=[pscustomobject]@{Entries=@();Reason='hdmi_unidentified'}
+        if ($current) {
+            foreach ($item in $available) {
+                $item.Id=1+$inventory.Entries.Count
+                if ($item.Identity -eq $current.Identity) { $currentMode=$item.Id }
+                $inventory.Entries+=$item
+            }
+            $inventory.Reason='mirrored'
+        }
+    } else {
+        $script:mirrorFailure=''
+        $inventory = Get-NanoKvmInventory $layout $displays ([Windows.Forms.Screen]::AllScreens) $preferred
+        if ($pref) {$inventory=Select-TidDisplays $inventory $pref}
+    }
     $signature = ConvertTo-Json -Compress -Depth 6 $inventory
+    if ($mirror) {
+        # A different clone source is a mode change, not a new list of monitors.
+        $signature='mirror:'+(ConvertTo-Json -Compress -Depth 6 -InputObject @($inventory.Entries|Select-Object Id,Name,Identity,Bounds,Rotation) -ErrorAction Stop)
+        $script:monitorMode=$currentMode
+    }
     if ($signature -eq $script:inventorySignature) { return }
     [NanoMonitorMouse]::Release()
     if ($script:projection) { $script:projection.Dispose(); $script:projection = $null }
     $script:inventory = $inventory
     $script:projectionBounds = @{}
-    $script:monitorMode = $null
+    $script:monitorMode = $currentMode
     $script:inventoryRevision = [guid]::NewGuid().ToString('N')
     $script:inventorySignature = $signature
     foreach ($entry in $inventory.Entries) {
@@ -148,23 +270,43 @@ function Get-ProjectionReport {
             @{ id=$entry.Id; name=$entry.Name.Substring(0,[Math]::Min(120,$entry.Name.Length)); hdmi=$entry.Hdmi }
         }
     )
-    return @{mode=$script:monitorMode; revision=$script:inventoryRevision; monitors=$outputs; reason=$script:inventory.Reason}
+    $report = @{mode=$script:monitorMode; revision=$script:inventoryRevision; monitors=$outputs; reason=$script:inventory.Reason}
+    if ($report.reason -eq 'mirrored') {
+        $active = $script:inventory.Entries | Where-Object Id -eq $script:monitorMode | Select-Object -First 1
+        $report.rotation = [int]$active.Rotation
+    } elseif ($report.reason -eq 'ready' -and $script:monitorMode) {
+        $active = $script:inventory.Entries | Where-Object Id -eq $script:monitorMode | Select-Object -First 1
+        $hdmi = $script:inventory.Entries | Where-Object Hdmi | Select-Object -First 1
+        if ($active -and !$active.Hdmi -and $hdmi -and
+            ($active.Bounds.Width * $hdmi.Bounds.Height -ne $active.Bounds.Height * $hdmi.Bounds.Width)) {
+            $report.projection = @($active.Bounds.Width, $active.Bounds.Height)
+        }
+    }
+    return $report
 }
 
 function Initialize-Projection {
     $topology = Join-Path $PSScriptRoot 'NanoKVM-DisplayTopology.ps1'
-    & $topology -Action List | Out-Null
+    & $topology -Action LoadTypes
     Add-Type -Path (Join-Path $PSScriptRoot 'NanoKVM-Projector.cs') -ReferencedAssemblies System.Windows.Forms.dll,System.Drawing.dll
-    Update-ProjectionInventory
+    # The driver may still be enumerating targets at logon. Keep the existing
+    # inventory loop alive, without replaying a display change on failure.
+    try { Update-ProjectionInventory }
+    catch { Write-Warning 'Display inventory unavailable at logon. Waiting for the next inventory refresh.' }
 }
 
 function Invoke-TopologyMode([int]$Mode, [string]$Revision) {
+    if ([TidConsole]::State() -ne 'unlocked') {throw 'Console unavailable'}
     Update-ProjectionInventory
     if ($Revision -and $Revision -cne $script:inventoryRevision) { return Get-ProjectionReport }
     $entry = $script:inventory.Entries | Where-Object Id -eq $Mode | Select-Object -First 1
     if (!$entry) { return Get-ProjectionReport }
     if ($Mode -eq $script:monitorMode) { return Get-ProjectionReport }
     [NanoMonitorMouse]::Release()
+    if ($script:inventory.Reason -eq 'mirrored') {
+        Update-ProjectionInventory $entry.Identity
+        return Get-ProjectionReport
+    }
     if ($entry.Hdmi) {
         if ($script:projection) { $script:projection.Hide() }
     } else {
@@ -183,18 +325,36 @@ function Find-Monitor($Screens, [int]$Id) {
     $Screens | Where-Object { $_.DeviceName -match ('DISPLAY{0}$' -f $Id) } | Select-Object -First 1
 }
 
-function Invoke-MonitorInput($request) {
+function Read-MonitorJson($request) {
+    # Only called after authentication and route-specific length validation.
+    # A slow USB client must not block button release and inventory forever.
+    $length=[int]$request.ContentLength64
+    if ($length -lt 2 -or $length -gt 1024) {throw 'Invalid length'}
+    $buffer=[byte[]]::new($length)
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $offset=0
+    while ($offset -lt $length) {
+        $left=700-$clock.ElapsedMilliseconds
+        if ($left -le 0) {throw 'USB read deadline'}
+        $read=$request.InputStream.ReadAsync($buffer,$offset,($length-$offset))
+        if (!$read.Wait([int]$left)) {throw 'USB read deadline'}
+        if ($read.Result -le 0) {throw 'Truncated USB request'}
+        $offset+=$read.Result
+    }
+    [Text.UTF8Encoding]::new($false,$true).GetString($buffer) | ConvertFrom-Json -ErrorAction Stop
+}
+
+function Invoke-MonitorInput($request,$replyHeaders=$null,[bool]$verify=$false) {
     if ($request.ContentLength64 -lt 2 -or $request.ContentLength64 -gt 1024) { return 400 }
     if ($request.ContentType -notmatch '^application/json(?:;|$)') { return 415 }
-    $reader = [IO.StreamReader]::new($request.InputStream, [Text.Encoding]::UTF8)
-    try { $command = $reader.ReadToEnd() | ConvertFrom-Json -ErrorAction Stop }
-    catch { return 400 }
-    finally { $reader.Dispose() }
+    try { $command = Read-MonitorJson $request }
+    catch { [NanoMonitorMouse]::Release(); return 400 }
     if (!$command) { return 400 }
-    if ($command.release -is [bool] -and $command.release -and @($command.PSObject.Properties).Count -eq 1) {
+    if ($command.PSObject.Properties['release'] -and $command.release -is [bool] -and $command.release -and @($command.PSObject.Properties).Count -eq 1) {
         [NanoMonitorMouse]::Release()
         return 200
     }
+    if ([TidConsole]::State() -ne 'unlocked') { [NanoMonitorMouse]::Release(); return 409 }
     $keys = @('monitor','x','y','buttons','wheelX','wheelY')
     if (@($command.PSObject.Properties).Count -ne $keys.Count) { return 400 }
     foreach ($key in $keys) {
@@ -210,15 +370,28 @@ function Invoke-MonitorInput($request) {
         if ($null -eq $script:monitorMode) { return 404 }
         $bounds = $script:projectionBounds[$script:monitorMode]
     } else {
-    $screen = Find-Monitor @([Windows.Forms.Screen]::AllScreens) $command.monitor
+    $screen = Find-Monitor @(Get-TidScreens) $command.monitor
     if (!$screen) {
         [NanoMonitorMouse]::Release()
         return 404
     }
     $bounds = $screen.Bounds
     }
-    [NanoMonitorMouse]::Report($bounds.Left,$bounds.Top,$bounds.Width,$bounds.Height,
-        $command.x,$command.y,$command.buttons,$command.wheelX,$command.wheelY)
+    if (!$bounds -or $bounds.Width -le 0 -or $bounds.Height -le 0) {
+        [NanoMonitorMouse]::Release()
+        return 404
+    }
+    try {
+        [NanoMonitorMouse]::Report($bounds.Left,$bounds.Top,$bounds.Width,$bounds.Height,
+            $command.x,$command.y,$command.buttons,$command.wheelX,$command.wheelY,$verify)
+    } catch {
+        # Only a fixed classification may leave the agent. No exception, coordinates or user data.
+        $reason=[NanoMonitorMouse]::PositionFailure
+        if ($null -ne $replyHeaders -and $reason -in @('position-denied','position-failed','position-unverified','position-changed')) {
+            $replyHeaders['X-TID-Pointer']=$reason
+        }
+        return 503
+    }
     return 200
 }
 
@@ -291,6 +464,20 @@ try {
         $response = $context.Response
         try {
             $response.Headers['Cache-Control'] = 'no-store'
+            if ($request.RemoteEndPoint.Address.Equals($KvmAddress) -and $request.HttpMethod -eq 'GET' -and
+                $request.Url.AbsolutePath -eq '/tid-host' -and $script:hostId) {
+                $nonce=$request.Headers['X-TID-Challenge']
+                if ($nonce -cnotmatch '^[a-f0-9]{48}$') {$response.StatusCode=400;continue}
+                $mac=[Security.Cryptography.HMACSHA256]::new([Text.Encoding]::ASCII.GetBytes($token))
+                try {
+                    $proof=$mac.ComputeHash([Text.Encoding]::ASCII.GetBytes($script:hostId+':'+$nonce))
+                    $response.Headers['X-TID-Proof']=[BitConverter]::ToString($proof).Replace('-','').ToLowerInvariant()
+                }finally{$mac.Dispose()}
+                $reply=[Text.Encoding]::ASCII.GetBytes($script:hostId)
+                $response.ContentLength64=$reply.Length
+                $response.OutputStream.Write($reply,0,$reply.Length)
+                continue
+            }
             if (!$request.RemoteEndPoint.Address.Equals($KvmAddress) -or
                 $request.Headers['Authorization'] -cne "Bearer $token") {
                 $response.StatusCode = 403
@@ -306,9 +493,8 @@ try {
                                 $response.StatusCode = 400
                                 continue
                             }
-                            $reader = [IO.StreamReader]::new($request.InputStream, [Text.Encoding]::UTF8)
-                            try { $event = $reader.ReadToEnd() | ConvertFrom-Json -ErrorAction Stop }
-                            finally { $reader.Dispose() }
+                            try { $event = Read-MonitorJson $request }
+                            catch { [NanoMonitorMouse]::Release(); $response.StatusCode=400; continue }
                             if (!$event -or ($event.mode -isnot [int] -and $event.mode -isnot [long]) -or $event.mode -lt 1 -or $event.mode -gt 64 -or
                                 @($event.PSObject.Properties | Where-Object Name -NotIn 'mode','revision').Count -ne 0 -or
                                 ($event.revision -and $event.revision -cnotmatch '^[a-f0-9]{32}$')) {
@@ -329,7 +515,7 @@ try {
                 continue
             }
             if ($request.Url.AbsolutePath -eq '/input' -and $request.HttpMethod -eq 'POST') {
-                $response.StatusCode = Invoke-MonitorInput $request
+                $response.StatusCode = Invoke-MonitorInput $request $response.Headers ($request.Headers['X-TID-Verify-Pointer'] -ceq '1')
                 if ($response.StatusCode -eq 200) {
                     $lastInput = $clock.ElapsedMilliseconds
                     $response.ContentType = 'application/json'
@@ -343,11 +529,11 @@ try {
                 $response.StatusCode = 405
                 continue
             }
-            $screens = @([Windows.Forms.Screen]::AllScreens | Sort-Object DeviceName)
             if ($request.Url.AbsolutePath -eq '/console' -and !$request.Url.Query) {
                 $response.ContentType = 'application/json'
                 $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -Compress -InputObject @{state=[TidConsole]::State()}))
             } elseif ($request.Url.AbsolutePath -eq '/list') {
+                $screens = @(Get-TidScreens | Sort-Object DeviceName)
                 $monitors = @(
                     foreach ($screen in $screens) {
                         $number = [regex]::Match($screen.DeviceName, '\d+$').Value
@@ -362,7 +548,7 @@ try {
                 $index = 0
                 $screen = $null
                 if ([int]::TryParse($request.QueryString['monitor'], [ref]$index) -and $index -gt 0) {
-                    $screen = $screens | Where-Object { $_.DeviceName -match ('DISPLAY{0}$' -f $index) } | Select-Object -First 1
+                    $screen = Get-TidScreens | Where-Object { $_.DeviceName -match ('DISPLAY{0}$' -f $index) } | Select-Object -First 1
                 }
                 if (!$screen) { $response.StatusCode = 404; continue }
                 $bytes = Get-ScreenJpeg $screen
@@ -377,7 +563,15 @@ try {
         } catch {
             try { $response.StatusCode = 503 } catch {}
         } finally {
-            $response.Close()
+            try {
+                if ($request.HttpMethod -eq 'POST' -and $response.StatusCode -ne 200) {
+                    $response.KeepAlive=$false
+                }
+                $response.Close()
+            } catch {
+                try { $response.Abort() } catch {}
+                try { [NanoMonitorMouse]::Release() } catch {}
+            }
         }
     }
 } finally {

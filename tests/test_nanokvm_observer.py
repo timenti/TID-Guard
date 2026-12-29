@@ -6,6 +6,8 @@ import queue
 import threading
 import time
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 
 import nanokvm_observer as module
 
@@ -111,6 +113,26 @@ class ObserverTests(unittest.TestCase):
         reader.join(1)
         self.assertIsInstance(result, dict)
         self.assertEqual(result["structuredContent"]["frame"]["captureId"], "vin-session-3")
+
+    def test_equal_ticks_only_accept_later_acquisition(self):
+        observer = self.make()
+        capture = CounterCapture()
+        # A coarse timer may return the same time to both operations. Ensure the
+        # test can still time out if the producer fails to wake.
+        tick = time.monotonic()
+        def clock_tick():
+            now = time.monotonic()
+            return tick if now - tick < .3 else now
+        clock = SimpleNamespace(monotonic=clock_tick, time=time.time, sleep=time.sleep)
+        with patch.object(module, "time", clock):
+            try:
+                observer.start(capture, OWNER, interval_ms=1000, authorization_valid=lambda: True)
+                result = observer.observe(capture, OWNER, fresh=True, fallback=False,
+                                          authorization_valid=lambda: True)
+                self.assertEqual(result["structuredContent"]["frame"]["captureId"], "vin-session-2")
+                self.assertEqual(capture.count, 2)
+            finally:
+                observer.close()
 
     def test_cached_frame_has_local_age_and_detached_metadata(self):
         observer = self.make()

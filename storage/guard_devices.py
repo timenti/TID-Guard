@@ -51,6 +51,7 @@ def verify(key, proof, message):
 
 class Devices:
     def __init__(self, store):
+        self.store=store
         self.activity=Activity(store,'web')
         self.path = store.meta / 'guard-devices.sqlite'
         fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -66,11 +67,28 @@ class Devices:
                 mount TEXT, pending TEXT, deadline INTEGER DEFAULT 0);
               CREATE TABLE IF NOT EXISTS credentials(
                 access TEXT PRIMARY KEY, device TEXT, secret TEXT, expires INTEGER);
+              CREATE TABLE IF NOT EXISTS usb_credentials(
+                access TEXT PRIMARY KEY, device TEXT UNIQUE, secret TEXT, expires INTEGER);
+              CREATE TABLE IF NOT EXISTS usb_hosts(
+                device TEXT PRIMARY KEY, connection TEXT NOT NULL, monitor TEXT NOT NULL);
+              CREATE TRIGGER IF NOT EXISTS revoke_usb_host
+              AFTER UPDATE OF state ON devices WHEN NEW.state='revoked'
+              BEGIN DELETE FROM usb_hosts WHERE device=OLD.id; END;
+              CREATE TRIGGER IF NOT EXISTS revoke_usb_connection
+              AFTER UPDATE OF state ON devices WHEN NEW.state='revoked'
+              BEGIN DELETE FROM usb_credentials WHERE device=OLD.id; END;
               CREATE TABLE IF NOT EXISTS ek_pending(device TEXT PRIMARY KEY, mount TEXT, pin TEXT,
                   expected BLOB, expires INTEGER, valid_until INTEGER);
               CREATE TABLE IF NOT EXISTS ek_verified(device TEXT PRIMARY KEY, pin TEXT, verified INTEGER,
                   valid_until INTEGER);
               CREATE TABLE IF NOT EXISTS tpm_pins(device TEXT PRIMARY KEY, pin TEXT NOT NULL);
+              CREATE TABLE IF NOT EXISTS remembered_windows(device TEXT PRIMARY KEY, pin TEXT NOT NULL);
+              CREATE TRIGGER IF NOT EXISTS clear_device_trust
+              AFTER UPDATE OF state ON devices WHEN NEW.state IN ('blocked','revoked')
+              BEGIN DELETE FROM remembered_windows WHERE device=OLD.id; END;
+              CREATE TRIGGER IF NOT EXISTS delete_device_trust
+              AFTER DELETE ON devices
+              BEGIN DELETE FROM remembered_windows WHERE device=OLD.id; END;
               CREATE TABLE IF NOT EXISTS tpm_candidates(
                 device TEXT PRIMARY KEY, pin TEXT, pub TEXT, expires INTEGER);
               CREATE TABLE IF NOT EXISTS tpm_challenges(
@@ -211,6 +229,57 @@ class Devices:
                     db.execute('UPDATE guest_devices SET valid=? WHERE device=?',(min(now+30,scopes[scope]),did))
         return dict(active=active)
 
+    def usb_pair(self, data, ip):
+        """Only called on the separate physical USB listener. No web claim."""
+        now=int(time.time())
+        with self.db() as db:
+            self.clean(db,now)
+            host=data.get('action') in ('host_begin','host_claim')
+            if data.get('action') in ('usb_begin','host_begin'):
+                name=data.get('name')
+                require(isinstance(name,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,30}',name))
+                require(not db.execute("SELECT 1 FROM devices WHERE kind='usb' AND state IN ('pending','ready')").fetchone())
+                require(not db.execute("SELECT 1 FROM history WHERE action='usb_begin' AND stamp>?",(now-15,)).fetchone())
+                require(db.execute("SELECT COUNT(*) FROM devices WHERE state!='revoked'").fetchone()[0]<64)
+                did,ticket,code=secrets.token_hex(16),secrets.token_urlsafe(32),'%06d'%secrets.randbelow(1000000)
+                policy=self.policy(dict(rights=list(RIGHTS),volumes=['builtin','sd']),{'builtin','sd'})
+                if host:
+                    require(db.execute('SELECT count(*) FROM usb_hosts').fetchone()[0]<16)
+                    policy=json.dumps(dict(usb_host=True,rights=[],volumes=[]))
+                db.execute("""INSERT INTO devices(id,name,kind,mode,state,policy,ticket,code,until,ip)
+                        VALUES(?,?,'usb','auto','pending',?,?,?,?,?)""",
+                        (did,name,policy,digest(ticket),code,now+APPROVAL_SECONDS,ip))
+                self.event(db,did,'usb_begin',ip)
+                return dict(id=did,ticket=ticket,code=code,seconds=APPROVAL_SECONDS)
+            require(data.get('action') in ('usb_claim','host_claim'))
+            row=self.get(db,data.get('id'))
+            require(row['kind']=='usb' and row['ip']==ip and row['ticket'] and row['until']>now
+                    and hmac.compare_digest(row['ticket'],digest(str(data.get('ticket')))))
+            require(host == bool(public(row).get('usb_host')))
+            if row['state']=='pending':return dict(wait=True)
+            require(row['state']=='ready')
+            db.execute("UPDATE devices SET state='active',ticket=NULL,code=NULL,until=0,version=version+1 WHERE id=?",(row['id'],))
+            self.event(db,row['id'],'claim',ip)
+            if host:
+                # This grant only lets the PC serve its own selected resources.
+                # Never return a pre-existing PC profile or create an S3 key.
+                from exchange_windows import WindowsSetup
+                setup=WindowsSetup(self.store,None,None)
+                require(setup.usb_host_ipv4==ip and ipaddress.IPv4Address(ip).is_private)
+                did=row['id']
+                cert=setup._certificate(did)
+                profile=dict(host_id=did,host_label=row['name'],usb_kvm_ipv4=setup.usb_kvm_ipv4,
+                             usb_host_ipv4=ip,port=28507,username='kvm-'+did[:12],
+                             password=secrets.token_urlsafe(48),tls_certificate_sha256=cert['tls_certificate_sha256'])
+                monitor=secrets.token_urlsafe(48)
+                db.execute('INSERT INTO usb_hosts VALUES(?,?,?)',(did,json.dumps(profile),monitor))
+                return dict(wait=False,host={**profile,**cert},monitor=monitor)
+            # A rollback to a version with no USB support must never make
+            # a USB credential usable through the internet S3 listener.
+            access,secret='TID'+secrets.token_hex(12).upper(),secrets.token_urlsafe(36)
+            db.execute("INSERT INTO usb_credentials VALUES(?,?,?,?)",(access,row['id'],secret,2**53-1))
+            return dict(wait=False,access=access,secret=secret)
+
     def owner(self, data, volumes, *, guest=None, ceiling=(), valid=None):
         action, did, now = data.get('action'), data.get('id'), int(time.time())
         with self.db() as db:
@@ -258,6 +327,7 @@ class Devices:
                 return self.issue(db,did,2**53-1)
             require(data.get('version') == row['version'] and row['state']!='revoked')
             if action == 'edit':
+                require(row['kind']!='usb')
                 policy = self.policy(data, set(volumes) | set(public(row)['volumes']))
                 require(self.guest_valid(db,did,data['rights']))
                 mode = data.get('mode')
@@ -297,10 +367,34 @@ class Devices:
     def factory_verified(db,row,now):
         return tpm.factory_verified(db,row['id'],now)
 
+    @staticmethod
+    def owner_pc(db,row):
+        return row['kind']=='windows' and not db.execute(
+            'SELECT 1 FROM guest_devices WHERE device=?',(row['id'],)).fetchone()
+
+    def remembered(self,db,row):
+        return (row['state']=='active' and self.owner_pc(db,row) and bool(db.execute(
+            '''SELECT 1 FROM remembered_windows JOIN tpm_pins USING(device,pin)
+               WHERE device=?''',(row['id'],)).fetchone()))
+
+    def remember(self,db,row,now):
+        # Called only by the physical panel, never by a Windows or web request.
+        require(self.owner_pc(db,row) and self.factory_verified(db,row,now))
+        db.execute('''INSERT OR REPLACE INTO remembered_windows
+                      SELECT device,pin FROM tpm_pins WHERE device=?''',(row['id'],))
+        self.event(db,row['id'],'remember_pc')
+
+    @staticmethod
+    def extend_mount(db,did,mount,now):
+        db.execute('UPDATE tpm_sessions SET expires=? WHERE device=? AND mount=?',
+                   (now+43200,did,mount))
+        db.execute('UPDATE devices SET until=? WHERE id=?',(now+43200,did))
+
     def list_entry(self,db,row,now):
         item=dict(public(row),connected=self.connected(row,now))
         if row['kind']=='windows':
             item['ek_verified']=self.factory_verified(db,row,now)
+            item['remembered']=self.remembered(db,row)
             item['tpm_pinned']=tpm.policy(db,row,row['mount'],now)['tpm_required']
             if row['state']=='pending' and row['mount']:
                 item['check_code']=row['code']
@@ -309,7 +403,7 @@ class Devices:
     @staticmethod
     def connected(row,now):
         if row['state']!='active':return False
-        if row['kind']=='phone':return row['last_seen']>now-120
+        if row['kind'] in ('phone','usb'):return row['last_seen']>now-120
         return bool(row['mount'] and row['last_seen']>now-50 and
                     (row['mode']!='confirm' or row['until']>now))
 
@@ -325,15 +419,18 @@ class Devices:
         if action=='guest_sync':return self.sync_guests(data['scopes'])
         if action=='overview':
             with self.db(False) as db:
-                rows=db.execute("""SELECT id,version,state,kind,mount,last_seen,mode,until,pending,deadline
+                rows=db.execute("""SELECT id,version,state,kind,mount,last_seen,mode,until,pending,deadline,name
                    FROM devices WHERE state IN ('pending','active') ORDER BY rowid DESC""").fetchall()
                 request=next((r for r in rows if (r['state']=='pending' and r['until']>now) or
                               (r['pending'] and r['deadline']>now)),None)
-                events=[dict(r) for r in db.execute('''SELECT h.seq,h.device,h.action,d.name FROM history h
+                events=[dict(r) for r in db.execute('''SELECT h.seq,h.device,h.action,d.name,d.kind FROM history h
                     JOIN devices d ON h.device=d.id WHERE h.seq>(SELECT coalesce(max(seq),0)-32 FROM history)
-                    AND h.action IN ('claim','settings_approve','rights','volume_rights','revoke','block')
+                    AND h.action IN ('claim','settings_approve','rights','volume_rights','revoke','block',
+                        'remember','forget_trust','approve','reject','settings_reject','disconnect','close','restore','create')
                     ORDER BY h.seq DESC LIMIT 5''')]
                 return dict(events=events,transfers=self.activity.snapshot(),connected=sum(self.connected(r,now) for r in rows),
+                            request_name=request['name'] if request else '',
+                            request_kind=request['kind'] if request else '',
                             request=(request['id']+':'+str(request['version'])) if request else '')
         with self.db() as db:
             self.clean(db,now)
@@ -354,6 +451,10 @@ class Devices:
                 change=self.proposal(db,row,now)
                 preview=public(row)
                 edit=db.execute("SELECT * FROM owner_edits WHERE device=? AND expires>?",(row['id'],now)).fetchone()
+                if self.owner_pc(db,row):
+                    preview.update(remembered=self.remembered(db,row),
+                                   can_remember=self.factory_verified(db,row,now),
+                                   initial_pair=bool(row['state']=='pending' and row['mount'] and not edit))
                 if edit and row['state']=='pending':
                     preview.update(mode=edit['mode'],**json.loads(edit['policy']))
                 return dict(count=len(rows),index=index,server_time=now,device=preview,connected=self.connected(row,now),editing=bool(edit),
@@ -361,6 +462,8 @@ class Devices:
                             change=dict(mode=change['mode'],rights=json.loads(change['policy'])['rights']) if change else None,
                             request=bool(row['pending']))
             row=self.get(db,data.get('id'))
+            if public(row).get('usb_host'):
+                require(action in ('block','revoke','approve','reject'))
             if action not in ('block','revoke','reject'):require(self.guest_valid(db,row['id'],data.get('rights',())))
             require(row['version']==data.get('version'))
             change=self.proposal(db,row,now)
@@ -397,8 +500,14 @@ class Devices:
                 common=sorted(set.intersection(*(set(value) for value in scopes.values())))
                 policy=json.dumps(dict(rights=common,volumes=current['volumes'],volume_rights=scopes))
                 db.execute('UPDATE devices SET policy=?,version=version+1 WHERE id=?',(policy,row['id']))
-            elif action=='disconnect':
+            elif action=='remember':
+                require(row['state']=='active' and not row['pending'] and not edit)
+                self.remember(db,row,now)
+                db.execute('UPDATE devices SET version=version+1 WHERE id=?',(row['id'],))
+            elif action in ('disconnect','forget_trust'):
                 require(row['kind']=='windows' and row['state']=='active' and not row['pending'])
+                if action=='forget_trust':require(self.remembered(db,row))
+                db.execute('DELETE FROM remembered_windows WHERE device=?',(row['id'],))
                 db.execute('DELETE FROM credentials WHERE device=?',(row['id'],))
                 db.execute('UPDATE devices SET mount=NULL,until=0,version=version+1 WHERE id=?',(row['id'],))
             elif action=='rights':
@@ -421,10 +530,12 @@ class Devices:
                     db.execute('UPDATE devices SET mount=pending,pending=NULL,deadline=0,until=?,version=version+1 WHERE id=?',(now+43200,row['id']))
                 else:
                     require(row['state'] in ('pending','blocked'))
-                    state='ready' if row['kind']=='phone' and row['ticket'] else 'active'
+                    state='ready' if row['kind'] in ('phone','usb') and row['ticket'] else 'active'
                     until=now+43200 if row['kind']=='windows' and row['mount'] else now+TRANSFER_SECONDS if state=='ready' else row['until']
                     if row['kind']=='windows' and row['mount']:
                         require(tpm.confirm_pair(db,row,now,until))
+                        if data.get('remember') is True and not edit:
+                            self.remember(db,row,now)
                     db.execute('UPDATE devices SET state=?,until=?,version=version+1 WHERE id=?',(state,until,row['id']))
             elif action=='reject' and row['pending']:
                 db.execute('INSERT OR REPLACE INTO ended_requests VALUES(?,?,?)',(row['id'],row['pending'],now+300))
@@ -438,7 +549,7 @@ class Devices:
         now=int(time.time())
         did, action, mount, nonce, stamp = (data.get(k) for k in ('id','action','mount','nonce','stamp'))
         require(all(isinstance(x,str) and re.fullmatch('[a-f0-9]{32}',x) for x in (did,mount,nonce)))
-        require(action in ('ek_begin','ek_finish','challenge','attest','pair','status','open','lease','close','settings','preferences','decision','withdraw') and type(stamp) is int and abs(stamp-now)<=60)
+        require(action in ('ek_begin','ek_finish','challenge','attest','pair','status','open','restore','lease','close','settings','preferences','decision','withdraw') and type(stamp) is int and abs(stamp-now)<=60)
         with self.db() as db:
             self.clean(db,now)
             row=self.get(db,did)
@@ -491,13 +602,18 @@ class Devices:
                 require(row['state']=='active' and mode==row['mode']=='confirm')
                 try:
                     from cryptography.exceptions import InvalidSignature
-                    return tpm.exchange(db,row,data,now)
+                    result=tpm.exchange(db,row,data,now)
+                    if (action=='attest' and row['mount']==mount and 0<row['until']-now<=300
+                            and self.remembered(db,row) and tpm.allowed(db,row,mount,now)):
+                        self.extend_mount(db,did,mount,now)
+                    return result
                 except (ValueError,InvalidSignature):
                     require(False)
             if action in ('preferences','settings','decision','withdraw'):
                 require(row['state']=='active')
                 if action=='preferences':
-                    return dict(mode=row['mode'],rights=public(row)['rights'],revision=row['version'])
+                    return dict(mode=row['mode'],rights=public(row)['rights'],revision=row['version'],
+                                remembered=self.remembered(db,row))
                 if action=='settings':
                     require(tpm.allowed(db,row,mount,now))
                     require(not row['pending'] and row['mount']!=mount)
@@ -533,9 +649,11 @@ class Devices:
                 self.event(db,did,'pair',ip)
                 return dict(salt=salt,mode=row['mode'],ek_required=True,server_time=now)
             if action=='status':
+                trusted=self.remembered(db,row)
                 if row['state']=='active' and row['mount']==mount and row['last_seen']<=now-12:
                     db.execute('UPDATE devices SET last_seen=? WHERE id=?',(now,did))
                 return dict(wait=row['state']!='active' or row['mount']!=mount,mode=row['mode'],
+                            remembered=trusted,renew=bool(trusted and row['mount']==mount and 0<row['until']-now<=300),
                             pending=bool(row['pending'] or row['state']=='pending'),rights=public(row)['rights'],
                             ek_verified=self.factory_verified(db,row,now),
                             **tpm.policy(db,row,mount,now))
@@ -554,6 +672,17 @@ class Devices:
                     db.execute('UPDATE devices SET mount=NULL WHERE id=?',(did,))
                     self.event(db,did,'close',ip)
                 return {}
+            if action=='restore':
+                require(self.remembered(db,row) and not row['pending'] and row['mount']!=mount)
+                require(tpm.allowed(db,row,mount,now))
+                require(not db.execute('SELECT 1 FROM ended_requests WHERE device=? AND attempt=?',
+                                       (did,mount)).fetchone())
+                db.execute('DELETE FROM credentials WHERE device=?',(did,))
+                self.extend_mount(db,did,mount,now)
+                db.execute('''UPDATE devices SET mount=?,last_seen=?,ip=?,version=version+1
+                              WHERE id=?''',(mount,now,ip,did))
+                self.event(db,did,'restore',ip)
+                return dict(wait=False,mode=mode,remembered=True)
             if row['state']=='pending':
                 return dict(wait=True,mode=row['mode'],approval_until=row['until'],server_time=now)
             require(tpm.allowed(db,row,mount,now))
@@ -587,14 +716,17 @@ class Devices:
             self.event(db,did,'lease',ip)
             return dict(mode=row['mode'],**self.issue(db,did,now+300))
 
-    def lookup(self, access, legacy=False):
+    def lookup(self, access, legacy=False, *, usb=False):
         with self.db(False) as db:
             if legacy:
+                require(not usb)
                 require(db.execute('SELECT value FROM settings').fetchone()[0])
                 return None
-            row=db.execute("""SELECT d.*,c.secret FROM devices d JOIN credentials c ON d.id=c.device
+            table='usb_credentials' if usb else 'credentials'
+            row=db.execute(f"""SELECT d.*,c.secret FROM devices d JOIN {table} c ON d.id=c.device
                        WHERE c.access=? AND c.expires>? AND d.state='active'""",(access,int(time.time()))).fetchone()
             require(row is not None)
+            require((row['kind']=='usb') == usb)
             if row['kind']=='windows':
                 require(tpm.allowed(db,row,row['mount'],time.time()))
                 require(row['mount'] and (row['mode']!='confirm' or row['until']>time.time()))
@@ -656,7 +788,7 @@ class Activity:
     def clean(value,n):
         return ''.join(c for c in str(value) if c.isprintable())[-n:]
 
-    def update(self,uid,who,path,up,done,total,device='',*,finished=False):
+    def update(self,uid,who,path,up,done,total,device='',*,finished=False,lcd_ref=''):
         try:
             now=time.monotonic()
             with self.lock:
@@ -667,6 +799,8 @@ class Activity:
                 self.current[uid]=dict(uid=uid,who=self.clean(who,48),path=self.clean(path,130),
                     up=bool(up),done=max(0,int(done)),total=max(0,int(total or 0)),device=device,
                     stamp=now,finished=finished)
+                if self.source=='web' and lcd_ref:
+                    self.current[uid]['lcd_ref']=lcd_ref
                 if self.source!='web' and self.worker is None:
                     import threading
                     worker=threading.Thread(target=self._flush,daemon=True)
@@ -677,7 +811,7 @@ class Activity:
     def finish(self,uid):
         with self.lock:
             r=self.current.get(uid)
-        if r:self.update(uid,r['who'],r['path'],r['up'],r['done'],r['total'],r['device'],finished=True)
+        if r:self.update(uid,r['who'],r['path'],r['up'],r['done'],r['total'],r['device'],finished=True,lcd_ref=r.get('lcd_ref',''))
 
     def _active(self,now):
         self.current={k:v for k,v in self.current.items() if 0<=now-v['stamp']<(3 if v['finished'] else 10)}
@@ -729,16 +863,16 @@ class Activity:
             except (OSError,ValueError,TypeError,KeyError):continue
         return sorted(items,key=lambda r:(r['finished'],-r['stamp']))[:8]
 
-    def pump(self,handler,first,stream,path,total,who,device=''):
+    def pump(self,handler,first,stream,path,total,who,device='',*,lcd_ref=''):
         from itertools import chain
         uid=secrets.token_hex(10)
         done=0
-        self.update(uid,who,path,False,done,total,device)
+        self.update(uid,who,path,False,done,total,device,lcd_ref=lcd_ref)
         try:
             for block in chain((first,),stream):
                 if not block:continue
                 handler.wfile.write(block)
                 done+=len(block)
-                self.update(uid,who,path,False,done,total,device)
+                self.update(uid,who,path,False,done,total,device,lcd_ref=lcd_ref)
         finally:
-            self.update(uid,who,path,False,done,total,device,finished=True)
+            self.update(uid,who,path,False,done,total,device,finished=True,lcd_ref=lcd_ref)

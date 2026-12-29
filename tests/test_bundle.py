@@ -14,6 +14,22 @@ import bundle
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_inconsistent_component_copies_rejected(self):
+        complete=bundle.sources()
+        for key in ('guard/panel/guard_history.py','storage/windows/HostBridge.cs'):
+            with self.subTest(key=key),self.assertRaisesRegex(ValueError,'Mismatched component pair'):
+                bundle.check_runtime({**complete,key:complete[key]+b' '})
+
+    def test_incomplete_runtime_rejected(self):
+        complete=bundle.sources()
+        for name in ('guard/panel/art/tid24.png','server/pc_console_v5.py',
+                     'guard/panel/keyboard_ui.py','windows/TidClipboard.cs'):
+            with self.subTest(name=name):
+                copy=complete.copy()
+                del copy[name]
+                with self.assertRaisesRegex(ValueError,'Missing runtime dependency'):
+                    bundle.check_runtime(copy)
+
     def test_desktop_monitors(self):
         root=Path(__file__).resolve().parents[1]
         js=(root/'guard/monitor-menu.js').read_text('utf8').strip()
@@ -29,12 +45,33 @@ class ReleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             target = Path(d) / 'new'
             bundle.build(data, settings, target)
+            # The installer and the standalone build must produce the same archive.
+            second = Path(d) / 'repeat.zip'
+            bundle.windows_zip(second, bundle.components(data, settings)[1])
+            self.assertEqual(second.read_bytes(), (target / 'NanoKVM-Windows-Setup.zip').read_bytes())
+            with self.assertRaises(FileExistsError):
+                bundle.windows_zip(second, {})
+            client = Path(d) / 'remote.zip'
+            bundle.remote_zip(client)
+            with zipfile.ZipFile(client) as remote:
+                self.assertIsNone(remote.testzip())
+                self.assertEqual(remote.read('TIDDrive.cs'), data['windows/TIDDrive.cs'])
+                self.assertNotIn('TIDHost.cs', remote.namelist())
+                self.assertTrue(all(i.date_time == (1980,1,1,0,0,0) for i in remote.infolist()))
+                self.assertTrue(all(i.compress_type == zipfile.ZIP_DEFLATED for i in remote.infolist()))
             with tarfile.open(target / 'NanoKVM-components.tar.xz') as tar:
                 def read(name):
                     return tar.extractfile("TID-Guard/" + name).read()
-                for name in data:
-                    if name.startswith('guard/web/'):
-                        self.assertEqual(read(name), data[name])
+                for name, content in bundle.unified(data, b'kvm.example.org').items():
+                    if name.startswith('guard/'):
+                        self.assertEqual(read(name), content)
+                self.assertEqual(read('guard/panel/apps/Guard/editor.py'),
+                                 data['guard/portable/ui/apps/Guard/editor.py'])
+                self.assertIn(b'/guard/portable', read('guard/guard_gateway.py'))
+                self.assertIn(b'kvm.example.org', read('guard/lib/latency.py'))
+                self.assertIn(b'kvm.example.org', read('guard/lib/portable.py'))
+                self.assertFalse(any('/guard/portable/' in x.name for x in tar))
+                self.assertIn(b'./assets/kvm.ico', read('guard/web/index.html'))
                 device_bridge = read('storage/windows/HostBridge.cs')
                 self.assertIn(b'storage.example.org', read('storage/exchange_windows.py'))
                 self.assertIn(b'192.168.56.2', read('storage/exchange_windows.py'))

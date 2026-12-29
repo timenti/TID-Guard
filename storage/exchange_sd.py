@@ -17,6 +17,7 @@ import re
 import secrets
 import sqlite3
 import stat
+import sys
 import threading
 import time
 
@@ -65,15 +66,31 @@ def row_fingerprint(row):
     return tuple(row[name] for name in ('dev', 'ino', 'size', 'mtime', 'ctime'))
 
 
+def _rename_call(library):
+    """Prefer libc. Some musl versions expose only the kernel entry point."""
+    signature = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    call = getattr(library, 'renameat2', None)
+    if call is not None:
+        call.argtypes = signature
+        call.restype = ctypes.c_int
+        return call, ()
+    # Linux syscall_64.tbl and asm-generic/unistd.h. Only allow known LP64 ABIs.
+    # Never emulate NOREPLACE with a check followed by a destructive rename.
+    abi = getattr(sys.implementation, '_multiarch', '')
+    number = {'x86_64-linux-musl': 316, 'aarch64-linux-musl': 276}.get(abi)
+    syscall = getattr(library, 'syscall', None)
+    if (sys.platform != 'linux' or number is None or syscall is None
+            or ctypes.sizeof(ctypes.c_void_p) != 8 or ctypes.sizeof(ctypes.c_long) != 8):
+        fail('volume_unsupported', 'Нет безопасной атомарной публикации на этой системе')
+    syscall.argtypes = [ctypes.c_long, *signature]
+    syscall.restype = ctypes.c_long
+    return syscall, (number,)
+
+
 def rename_noreplace(source_fd, source, target_fd, target):
     """One atomic no-overwrite rename, including on filesystems without links."""
-    library = ctypes.CDLL(None, use_errno=True)
-    call = getattr(library, 'renameat2', None)
-    if call is None:
-        fail('volume_unsupported', 'Нет безопасной атомарной публикации на этой системе')
-    call.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-    call.restype = ctypes.c_int
-    if call(source_fd, os.fsencode(source), target_fd, os.fsencode(target), 1):
+    call, prefix = _rename_call(ctypes.CDLL(None, use_errno=True))
+    if call(*prefix, source_fd, os.fsencode(source), target_fd, os.fsencode(target), 1):
         code = ctypes.get_errno()
         if code in {errno.EEXIST, errno.ENOTEMPTY}:
             fail('name_exists', 'Файл или папка с таким именем уже существует')
@@ -690,6 +707,158 @@ class SDStore:
                 os.close(fd)
             return self.status(actor, uid)
 
+    def _save_previous(self, db, lease, row, trash):
+        """Keep the live name intact until a durable, complete predecessor exists.
+
+        FAT on the board has neither hard links nor RENAME_EXCHANGE. Never
+        displace the live entry to make space. All SD writers share _locked.
+        """
+        if self._capacity(db, lease)['available_for_new_upload_bytes'] < row['size']:
+            fail('insufficient_space', 'На карте не хватает места для сохранения прежней версии')
+        expected = row_fingerprint(row)
+        with self._parent(lease, trash, internal=True) as (directory, leaf):
+            source = self._open_file(lease, row['location'])
+            try:
+                if fingerprint(os.fstat(source)) != expected:
+                    fail('file_changed', 'Файл изменился до сохранения копии')
+                lease.check(write=True)
+                name = '.version-' + secrets.token_hex(16)
+                out = os.open(name, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_RDWR | os.O_CLOEXEC, 0o600, dir_fd=directory)
+                verified = False
+                try:
+                    old_hash = hashlib.sha256()
+                    left = row['size']
+                    while left:
+                        lease.check(write=True)
+                        block = os.read(source, min(BLOCK, left))
+                        if not block:
+                            fail('file_changed', 'Исходный файл усечён')
+                        old_hash.update(block)
+                        left -= len(block)
+                        view = memoryview(block)
+                        while view:
+                            n = os.write(out, view)
+                            if n <= 0:
+                                fail('short_write', 'Не удалось сохранить прежнюю версию')
+                            view = view[n:]
+                    os.fsync(out)
+                    os.lseek(out, 0, os.SEEK_SET)
+                    check = hashlib.sha256()
+                    while True:
+                        lease.check(write=True)
+                        chunk = os.read(out, BLOCK)
+                        if not chunk:
+                            break
+                        check.update(chunk)
+                    if (fingerprint(os.fstat(source)) != expected or check.digest() != old_hash.digest()
+                            or row['sha'] and row['sha'] != old_hash.hexdigest()):
+                        fail('file_changed', 'Содержимое прежней версии не подтверждено')
+                    lease.check(write=True)
+                    st = os.fstat(out)
+                    if (st.st_nlink != 1 or st.st_size != row['size'] or
+                            fingerprint(os.stat(name, dir_fd=directory, follow_symlinks=False)) != fingerprint(st)):
+                        fail('file_changed', 'Резервная копия изменилась')
+                    os.fsync(directory)
+                    verified = True
+                    return name, list(fingerprint(st)), old_hash.hexdigest()
+                finally:
+                    try:
+                        if not verified:
+                            lease.check(write=True)
+                            try:
+                                st = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                                if os.path.samestat(st, os.fstat(out)):
+                                    os.unlink(name, dir_fd=directory)
+                            except FileNotFoundError:
+                                pass
+                    finally:
+                        os.close(out)
+            finally:
+                os.close(source)
+
+    def _begin_version(self, db, lease, op, uid, current, workspace):
+        # The verified new bytes and the old copy must both be durable before
+        # the publication intent. During recovery never infer ownership by name.
+        self._check_entry(lease, current)
+        self._name_free(db, lease, current['path'], except_id=uid, replacing=True)
+        trash = workspace + '/trash/' + current['id']
+        if self._optional_stat(lease, trash, internal=True) is not None:
+            fail('operation_blocked', 'Путь прежней версии уже занят')
+        tmp, proof, digest = self._save_previous(db, lease, current, trash)
+        request = encoded({'publish': uid, 'revision': current['revision'], 'copy': proof,
+                           'tmp': tmp, 'sha': digest})
+        db.execute("INSERT INTO operations(id,request,kind,entry_id,source,target,state) VALUES(?,?,'delete',?,?,?,'pending')",
+                   (op, request, current['id'], current['location'], trash))
+        db.commit()
+
+    def _finish_version(self, db, lease, operation, old, intent):
+        uid = intent['publish']
+        workspace = self._workspace(lease, db)
+        upload = self._upload(db, uid)
+        path, trash = operation['source'], operation['target']
+        if (operation['id'] not in ('web-replace-' + uid, 's3-replace-' + uid)
+                or old['revision'] != intent['revision'] or old['kind'] != 'file' or old['deleted']
+                or old['location'] != path or old['path'] != path or upload['name'] != path
+                or upload['state'] != 'verified' or trash != workspace + '/trash/' + old['id']):
+            fail('operation_blocked', 'Не подтверждена операция сохранения')
+        staged = workspace + '/staging/' + uid
+        new_id = (upload['verified_dev'], upload['verified_ino'], upload['size'], upload['verified_mtime'])
+        # A crash on either side of the private rename leaves a recoverable
+        # inode. The public name has not been moved out of the way.
+        tmp = intent['tmp']
+        if not re.fullmatch(r'\.version-[0-9a-f]{32}', tmp):
+            fail('operation_blocked', 'Не удалось подтвердить служебный путь')
+        backup = self._optional_stat(lease, trash, internal=True)
+        if backup is None:
+            with self._parent(lease, trash, internal=True) as (directory, leaf):
+                lease.check(write=True)
+                try:
+                    st = os.stat(tmp, dir_fd=directory, follow_symlinks=False)
+                except FileNotFoundError:
+                    fail('operation_blocked', 'Пропала резервная копия')
+                if list(fingerprint(st)) != intent['copy'] or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                    fail('operation_blocked', 'Резервная копия изменилась')
+                rename_noreplace(directory, tmp, directory, leaf)
+                os.fsync(directory)
+                backup = os.stat(leaf, dir_fd=directory, follow_symlinks=False)
+        if (list(fingerprint(backup)[:4]) != intent['copy'][:4] or backup.st_nlink != 1
+                or not stat.S_ISREG(backup.st_mode)):
+            fail('operation_blocked', 'Резервная копия недоступна или изменилась')
+        with self._parent(lease, staged, internal=True) as (src, sn), self._parent(lease, path) as (dst, dn):
+            lease.check(write=True)
+            try:
+                source = os.stat(sn, dir_fd=src, follow_symlinks=False)
+            except FileNotFoundError:
+                source = None
+            if source is not None:
+                if not stat.S_ISREG(source.st_mode) or source.st_nlink != 1 or fingerprint(source)[:4] != new_id:
+                    fail('staging_damaged', 'Проверенная загрузка изменилась')
+                try:
+                    live = os.stat(dn, dir_fd=dst, follow_symlinks=False)
+                except FileNotFoundError:
+                    fail('file_changed', 'Прежняя версия отсутствует')
+                if old['stale'] or not stat.S_ISREG(live.st_mode) or fingerprint(live) != row_fingerprint(old):
+                    fail('file_changed', 'Прежняя версия изменилась до публикации')
+                # Only this exact conditional overwrite uses replace. Creation,
+                # restore and rename still require RENAME_NOREPLACE.
+                os.replace(sn, dn, src_dir_fd=src, dst_dir_fd=dst)
+            try:
+                live = os.stat(dn, dir_fd=dst, follow_symlinks=False)
+            except FileNotFoundError:
+                fail('publication_conflict', 'Не найден готовый файл')
+            if not stat.S_ISREG(live.st_mode) or fingerprint(live)[:4] != new_id:
+                fail('publication_conflict', 'Не подтверждена новая версия файла')
+            os.fsync(dst)
+            os.fsync(src)
+        lease.check(write=True)
+        db.execute("""UPDATE entries SET location=?,dev=?,ino=?,size=?,mtime=?,ctime=?,revision=?,sha=?,
+                    deleted=1,stale=0 WHERE id=?""",
+                   (trash, *fingerprint(backup), self._revision(path, backup, 'file'), intent['sha'], old['id']))
+        result = {'id': old['id'], 'operation': 'delete', 'completed': True}
+        db.execute("UPDATE operations SET state='done',result=? WHERE id=?", (encoded(result), operation['id']))
+        db.commit()
+        return result
+
     def _retain_web_original(self, db, lease, row, workspace):
         old = db.execute('SELECT * FROM web_replacements WHERE uid=?', (row['id'],)).fetchone()
         if not old:
@@ -708,11 +877,7 @@ class SDStore:
                 db.execute("UPDATE uploads SET state='failed',error_code='file_changed',error_message='Файл изменился. Обновите список' WHERE id=?", (row['id'],))
                 db.commit()
                 raise
-            # Reuse the SD trash journal. The new bytes have already passed SHA-256.
-            db.execute("INSERT INTO operations(id,request,kind,entry_id,source,target,state) VALUES(?,?,'delete',?,?,?,'pending')",
-                       (op, encoded({'web_replace': row['id'], 'revision': old['revision']}),
-                        current['id'], current['location'], workspace + '/trash/' + current['id']))
-            db.commit()
+            self._begin_version(db, lease, op, row['id'], current, workspace)
             prior = db.execute('SELECT * FROM operations WHERE id=?', (op,)).fetchone()
         self._finish_operation(db, lease, prior)
 
@@ -720,6 +885,10 @@ class SDStore:
         source = workspace + '/staging/' + row['id']
         target = row['name']
         expected = row['verified_dev'], row['verified_ino'], row['size'], row['verified_mtime']
+        prior = db.execute("SELECT * FROM operations WHERE id IN (?,?) AND state<>'done'",
+                           ('web-replace-' + row['id'], 's3-replace-' + row['id'])).fetchone()
+        if prior and 'publish' in json.loads(prior['request']):
+            self._finish_operation(db, lease, prior)
         try:
             staged = self._stat(lease, source, internal=True)
         except FileNotFoundError:
@@ -729,6 +898,8 @@ class SDStore:
                 fail('staging_damaged', 'Проверенная загрузка изменилась')
             lease.check(write=True)
             self._retain_web_original(db, lease, row, workspace)
+            staged = self._optional_stat(lease, source, internal=True)
+        if staged is not None:
             lease.check(write=True)
             with self._parent(lease, source, internal=True) as (src, src_name), self._parent(lease, target, create=True) as (dst, dst_name):
                 try:
@@ -887,6 +1058,10 @@ class SDStore:
             fail('operation_blocked', 'Операция требует проверки; данные сохранены')
         row = dict(db.execute('SELECT * FROM entries WHERE id=?', (operation['entry_id'],)).fetchone())
         kind, source, target = operation['kind'], operation['source'], operation['target']
+        if kind == 'delete' and operation['id'].startswith(('web-replace-', 's3-replace-')):
+            intent = json.loads(operation['request'])
+            if 'publish' in intent:
+                return self._finish_version(db, lease, operation, row, intent)
         if kind == 'rename':
             # A serial-less FAT volume may be reformatted with identical BPB
             # bytes. Never replay an old ordinary-file intent without the
