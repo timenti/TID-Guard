@@ -135,7 +135,7 @@ def reveal(reason='frame'):
     except OSError:
         if reason=='timer':raise
 
-def cover_start():
+def cover_start(wait_panel=False):
     pending=RUN/COVER
     try:
         if (time.monotonic()>=36 or not os.environ.get('INVOCATION_ID')
@@ -156,7 +156,15 @@ def cover_start():
         while not POWER.exists() and time.monotonic()<expires:
             if FRAME.exists():expires=min(expires,time.monotonic()+.35)
             time.sleep(.04)
-        if (time.monotonic()>=expires or POWER.read_text().strip()!='0'
+        if wait_panel:
+            # Sipeed initialises this core just before it resets the LCD.
+            # Keep the existing picture until then, even on a slow boot.
+            while not FB_CORE.exists() and not FRAME.exists() and time.monotonic()<35:
+                if ISOLATION.read_bytes()!=b'local-open-v1\n':return False
+                time.sleep(.035)
+            if not (FB_CORE.exists() or FRAME.exists()):return False
+        powers=('0','1') if wait_panel else ('0',)
+        if (time.monotonic()>=expires or POWER.read_text().strip() not in powers
                 or ISOLATION.read_bytes()!=b'local-open-v1\n'):return False
         with pending.open('xb') as f:f.write(b'0')
         POWER.write_text('4')
@@ -311,15 +319,89 @@ def ready_display(early=False):
         display_wait(.055 if fast else 1)
     raise RuntimeError('LCD busy' if candidate else 'LCD not ready')
 
+# Optional Desk test. The on-disk trigger is consumed and synced before
+# either stock module starts. A normal release never creates this trigger.
+DRIVER_TEST=Path('/var/lib/tid-panel/desk-once-098')
+FB_CORE=Path('/sys/module/fbtft')
+INPUT_START=Path('/sys/module/rotary_encoder')
+DRIVERS=(
+    ('fbtft','76c39416c182a5dab097d88848644c32d0a0d94441f51e571086b202f7629738'),
+    ('fb_jd9853','e531874ed866a52c7d864fb1076c8316af2e654d92c1f76cc484535e8cfbc0fa'),
+)
+
+def _take_test():
+    marker=DRIVER_TEST
+    if not marker.is_file():return False
+    try:
+        if marker.resolve()!=marker:return False
+        for p in (marker.parent,marker):
+            info=p.stat()
+            if info.st_uid or info.st_mode&0o022:return False
+        if marker.read_bytes()!=b'desk-once-098\n':return False
+        fd=os.open(str(marker.parent),os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            marker.unlink()
+            os.fsync(fd)
+        finally:os.close(fd)
+        print('TID display trial consumed',flush=True)
+        return True
+    except OSError:return False
+
+def _desk_modules():
+    import hashlib
+    try:
+        if (os.uname().release!='4.19.125' or os.uname().machine!='aarch64'
+                or Path('/sys/bus/spi/devices/spi2.1/modalias').read_text().strip()!='spi:jd9853'
+                or Path('/sys/bus/spi/devices/spi2.1/driver').exists()
+                or FB_CORE.exists() or FRAME.exists() or INPUT_START.exists()):return ()
+        folder=Path('/kvmcomm/ko')
+        paths=tuple(folder/(name+'.ko') for name,_ in DRIVERS)
+        for p in (folder.parent,folder,*paths):
+            info=p.stat()
+            if p.resolve()!=p or info.st_uid or info.st_mode&0o022:return ()
+        for p,(_,checksum) in zip(paths,DRIVERS):
+            if hashlib.sha256(p.read_bytes()).hexdigest()!=checksum:return ()
+        return paths
+    except (OSError,ValueError):return ()
+
+def _early_draw(paths):
+    if not paths or not _open_boot():return
+    try:
+        for path in paths:
+            if (not _open_boot() or INPUT_START.exists() or FRAME.exists()
+                    or time.monotonic()>=22):return
+            subprocess.run(['/usr/sbin/insmod',str(path)],check=True,timeout=4)
+        limit=time.monotonic()+.8
+        while not FRAME.exists() and time.monotonic()<limit:time.sleep(.02)
+        if FRAME.read_text().strip()!='fb_jd9853' or INPUT_START.exists():return
+        from home_loop import early_splash
+        def visible():
+            if not _open_boot() or INPUT_START.exists() or time.monotonic()>31:return False
+            if POWER.read_text().strip()!='4':return False
+            POWER.write_text('0')
+            print('TID early visible',round(time.monotonic(),3),flush=True)
+            return True
+        def playing():
+            return (time.monotonic()<31 and not INPUT_START.exists() and
+                    _open_boot() and POWER.read_text().strip()=='0')
+        early_splash(visible,playing)
+    except Exception as exc:
+        print('TID early skipped',type(exc).__name__,flush=True)
+    finally:
+        if _open_boot() and (INPUT_START.exists() or FRAME.exists()):
+            display_wait(.015)
+        print('TID early handoff',round(time.monotonic(),3),flush=True)
+
 def enter():
     if _adopt():return
-    # If the backlight driver registers with the screen, do the CPU work
-    # beforehand. Once the backlight exists, arm its recovery timer first.
-    warm=not POWER.exists() and time.monotonic()<14 and os.environ.get('INVOCATION_ID')
-    prepared=_prepare() if warm else None
-    covered=cover_start()
+    trial=_take_test()
+    cold=(os.environ.get('INVOCATION_ID') and not FRAME.exists() and time.monotonic()<22
+          and not owner.exists() and not (RUN/COVER).exists())
+    prepared=_prepare() if cold else None
+    paths=_desk_modules() if trial and prepared is not None else ()
+    covered=cover_start(wait_panel=bool(cold and not paths))
     try:
-        if covered and not warm:prepared=_prepare()
+        if covered and paths:_early_draw(paths)
         take_display(prepared if covered else None)
     finally:
         if covered:reveal('startup-failed')

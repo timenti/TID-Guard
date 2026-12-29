@@ -212,6 +212,25 @@ def prepare_boot():
     encode_physical(initial,16)
     _prepared_view=view,initial
 
+def early_splash(visible,playing):
+    # No touch, menu, network calls or second renderer before vendor startup.
+    from preferences import load,_time_allowed
+    if not _prepared_view or not _time_allowed() or not load()['icons']:return
+    view,initial=_prepared_view
+    display=Framebuffer()
+    try:
+        display.show(initial)
+        time.sleep(.06)
+        if not visible():return
+        start=time.monotonic()
+        while playing():
+            now=time.monotonic()
+            image=view.splash(now-start)
+            if not playing():break
+            display.show(image)
+            time.sleep(max(.002,FRAME-(time.monotonic()-now)))
+    finally:display.close()
+
 def first_light():
     if not BOOT_COVER.is_file():return False
     from screen import reveal

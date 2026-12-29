@@ -13,8 +13,8 @@ from release_public import PUBLIC
 from release_signature import SIGNATURE
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 from tools.build_update import release,helper
-TAG='v0.9.7'
-CURRENT='v0.9.6'
+TAG='v0.9.8'
+CURRENT='v0.9.7'
 def entry():
     return dict(tag_name=TAG,draft=False,prerelease=False,html_url=client.WEB+'tag/'+TAG,assets=[
         dict(name=name,state='uploaded',browser_download_url=client.WEB+'download/'+TAG+'/'+name)
@@ -68,7 +68,7 @@ class Releases(unittest.TestCase):
             sig.chmod(0o600)
             self.assertEqual(m.local_release(CURRENT),(TAG,self.raw,sig.read_bytes()))
             self.assertIsNone(m.local_release(TAG))
-            self.assertIsNone(m.local_release('v0.9.8'))
+            self.assertIsNone(m.local_release('v0.9.9'))
             with patch.object(m,'report') as report,patch.object(m,'installed',return_value=CURRENT),patch.object(m.tx,'usr_open'),patch.object(m.client,'latest',side_effect=AssertionError):
                 m.run('check','',None)
                 report.assert_called_with('available',TAG)
@@ -470,6 +470,67 @@ class LcdStart(unittest.TestCase):
         self.s.take_display(object())
         self.assertGreaterEqual(self.now,3)
         self.os.execv.assert_called_once()
+
+    def test_keep_backlight_until_driver(self):
+        self._boot()
+        def tick(delay):
+            self.assertEqual(self.s.POWER.read_text(),'0')
+            self.now+=delay
+            if self.now>=17:self.s.FB_CORE.touch()
+        self.clock.sleep.side_effect=tick
+        with patch.object(self.s,'FB_CORE',self.s.RUN/'core'):
+            self.assertTrue(self.s.cover_start(wait_panel=True))
+        self.assertGreaterEqual(self.now,17)
+        self.assertLess(self.now,17.05)
+        self.assertEqual(self.s.POWER.read_text(),'4')
+        self.s.reveal('timer')
+        self.assertEqual(self.s.POWER.read_text(),'0')
+
+    def test_no_driver_no_dark(self):
+        self._boot()
+        with patch.object(self.s,'FB_CORE',self.s.RUN/'core'):
+            self.assertFalse(self.s.cover_start(wait_panel=True))
+        self.assertEqual(self.s.POWER.read_text(),'0')
+        self.assertFalse((self.s.RUN/self.s.COVER).exists())
+
+    @unittest.skipUnless(sys.platform=='linux','Directory sync on Linux')
+    def test_once_consumed_before_any_module(self):
+        import os
+        if os.geteuid()!=0:self.skipTest('root-owned test directory')
+        marker=self.s.RUN/'test'
+        with patch.object(self.s,'DRIVER_TEST',marker),patch.object(self.s,'os',os):
+            self.assertFalse(self.s._take_test())
+            marker.write_bytes(b'desk-once-098\n')
+            marker.chmod(0o600)
+            self.assertTrue(self.s._take_test())
+            self.assertFalse(self.s._take_test())
+            self.assertFalse(marker.exists())
+            marker.write_bytes(b'invalid')
+            self.assertFalse(self.s._take_test())
+            marker.write_bytes(b'desk-once-098\n')
+            with patch.object(os,'fsync',side_effect=OSError):
+                self.assertFalse(self.s._take_test())
+            self.assertFalse(marker.exists())
+
+    def test_no_driver_if_disallowed(self):
+        marker=self._boot()
+        marker.write_bytes(b'0')
+        self.s._early_draw(('demo',))
+        self.s.subprocess.run.assert_not_called()
+        (self.s.RUN/'tid-usr').mkdir()
+        (self.s.RUN/'tid-usr/permit').touch()
+        self.now=24
+        self.s._early_draw(('demo',))
+        self.s.subprocess.run.assert_not_called()
+
+    def test_drop_driver_sequence_if_usr_changes(self):
+        self._early()
+        self.s.FRAME.unlink()
+        def interrupt(*args,**kwargs):self.s.ISOLATION.write_bytes(b'closed')
+        self.s.subprocess.run.side_effect=interrupt
+        with patch.object(self.s,'INPUT_START',self.s.RUN/'absent'):
+            self.s._early_draw(('first','second'))
+        self.s.subprocess.run.assert_called_once_with(['/usr/sbin/insmod','first'],check=True,timeout=4)
 
     def _handoff(self):
         target=self.s.owner.parent
