@@ -71,7 +71,7 @@ class Registration:
 site=Registration()
 
 def registered_since(cut):
-    import json,subprocess
+    import subprocess
     try:
         from wifi_reconnect import properties,UNITS
         unit=UNITS[0]
@@ -79,17 +79,38 @@ def registered_since(cut):
         ident=p.get('InvocationID','')
         if (p.get('Id')!=unit or p.get('ActiveState')!='active' or len(ident)!=32
                 or any(c not in 'abcdef0123456789' for c in ident)):return False
-        r=subprocess.run(['/usr/bin/journalctl','--no-pager','-b','-u',unit,
-                     '_SYSTEMD_INVOCATION_ID='+ident,'--grep=Registered tunnel connection',
-                     '-n','1','-o','json','--output-fields=_SYSTEMD_INVOCATION_ID,MESSAGE'],
-                     timeout=1.5,stderr=subprocess.DEVNULL,stdout=subprocess.PIPE,text=True)
-        if r.returncode or len(r.stdout)>16384:return False
-        event=json.loads(r.stdout)
+        # On the appliance (systemd 249), combining -n 1 with --grep
+        # can lose a real registration. Read the newest matching record
+        # in reverse order, bounding both its size and the time we wait.
+        cmd=['/usr/bin/journalctl','--no-pager','-b','-u',unit,
+             '_SYSTEMD_INVOCATION_ID='+ident,'--grep=Registered tunnel connection',
+             '-r','-o','json','--output-fields=_SYSTEMD_INVOCATION_ID,MESSAGE']
+        event=_first_registration(cmd)
         return (event.get('_SYSTEMD_INVOCATION_ID')==ident
                 and 'Registered tunnel connection' in event.get('MESSAGE','')
                 and cut<int(event['__MONOTONIC_TIMESTAMP'])<=time.monotonic_ns()//1000)
     except (OSError,ValueError,TypeError,KeyError,AttributeError,subprocess.SubprocessError):
         return False
+
+def _first_registration(cmd):
+    import json,os,select,subprocess
+    end=time.monotonic()+1.5
+    buf=bytearray()
+    with subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE,bufsize=0) as proc:
+        try:
+            while len(buf)<16384:
+                remaining=end-time.monotonic()
+                if remaining<=0 or not select.select([proc.stdout],[],[],remaining)[0]:break
+                part=os.read(proc.stdout.fileno(),min(4096,16384-len(buf)))
+                if not part:break
+                buf.extend(part)
+                if b'\n' in part:
+                    if proc.poll() not in (0,None):break
+                    return json.loads(buf.partition(b'\n')[0])
+            return {}
+        finally:
+            if proc.poll() is None:proc.kill()
 
 class Settling:
     """A positive reading completes its own channel immediately. Initial

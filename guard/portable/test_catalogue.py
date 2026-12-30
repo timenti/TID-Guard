@@ -203,6 +203,12 @@ class Catalogue(ut.TestCase):
         self.assertEqual(loop.tick(4),('switch','always','wait'))
         self.assertTrue(self.t.active)
     def test_lost_manual_does_not_replace_server(self):
+        with patch('registration.registered_since',return_value=False):
+            self._lost_manual()
+    def test_lost_manual_after_registration(self):
+        with patch('registration.registered_since',return_value=True):
+            self._lost_manual()
+    def _lost_manual(self):
         data=self.rpc('strategy',self.choose(),'always')
         loop=self.engine()
         loop.tick(1)

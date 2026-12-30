@@ -13,8 +13,8 @@ from release_public import PUBLIC
 from release_signature import SIGNATURE
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 from tools.build_update import release,helper
-TAG='v0.9.8'
-CURRENT='v0.9.7'
+TAG='v0.9.9'
+CURRENT='v0.9.8'
 def entry():
     return dict(tag_name=TAG,draft=False,prerelease=False,html_url=client.WEB+'tag/'+TAG,assets=[
         dict(name=name,state='uploaded',browser_download_url=client.WEB+'download/'+TAG+'/'+name)
@@ -33,9 +33,10 @@ class Releases(unittest.TestCase):
     def test_screen_in_the_same_archive(self):
         with zipfile.ZipFile(io.BytesIO(self.raw)) as z:
             meta=json.loads(z.read('manifest.json'))
-            self.assertEqual(len(meta['after']),29)
+            self.assertEqual(len(meta['after']),31)
             self.assertEqual({k for k in r.KEYS if meta['before'][k]!=meta['after'][k]},
-                             {'panel/screen.py','panel/home_loop.py','panel/preferences.py'})
+                             {'panel/wifi_check.py','portable/base-deps.json','panel/home_loop.py',
+                              'panel/preferences.py','panel/wifi_status.py','portable/registration.py'})
             self.assertEqual(z.read('program/panel/screen.py'),
                              (Path(__file__).parents[2]/'guard/panel/screen.py').read_bytes())
             older={**meta['before'],'panel/screen.py':'1ec532833e275e03fe6bfa8e54e952277ddf0cd2522e47d78aa6fc2b2f8912dd'}
@@ -68,7 +69,7 @@ class Releases(unittest.TestCase):
             sig.chmod(0o600)
             self.assertEqual(m.local_release(CURRENT),(TAG,self.raw,sig.read_bytes()))
             self.assertIsNone(m.local_release(TAG))
-            self.assertIsNone(m.local_release('v0.9.9'))
+            self.assertIsNone(m.local_release('v0.9.10'))
             with patch.object(m,'report') as report,patch.object(m,'installed',return_value=CURRENT),patch.object(m.tx,'usr_open'),patch.object(m.client,'latest',side_effect=AssertionError):
                 m.run('check','',None)
                 report.assert_called_with('available',TAG)
@@ -176,6 +177,60 @@ class Releases(unittest.TestCase):
             self.assertTrue(m.stable('example',float('inf')))
             self.assertEqual(check.call_count,5)
 
+    def _registration(self):
+        import types
+        with zipfile.ZipFile(io.BytesIO(self.raw)) as z:
+            code=z.read('program/portable/registration.py')
+            panel=z.read('program/panel/wifi_status.py')
+            self.assertIn(code[code.index(b'def _first_registration'):].strip(),panel)
+        mod=types.ModuleType('registration')
+        exec(compile(code,'registration.py','exec'),mod.__dict__)
+        return mod
+
+    def test_hotspot_registration_current_invocation_only(self):
+        mod=self._registration()
+        props=dict(Id=mod.UNITS[0],ActiveState='active',InvocationID='a'*32)
+        event=dict(_SYSTEMD_INVOCATION_ID='a'*32,MESSAGE='Registered tunnel connection',
+                   __MONOTONIC_TIMESTAMP='553399977')
+        with patch.object(mod,'properties',return_value=props),patch.object(mod.time,'monotonic_ns',return_value=888000000000),patch.object(mod,'_first_registration',return_value=event) as read:
+            self.assertTrue(mod.registered_since(539722113))
+            command=read.call_args.args[0]
+            self.assertIn('-r',command)
+            self.assertNotIn('-n',command)
+            self.assertIn('_SYSTEMD_INVOCATION_ID='+props['InvocationID'],command)
+            for changed in ({'__MONOTONIC_TIMESTAMP':'539722113'},{'__MONOTONIC_TIMESTAMP':'900000000'},
+                            {'_SYSTEMD_INVOCATION_ID':'b'*32},{'MESSAGE':'not registered'}):
+                read.return_value=dict(event,**changed)
+                self.assertFalse(mod.registered_since(539722113))
+            props['ActiveState']='inactive'
+            read.return_value=event
+            self.assertFalse(mod.registered_since(539722113))
+
+    @unittest.skipUnless(sys.platform=='linux','Linux journal pipe')
+    def test_bounded_journal(self):
+        mod=self._registration()
+        def query(script):
+            return mod._first_registration([sys.executable,'-IB','-c',script])
+        self.assertEqual(query("print('1');print('2')"),1)
+        self.assertEqual(query("print('4'*17000)"),{})
+        self.assertEqual(query("print('1',end='')"),{})
+        self.assertEqual(query("import time;time.sleep(5)"),{})
+
+    @unittest.skipUnless(sys.platform=='linux','Linux service API')
+    def test_route_reader_in_transaction(self):
+        import types
+        code=(Path(__file__).parent/'transaction.py').read_bytes().replace(b'PRODUCT_PLAN=None',b'PRODUCT_PLAN=True')
+        tx=types.ModuleType('time_tx')
+        exec(compile(code,'transaction.py','exec'),tx.__dict__)
+        with zipfile.ZipFile(io.BytesIO(self.raw)) as z:
+            manifest=json.loads(z.read('manifest.json'))
+        base={k:[v,3,420,0,0,1] for k,v in manifest['before'].items()}
+        plan=dict(targets=manifest['after'],base=dict(files=base))
+        change=tx.Change(None,plan,None,Path('.'),{})
+        self.assertEqual(change.services,['tid-panel','tid-portable'])
+        self.assertEqual(len(change.diff),6)
+        self.assertFalse(change.media)
+
 class ClockTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -185,9 +240,11 @@ class ClockTests(unittest.TestCase):
         # hardware driver or run the time service during these tests.
         data=bundle.components(bundle.sources(),bundle.parameters(
             'storage.example.org','192.168.56.1','192.168.56.2'))[0]
+        from PIL import Image
         cls.p=types.ModuleType('clock_test')
         with patch.dict(sys.modules,{'panel':unittest.mock.Mock(),'tid_ui':unittest.mock.Mock(),
-                    'lcd_engine':unittest.mock.Mock(),'touch_ui':unittest.mock.Mock()}):
+                    'lcd_engine':unittest.mock.Mock(canvas=lambda:Image.new('RGB',(320,172))),
+                    'touch_ui':unittest.mock.Mock()}):
             exec(compile(data['guard/panel/preferences.py'],'preferences.py','exec'),cls.p.__dict__)
     def test_panel_intro_loop(self):
         from PIL import ImageChops
@@ -276,7 +333,7 @@ class ClockTests(unittest.TestCase):
                 self.assertEqual(calls.call_count,3 if allowed else 0)
                 return result
         self.assertEqual(probe([(100,.02),(104,.05)]),'updated')
-        self.assertEqual(probe([(100,.02),(100,.02)]),'timeout')
+        self.assertEqual(probe([(100,.02),(100,.02)]),'ok')
         self.assertEqual(probe([None,(104,5400.)]),'adjusting')
         self.assertEqual(probe([OSError(),(50,.01)]),'timeout')
         self.assertEqual(probe([],False),'blocked')
@@ -291,11 +348,11 @@ class ClockTests(unittest.TestCase):
             with self.assertRaises(ValueError):p._chrony(True)
             self.assertEqual(call.call_args.args[0],['/usr/bin/chronyc','burst','4/4'])
             self.assertLessEqual(call.call_args.kwargs['timeout'],2)
-        with patch.object(p,'_time_allowed',side_effect=[True,False]),patch.object(p,'_chrony') as read:
+        with patch.object(p,'_time_allowed',side_effect=[True,False]),patch.object(p,'_route_key',return_value='net'),patch.object(p,'_chrony') as read:
             stop=unittest.mock.Mock()
             stop.is_set.return_value=stop.wait.return_value=False
             self.assertEqual(p._measure_clock(None,stop,None),'blocked')
-            read.assert_called_once_with(True)
+            self.assertEqual(read.call_args_list,[unittest.mock.call('onoffline'),unittest.mock.call('refresh'),unittest.mock.call(True)])
         with patch.object(p,'_time_allowed',return_value=True),patch.object(p,'_chrony') as read:
             stop=threading.Event()
             stop.set()
@@ -306,22 +363,176 @@ class ClockTests(unittest.TestCase):
         p=self.p
         frames=[]
         def pick(*args,**kw):
-            self.assertEqual(args[4:6],('Дата и время',[]))
+            self.assertEqual(args[4:6],('Дата и время',[('zone',)]))
             for _ in range(150):
                 changed=kw['updates'](None,0)
                 if changed:
-                    self.assertEqual(changed,([('sync',)],0))
+                    self.assertEqual(changed,([('zone',),('sync',)],0))
                     frames.append(kw['repaint']()[1])
                     return 'back' if len(frames)==2 else 'sync'
                 threading.Event().wait(.01)
             self.fail('missing live menu transition')
-        with patch.object(p,'choose_row',side_effect=pick),patch.object(p,'_time_allowed',return_value=True),patch.object(p,'_chrony',return_value=None),patch.object(p,'_measure_clock',return_value='updated') as sync:
+        with patch.object(p,'choose_row',side_effect=pick),patch.object(p,'_route_key',return_value='net'),patch.object(p,'_time_allowed',return_value=True),patch.object(p,'_chrony',return_value=None),patch.object(p,'_measure_clock',return_value='updated') as sync:
             p.time_settings(None,None,None,None,{})
             sync.assert_called_once()
             self.assertEqual(frames,['unknown','updated'])
         with patch.object(p,'updates_module',return_value=None):
             self.assertEqual([r[0] for r in p.settings_rows(p.DEFAULT,'','',64)].count('time'),1)
 
+
+    def test_manual_sync_offline_and_late_clock_jump(self):
+        p=self.p
+        stop=unittest.mock.Mock()
+        stop.is_set.return_value=stop.wait.return_value=False
+        with patch.object(p,'_time_allowed',return_value=True),patch.object(p,'_route_key',return_value=None) as route,patch.object(p,'_chrony') as read,patch.object(p,'time') as clock:
+            clock.monotonic.return_value=1
+            self.assertEqual(p._measure_clock(None,stop,None),'offline')
+            read.assert_not_called()
+            route.return_value='wifi'
+            clock.time.return_value=5000
+            read.side_effect=[None,None,None,None,(4999.8,.05)]
+            self.assertEqual(p._measure_clock(None,stop,None),'updated')
+            self.assertEqual(read.call_count,5)
+
+    def test_hotspot_after_cold_boot(self):
+        p=self.p
+        w=p.ClockWatch()
+        route=('wlan0','gw')
+        server_time=1798608000.
+        samples=[None,None,(server_time,.061)]
+        def chrony(mode=False):
+            if not mode:return samples.pop(0)
+        call=unittest.mock.call
+        with patch.object(p,'_time_allowed',return_value=True),patch.object(p,'time') as clock,patch.object(p,'_chrony',side_effect=chrony) as read:
+            clock.time.return_value=server_time-3820.71
+            for tick in range(541):w.poll(tick,None)
+            read.assert_not_called()
+            w.poll(541,route)
+            self.assertEqual(read.call_args_list,[call(),call('onoffline'),call('refresh'),call(True)])
+            w.poll(542,route)
+            w.poll(547,None)
+            w.poll(548,route)
+            self.assertEqual(read.call_count,4)
+            w.poll(549,route)
+            self.assertEqual(read.call_count,8)
+            clock.time.return_value=server_time+.05
+            w.poll(561,route)
+            w.poll(562,route)
+            w.poll(3600,route)
+            self.assertEqual(read.call_count,9)
+            self.assertEqual(samples,[])
+
+    def test_route_and_no_burst_storm(self):
+        p=self.p
+        def row(dev,dst='00000000',flags='0003'):
+            return f'{dev} {dst} AABBCCDD {flags} 0 0 0 00000000'
+        text='Iface\n'+row('usb0')+'\n'+row('wlan0','ABFFFFFF')+'\n'+row('eth0',flags='0000')
+        with patch.object(Path,'read_text',return_value=text) as read:
+            self.assertIsNone(p._route_key())
+            read.return_value+='\n'+row('wlan0')
+            self.assertEqual(p._route_key(),('wlan0','AABBCCDD'))
+        w=p.ClockWatch()
+        with patch.object(p,'_time_allowed',return_value=False) as allowed,patch.object(p,'_chrony',return_value=None) as request:
+            w.poll(0,'link')
+            request.assert_not_called()
+            allowed.return_value=True
+            with p._CLOCK_LOCK:w.poll(1,'link')
+            request.assert_not_called()
+            for now in range(2,10000):w.poll(now,'link')
+            self.assertEqual(request.call_args_list.count(unittest.mock.call(True)),len(w.RETRY)+1)
+
+    def test_chronyc_arguments_and_partial_failure(self):
+        p=self.p
+        with patch.object(p,'_time_allowed',return_value=True) as allowed,patch.object(p.os,'access',return_value=True),patch.object(p.subprocess,'run') as run:
+            run.return_value.stdout=b'200 OK\n'
+            p._request_samples(None)
+            self.assertEqual([x.args[0][1:] for x in run.call_args_list],[['onoffline'],['refresh'],['burst','4/4']])
+            run.reset_mock()
+            run.side_effect=[OSError(),OSError(),unittest.mock.Mock(stdout=b'200 OK')]
+            p._request_samples(None)
+            self.assertEqual(run.call_count,3)
+            run.reset_mock()
+            allowed.side_effect=[True,False]
+            run.side_effect=None
+            with self.assertRaises(PermissionError):p._request_samples(None)
+            self.assertEqual(run.call_count,1)
+            with self.assertRaises(ValueError):p._chrony('arbitrary')
+
+    def test_display_zone_choice_and_persistence(self):
+        import types
+        from datetime import datetime,timezone
+        p=self.p
+        face=types.SimpleNamespace(ZONE=timezone.utc,clock=unittest.mock.Mock())
+        with TemporaryDirectory() as td,patch.object(p,'PATH',Path(td)/'prefs.json'),patch.dict(sys.modules,{'clockface':face}),patch.object(p,'_chrony') as request:
+            cfg=dict(p.DEFAULT,level=67,delay=4)
+            expected=dict(cfg,zone='UTC+05:45')
+            with patch.object(p,'choose_row',side_effect=['offset','UTC+05:45']):
+                self.assertEqual(p.zone_menu(None,None,None,None,{},cfg),'saved')
+            self.assertEqual(p.load(),expected)
+            self.assertEqual(datetime.fromtimestamp(23*3600,face.ZONE).strftime('%d %H:%M'),'02 04:45')
+            p.apply_zone(cfg)
+            face.clock.cache_clear.assert_called_once()
+            with patch.object(p,'choose_row',side_effect=['offset','back','back']):
+                self.assertIsNone(p.zone_menu(None,None,None,None,{},cfg))
+            self.assertEqual(p.load(),expected)
+            with patch.object(p,'choose_row',return_value='UTC+00:00'),patch.object(p.os,'replace',side_effect=OSError()):
+                self.assertEqual(p.zone_menu(None,None,None,None,{},cfg),'zone_error')
+            self.assertEqual(p.load(),expected)
+            request.assert_not_called()
+            p.PATH.write_text('{"zone":"../../localtime","delay":3}')
+            self.assertEqual(p.load(),dict(p.DEFAULT,delay=3))
+
+    def test_zone_range_and_seasonal_time(self):
+        from datetime import datetime,timedelta
+        p=self.p
+        for n in range(-720,841,15):
+            self.assertEqual(p.zone_info(p.offset_name(n)).utcoffset(None),timedelta(minutes=n))
+        for name in ('UTC+14:15','UTC-13:00','UTC-00:00','UTC+00:05','../localtime','/UTC','Asia/../UTC','Etc/UTC','Europe/'):
+            self.assertIsNone(p.zone_info(name))
+        self.assertEqual(datetime(2026,1,1,tzinfo=p.display_zone({})).utcoffset(),timedelta(hours=3))
+        if 'Europe/Berlin' in p._cities():
+            zone=p.zone_info('Europe/Berlin')
+            self.assertEqual([datetime(2026,m,1,tzinfo=zone).utcoffset() for m in (1,7)],[timedelta(hours=1),timedelta(hours=2)])
+
+    def test_live_status_recovers_without_touch(self):
+        import threading
+        p=self.p
+        clock=unittest.mock.Mock()
+        clock.monotonic.return_value=0.
+        clock.time.return_value=102.
+        def pick(*args,**kw):
+            for _ in range(200):
+                kw['updates'](None,0)
+                state=kw['repaint']()[1]
+                if state=='unknown':clock.monotonic.return_value=4.
+                if state=='ok':return 'back'
+                threading.Event().wait(.005)
+            self.fail('Late correction invisible')
+        with patch.object(p,'choose_row',side_effect=pick),patch.object(p,'_route_key',return_value='net'),patch.object(p,'_time_allowed',return_value=True),patch.object(p,'time',clock),patch.object(p,'_chrony',side_effect=[None,(101.,.12)]) as read:
+            p.time_settings(None,None,None,None,{},dict(p.DEFAULT))
+            self.assertEqual(read.call_args_list,[unittest.mock.call(),unittest.mock.call()])
+
+    def test_display_probe_tracks_actual_owner(self):
+        import types
+        f=Path(__file__).parents[2]/'guard/panel/wifi_check.py'
+        w=types.ModuleType('check_test')
+        w.__file__=str(f)
+        exec(compile(f.read_bytes(),str(f),'exec'),w.__dict__)
+        with patch.object(Path,'read_text') as cg,patch.object(w.subprocess,'run') as proc:
+            proc.return_value.stdout=b'["ok","ok"]'
+            for unit in ('tid-panel','kvmcomm','other','kvmcomm.service/bad'):
+                cg.return_value='0::/system.slice/'+unit+'.service\n'
+                self.assertEqual(w.run_check(0),('ok','ok'))
+                owner=unit if unit=='kvmcomm' else 'tid-panel'
+                args=proc.call_args.args[0]
+                for dep in ('PartOf','After','Requisite'):self.assertIn(dep+'='+owner+'.service',args)
+                for prop in ('IPAddressDeny=any','IPAddressAllow=localhost','NoNewPrivileges=yes','DynamicUser=yes','CapabilityBoundingSet='):
+                    self.assertIn(prop,args)
+                w.run_check(0,True)
+                self.assertIn('Requisite=tid-panel.service',proc.call_args.args[0])
+            for bad in (b'',b'{}',b'{"ok":1,"no":1}',b'["ok","bad"]'):
+                proc.return_value.stdout=bad
+                with self.assertRaises(ValueError):w.run_check(0)
 
 class LcdStart(unittest.TestCase):
     """Only the timing and ownership protocol. No real process signals."""

@@ -351,6 +351,8 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
     import lcd_route
     from wifi_panel import Wifi,networks
     cfg=load()
+    from preferences import apply_zone,start_clock_watch
+    apply_zone(cfg)
     desk.animate=cfg['icons']
     if 'level' in cfg:
         try:level(cfg['level'])
@@ -476,6 +478,7 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
             try:trial.replace(trial.with_suffix('.frame'))
             except OSError:pass
         fade.frame(initial,time.monotonic(),False)
+    start_clock_watch()
     while True:
         now=time.monotonic()
         if now>=refresh:

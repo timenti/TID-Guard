@@ -104,13 +104,30 @@ def sample(changed_at,evidence=False):
         answer.append('unknown' if evidence and value=='no' else value)
     return tuple(answer)
 
+def _panel_worker():
+    # The vendor launcher runs TID inside kvmcomm after an intentional
+    # exit from the dedicated panel. Only bind the passive display probe
+    # to this unit when the calling process actually belongs to it.
+    try:
+        scopes=Path('/proc/self/cgroup').read_text('ascii').splitlines()
+    except (OSError,ValueError):
+        return WORKER
+    if not any(row in ('0::/system.slice/kvmcomm.service',
+                       '1:name=systemd:/system.slice/kvmcomm.service') for row in scopes):
+        return WORKER
+    return tuple(arg.replace('=tid-panel.service','=kvmcomm.service') for arg in WORKER)
+
 def run_check(since,evidence=False):
     # The panel remains AF_UNIX only. The worker has no executable path or URL
     # supplied by the user; systemd assigns it a temporary unprivileged UID.
     src=Path(__file__).read_bytes()
-    proc=subprocess.run([*WORKER,str(float(since)),'evidence' if evidence else 'display'],input=src,stdout=subprocess.PIPE,
+    worker=WORKER if evidence else _panel_worker()
+    proc=subprocess.run([*worker,str(float(since)),'evidence' if evidence else 'display'],input=src,stdout=subprocess.PIPE,
                         stderr=subprocess.DEVNULL,timeout=9,check=True)
-    row=tuple(json.loads(proc.stdout))
+    if not proc.stdout.strip():raise ValueError('inactive panel owner')
+    row=json.loads(proc.stdout)
+    if not isinstance(row,list):raise ValueError('bad result')
+    row=tuple(row)
     permitted=('offline','unknown','ok') if evidence else STATES
     if len(row)!=2 or any(v not in permitted for v in row):raise ValueError('bad result')
     return row

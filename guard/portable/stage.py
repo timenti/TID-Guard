@@ -35,7 +35,7 @@ def assemble(guard=GUARD):
         files['lib/'+name]=None,(here/name).read_bytes()
     files['lib/wifi_check.py']=None,(guard/'panel/wifi_check.py').read_bytes()
     # Share the exact existing fresh-registration check without importing panel UI in a service.
-    registration=(guard/'panel/wifi_status.py').read_text('utf8')
+    registration=(ui/'wifi_status.py').read_text('utf8')
     fn=registration[registration.index('def registered_since('):registration.index('class Settling:')]
     recon=(guard/'panel/wifi_reconnect.py').read_text('utf8')
     fn=replace_once(fn,'        from wifi_reconnect import properties,UNITS','')

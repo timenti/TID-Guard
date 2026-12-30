@@ -6,9 +6,15 @@
 
 ## When the clock is wrong and sign-in fails
 
-Starting with 0.9.3, open **Settings → Date and time** on the physical display. The page uses Moscow time (UTC+3) like the TID clock. Select **Synchronize** once. You can do this without a browser session.
+On the display, open **Settings → Date and time**. In 0.9.9, the panel requests a time sample when the network becomes available if the clock is still unsynchronized. Select **Synchronize** to retry manually. No browser sign-in is required. Leave the page open to see the status refresh automatically. USR isolation blocks these requests.
 
-The panel asks the [standard NanoKVM Pro time service](https://github.com/sipeed/NanoKVM-Pro/blob/3b45b354118570fbf8257e13237ae1d793c78c39/server/utils/chrony.go) for fresh measurements from its configured sources. Wait while corrections are in progress. If no reply arrives, check connectivity and reopen the page. USR isolation blocks this request. Once the clocks agree, wait for a fresh code and enter it only in Guard.
+The panel uses the configured sources of the [NanoKVM Pro time service](https://github.com/sipeed/NanoKVM-Pro/blob/3b45b354118570fbf8257e13237ae1d793c78c39/server/utils/chrony.go). Once synchronized, wait for a fresh code and enter it only in Guard.
+
+Under **Time zone**, choose a region and city or set a fixed UTC offset in 15-minute increments. Moscow is the default. City zones follow seasonal time rules. This affects the TID display only. System time and Guard code verification are unchanged.
+
+### Compatibility with 0.9.9
+
+An administrator upgrading from 0.9.8 must first update the trusted verifier locally, retaining the publisher key. The 31-file scope adds the site registration checks for the panel and route service. The old 29-file verifier rejects this package. The package cannot replace its own verifier. Confirm route readiness and an active panel service before installation.
 
 ## Single panel update starting with 0.9.4
 

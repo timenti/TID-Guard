@@ -22,6 +22,7 @@ REQUIRED=('tid-usr','tid-panel','tid-host-media','timenti-session-guard','timent
           'timenti-exchange-s3','timenti-kvm-extra','timenti-kvm-mcp-proxy','timenti-openai-mcp','timenti-nanokvm-tunnel')
 
 if PRODUCT_PLAN:
+    GROUPS['portable']=('tid-portable',)
     GROUPS['mcp']+=('timenti-kvm-transfer','timenti-kvm-power','timenti-kvm-pc-access')
     REQUIRED+=('tid-portable',*GROUPS['mcp'][2:])
 

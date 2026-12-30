@@ -35,7 +35,7 @@ class Panel(ut.TestCase):
         for result in ('wifi','vpn','back'):
             with patch.object(pref,'choose_row',return_value=result) as pick,patch.object(pref,'level',return_value=75),patch.object(w.Wifi,'home',return_value=('Home',3)):
                 self.assertEqual(pref.settings(None,None,None,u,pref.DEFAULT),None if result=='back' else result)
-                self.assertEqual([x[0] for x in pick.call_args.args[5]],['wifi','vpn','screen','motion','security','log'])
+                self.assertEqual([x[0] for x in pick.call_args.args[5]],['wifi','vpn','screen','motion','time','security','log'])
     def test_badges(self):
         base=t.launcher(u.face,-1,(1,3,2))
         for i,(l,y,r,bm) in enumerate(t.RECT):

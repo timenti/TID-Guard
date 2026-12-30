@@ -1,9 +1,9 @@
 """Local panel preferences. Never edits the vendor's recovery or access settings."""
-import json,os,tempfile,time
+import json,os,tempfile,time,threading,subprocess
 from functools import lru_cache
 from pathlib import Path
 from tid_ui import header,label,group,rule,put,arrow,toggle,WHITE,MUTED,BACK
-from lcd_engine import bar_segment
+from lcd_engine import bar_segment,canvas
 from touch_ui import choose_row,check_alert
 from panel import Gesture
 
@@ -17,6 +17,8 @@ def load():
         cfg=json.loads(PATH.read_text())
         for key in values:
             if type(cfg.get(key)) is type(values[key]):values[key]=cfg[key]
+        if isinstance(cfg.get('zone'),str) and zone_info(cfg['zone']) is not None:
+            values['zone']=cfg['zone']
         if values['delay'] not in (3,4,5):values['delay']=5
         if type(cfg.get('level')) is int and 5<=cfg['level']<=100:values['level']=cfg['level']
     except (OSError,ValueError,AttributeError):pass
@@ -122,7 +124,7 @@ SECURITY=[('guests','Вход и права гостей','people'),
           ('storage','Доступ к дискам','devices'),
           ('sessions','Активные сеансы','sessions')]
 
-RELEASE='v0.9.8'
+RELEASE='v0.9.9'
 UPDATER=Path('/usr/local/libexec/tid-release.pyz')
 def updates_module():
     if not UPDATER.is_file() or UPDATER.is_symlink():return None
@@ -223,10 +225,9 @@ class UpdateView:
              [(61,36),(61,14),(71,14),(71,28)]+
              bezier((79,28),(86,28),(90,25),(90,18))+
              bezier((90,18),(90,11),(86,8),(79,8))+[(58,8)])
-        glyph=Image.new('L',(320,172))
-        glyph.paste(mask.resize((124,45),Image.Resampling.LANCZOS),(98,54))
-        face=Image.new('RGB',glyph.size)
-        face.paste('#f6f8fc',mask=glyph)
+        glyph=mask.resize((124,45),Image.Resampling.LANCZOS)
+        face=canvas()
+        face.paste('#f6f8fc',(98,54,222,99),glyph)
         return face
 
     # Render only the margins. The field behind the wordmark stays RGB zero.
@@ -267,15 +268,14 @@ class UpdateView:
         frame=self.logo.crop((0,76-center,320,248-center))
         self._waves(frame,now,center)
         if service:
-            from lcd_ink import pen
-            from lcd_engine import face
+            from lcd_engine import face,pen
             label(pen(frame),face,160,127,'Сервисный режим',306,17,False,'#c7c9cf','m')
         return frame
 
     def frame(self,stage,now,animate):
         from PIL import ImageDraw
         import lcd_engine as lcd
-        from lcd_ink import pen
+        from lcd_engine import pen
         from lcd_style import RED
         state,tag=stage
         if self.logo is None:self.logo=self._wordmark()
@@ -378,7 +378,7 @@ def settings(nav,display,touch,ui,cfg,position=None):
         parent=None
         if res=='back':return
         if res=='time':
-            time_settings(nav,display,touch,ui,pos)
+            time_settings(nav,display,touch,ui,pos,cfg)
             continue
         if res=='updates':
             update_settings(updates_module(),options,nav,display,touch,cfg['icons'])
@@ -409,6 +409,99 @@ def settings(nav,display,touch,ui,cfg,position=None):
                 return selected
 
 
+DEFAULT_ZONE='Europe/Moscow'
+REGIONS={'Europe':'Европа','Asia':'Азия','America':'Америка','Africa':'Африка',
+         'Australia':'Австралия','Pacific':'Тихий океан','Indian':'Индийский океан',
+         'Atlantic':'Атлантика','Arctic':'Арктика','Antarctica':'Антарктида'}
+CITIES={'Moscow':'Москва','Kaliningrad':'Калининград','Volgograd':'Волгоград',
+        'Samara':'Самара','Yekaterinburg':'Екатеринбург','Omsk':'Омск','Novosibirsk':'Новосибирск',
+        'Irkutsk':'Иркутск','Yakutsk':'Якутск','Vladivostok':'Владивосток','Magadan':'Магадан',
+        'Kamchatka':'Камчатка','Krasnoyarsk':'Красноярск','London':'Лондон','Paris':'Париж',
+        'Berlin':'Берлин','Dubai':'Дубай','Tokyo':'Токио','New_York':'Нью-Йорк'}
+
+def offset_name(minutes):
+    hour,minute=divmod(abs(minutes),60)
+    return 'UTC'+('+' if minutes>=0 else '-')+f'{hour:02}:{minute:02}'
+
+@lru_cache(maxsize=32)
+def zone_info(name):
+    """Only civil display time changes. The system clock and audit timestamps stay intact."""
+    import re
+    from datetime import timezone,timedelta
+    if not isinstance(name,str) or len(name)>80:return None
+    if re.fullmatch(r'UTC[+-][0-9]{2}:(00|15|30|45)',name):
+        minutes=(int(name[4:6])*60+int(name[7:]))*(-1 if name[3]=='-' else 1)
+        if -720<=minutes<=840 and name==offset_name(minutes):
+            return timezone(timedelta(minutes=minutes))
+        return None
+    if name.split('/')[0] not in REGIONS or not re.fullmatch(r'[A-Za-z]+(/[A-Za-z0-9_+-]+){1,2}',name):
+        return None
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(name)
+    except (ImportError,KeyError,ValueError,OSError):
+        # Minimal images can have no tzdata. Keep the previous display default.
+        if name==DEFAULT_ZONE:return timezone(timedelta(hours=3))
+        return None
+
+def display_zone(cfg):
+    name=cfg.get('zone')
+    return (zone_info(name) if isinstance(name,str) else None) or zone_info(DEFAULT_ZONE)
+
+def apply_zone(cfg):
+    import clockface
+    zone=display_zone(cfg)
+    if zone!=clockface.ZONE:
+        clockface.ZONE=zone
+        clockface.clock.cache_clear()
+
+@lru_cache(maxsize=1)
+def _cities():
+    try:
+        from zoneinfo import available_timezones
+        names=available_timezones()
+    except (ImportError,ValueError,OSError):
+        names=set()
+    return tuple(sorted(n for n in names if n.partition('/')[0] in REGIONS and '/' in n))
+
+def _city(name):
+    key=name.split('/',1)[1]
+    return CITIES.get(key,key.replace('_',' ').replace('/',' · '))
+
+def zone_menu(nav,display,touch,ui,pos,cfg):
+    current=cfg.get('zone',DEFAULT_ZONE)
+    def rows(title,items):
+        return choose_row(nav,display,touch,ui,title,items,position=pos,compact=True)
+    def entry(key,title):
+        return (key,title,'clock','Выбрано' if key==current else '')
+    while True:
+        names=_cities()
+        areas={n.partition('/')[0] for n in names}
+        items=[entry(DEFAULT_ZONE,'Москва'),entry('UTC+00:00','UTC'),('offset','Смещение UTC','clock')]
+        items.extend((k,v,'clock') for k,v in REGIONS.items() if k in areas)
+        choice=rows('Часовой пояс',items)
+        if choice=='back':return
+        if choice=='offset':
+            # All quarter-hour offsets are available even without tzdata.
+            from datetime import datetime
+            minutes=int(datetime.now(display_zone(cfg)).utcoffset().total_seconds()//60)
+            pos.setdefault('Смещение UTC',max(0,(minutes+720)//15-1))
+            options=[entry(offset_name(m),offset_name(m)) for m in range(-720,841,15)]
+            choice=rows('Смещение UTC',options)
+        elif choice in REGIONS:
+            keys=sorted((n for n in names if n.startswith(choice+'/')),key=_city)
+            options=[entry(n,_city(n)) for n in keys]
+            if current in keys:pos.setdefault(REGIONS[choice],max(0,keys.index(current)-1))
+            choice=rows(REGIONS[choice],options)
+        if choice=='back':continue
+        if zone_info(choice) is None:return 'zone_error'
+        try:
+            if current!=choice:save(cfg,'zone',choice)
+        except OSError:return 'zone_error'
+        apply_zone(cfg)
+        return 'saved'
+
+
 # The management action stays on the physical panel. Only Chrony's own
 # configured sources are used. No new server, clock step or network route.
 def _time_allowed():
@@ -424,7 +517,10 @@ def _chrony(measure=False):
     import subprocess
     binary=next((p for p in ('/usr/bin/chronyc','/usr/sbin/chronyc') if os.access(p,os.X_OK)),None)
     if not binary:raise FileNotFoundError('chronyc')
-    args=['burst','4/4'] if measure else ['-n','-c','tracking']
+    if measure in ('onoffline','refresh'):args=[measure]
+    elif measure is True:args=['burst','4/4']
+    elif measure is False:args=['-n','-c','tracking']
+    else:raise ValueError('unknown clock request')
     if measure and not _time_allowed():raise PermissionError('isolation')
     result=subprocess.run([binary,*args],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL,timeout=2,check=True,env={'LC_ALL':'C'})
@@ -452,101 +548,200 @@ def _clock_sample(line):
 def _valid_clock(sample,now,window):
     return sample is not None and -1<=now-sample[0]<=window and sample[1]<1
 
+
+_CLOCK_LOCK=threading.Lock()
+_CLOCK_ERRORS=(ValueError,OSError,subprocess.SubprocessError)
+_watch=None
+
+def _route_key():
+    # The USB management link is not an Internet route. Never read or
+    # retain SSIDs, credentials or profile contents in the time watcher.
+    try:
+        for line in Path('/proc/net/route').read_text('ascii').splitlines()[1:]:
+            row=line.split()
+            if (len(row)>=8 and row[0] in ('wlan0','eth0','eth1') and
+                    row[1]==row[7]=='00000000' and int(row[3],16)&1):
+                return row[0],row[2]
+    except (OSError,ValueError):pass
+    return None
+
+def _request_samples(before):
+    # With no route at boot chronyd may have no resolved source to burst.
+    # An older daemon can still measure known sources without refresh.
+    if not _valid_clock(before,time.time(),3600):
+        # In chrony 4.2 refresh only replaces existing addresses. Re-evaluate
+        # connectivity as well to retry sources still awaiting their first DNS answer.
+        for mode in ('onoffline','refresh'):
+            try:_chrony(mode)
+            except PermissionError:raise
+            except _CLOCK_ERRORS:pass
+    _chrony(True)
+
+class ClockWatch:
+    """One bounded sequence per link. Normal periodic polling belongs to chronyd."""
+    RETRY=(12,35,90,240)
+    def __init__(self):
+        self.route=None
+        self.due=0
+        self.attempt=0
+        self.last_request=-100.
+    def poll(self,now,route):
+        if route!=self.route:
+            self.route=route
+            self.attempt=0
+            self.due=max(now,self.last_request+8)
+        if not route or now<self.due or not _CLOCK_LOCK.acquire(False):return
+        try:
+            if not _time_allowed():return
+            self.due=now+3
+            sample=_chrony()
+            if _valid_clock(sample,time.time(),3600):
+                self.due=float('inf')
+                return
+            # No network requests from the paint loop. Rate-limit flapping links.
+            self.last_request=now
+            self.due=now+(self.RETRY[self.attempt] if self.attempt<len(self.RETRY) else float('inf'))
+            self.attempt+=1
+            _request_samples(sample)
+        except _CLOCK_ERRORS:pass
+        finally:_CLOCK_LOCK.release()
+
+    def run(self):
+        while True:
+            self.poll(time.monotonic(),_route_key() if _time_allowed() else None)
+            time.sleep(1.0 if self.route is None else 2.0)
+
+def start_clock_watch():
+    global _watch
+    if _watch is not None and _watch.is_alive():return
+    _watch=threading.Thread(target=ClockWatch().run,daemon=True,name='tid-time')
+    try:_watch.start()
+    except RuntimeError:_watch=None
+
 def _measure_clock(before,stop,progress):
-    import subprocess
     if not _time_allowed():return 'blocked'
     if stop.is_set():return 'cancelled'
-    _chrony(True)
-    end=time.monotonic()+24
+    if not _valid_clock(before,time.time(),3600) and _route_key() is None:return 'offline'
+    _request_samples(before)
+    end=time.monotonic()+12
     waiting='timeout'
-    while not stop.wait(.8) and time.monotonic()<end:
+    unchanged=None
+    while not stop.wait(.5) and time.monotonic()<end:
         if not _time_allowed():return 'blocked'
         try:sample=_chrony()
-        except (OSError,ValueError,subprocess.SubprocessError):continue
-        if sample is None or (before and sample[0]==before[0]):continue
+        except _CLOCK_ERRORS:continue
+        unchanged=None
+        if sample is None:continue
         if time.monotonic()>=end:break
-        if _valid_clock(sample,time.time(),30):return 'updated'
-        if sample[1]>=1:
+        if _valid_clock(sample,time.time(),3600):
+            if before and sample[0]==before[0]:
+                # A trusted clock does not become an error just because the
+                # reference did not change. Only a new reference says updated.
+                unchanged=sample
+                if end-time.monotonic()<=9:return 'ok'
+            elif _valid_clock(sample,time.time(),30):return 'updated'
+        if sample[1]>=1 and waiting!='adjusting':
             waiting='adjusting'
             progress('adjusting')
+    if _valid_clock(unchanged,time.time(),3600):return 'ok'
     return waiting
 
-_CLOCK_LOCK=None
-def time_settings(nav,display,touch,ui,pos):
-    import subprocess,threading
+def time_settings(nav,display,touch,ui,pos,cfg=None):
     from queue import SimpleQueue,Empty
-    global _CLOCK_LOCK
-    if _CLOCK_LOCK is None:_CLOCK_LOCK=threading.Lock()
+    cfg=load() if cfg is None else cfg
     stop=threading.Event()
     events=SimpleQueue()
     state='checking'
     busy=True
-    def worker(sync):
-        if not _CLOCK_LOCK.acquire(blocking=False):
-            events.put(('busy',False))
-            return
+    pending=False
+    due=0.
+    note=None
+    def worker(sync,results):
         try:
-            before=_chrony()
-            if sync:
-                status=_measure_clock(before,stop,lambda msg:events.put((msg,True)))
-            elif not _time_allowed():status='blocked'
-            elif _valid_clock(before,time.time(),3600):status='ok'
-            elif before and before[1]>=1:status='adjusting'
-            else:status='unknown'
-        except (OSError,ValueError,subprocess.SubprocessError):
-            status='unavailable'
-        finally:
-            _CLOCK_LOCK.release()
-        events.put((status,False))
+            with _CLOCK_LOCK:
+                if stop.is_set():return
+                if not _time_allowed():status='blocked'
+                else:
+                    before=_chrony()
+                    if sync:
+                        status=_measure_clock(before,stop,lambda msg:results.put((msg,True)))
+                    elif _valid_clock(before,time.time(),3600):status='ok'
+                    elif before and before[1]>=1:status='adjusting'
+                    else:status='unknown' if _route_key() else 'offline'
+        except PermissionError:status='blocked'
+        except _CLOCK_ERRORS:status='unavailable'
+        results.put((status,False))
+
     def start(sync):
-        try:threading.Thread(target=worker,args=(sync,),daemon=True).start()
+        nonlocal pending
+        pending=True
+        try:threading.Thread(target=worker,args=(sync,events),daemon=True).start()
         except RuntimeError:events.put(('unavailable',False))
+
+    def items():
+        return [('zone',)]+([('sync',)] if not busy and state!='blocked' else [])
+
     def changes(anchor,offset):
-        nonlocal state,busy
-        was_enabled=not busy and state!='blocked'
+        nonlocal state,busy,pending,due
+        old=items()
         try:
-            while True:state,busy=events.get_nowait()
+            while True:
+                result,working=events.get_nowait()
+                if not (result=='unknown' and state=='timeout'):state=result
+                if not working:
+                    pending=busy=False
+                    due=time.monotonic()+(8 if state in ('ok','updated') else 3)
         except Empty:pass
-        enabled=not busy and state!='blocked'
-        if enabled!=was_enabled:return ([('sync',)] if enabled else []),0
+        if not pending and time.monotonic()>=due:start(False)
+        if items()!=old:return items(),0
+
     def tick():
         return int(time.time()),state,busy
+
     def paint(*args):
-        return time_frame(ui,time.time(),state,busy)
+        return time_frame(ui,time.time(),note or state,busy,cfg)
+
     try:
         start(False)
         while True:
-            result=choose_row(nav,display,touch,ui,'Дата и время',[],position=pos,
+            result=choose_row(nav,display,touch,ui,'Дата и время',items(),position=pos,
                               compact=True,painter=paint,repaint=tick,updates=changes)
-            if result!='sync':return
-            if not busy and state!='blocked':
+            note=None
+            if result=='zone':
+                if zone_menu(nav,display,touch,ui,pos,cfg)=='zone_error':note='zone_error'
+            elif result=='sync' and not busy and state!='blocked':
+                # A passive sample may already be in flight. Join it off the
+                # UI thread and discard only that older result.
+                if pending:events=SimpleQueue()
                 state,busy='waiting',True
                 start(True)
+            else:return
     finally:
         stop.set()
 
-def time_frame(ui,stamp,state,busy):
+def time_frame(ui,stamp,state,busy,cfg=None):
     from datetime import datetime
-    from clockface import ZONE
     from lcd_engine import action_button
     from lcd_style import RED
-    dt=datetime.fromtimestamp(stamp,ZONE)
+    dt=datetime.fromtimestamp(stamp,display_zone(cfg or {}))
     im,d=header(ui,'Дата и время')
-    group(d,42,120)
-    label(d,ui.face,17,65,dt.strftime('%H:%M:%S'),151,26,True)
-    label(d,ui.face,300,65,dt.strftime('%d.%m.%Y'),126,18,False,WHITE,'r')
-    rule(d,86,17)
-    label(d,ui.face,17,104,'МСК · UTC+3',111,15,False,MUTED)
-    value={'checking':'Проверка…','ok':'Синхронизировано','unknown':'Нет свежих данных',
-           'waiting':'Ждём ответ…','updated':'Время обновлено','timeout':'Нет ответа',
-           'adjusting':'Идёт коррекция','unavailable':'Служба недоступна',
+    group(d,42,121)
+    label(d,ui.face,16,56,dt.strftime('%H:%M:%S'),136,21,True)
+    label(d,ui.face,300,56,dt.strftime('%d.%m.%Y'),131,17,False,WHITE,'r')
+    value={'checking':'Проверяем время…','ok':'Синхронизировано','unknown':'Ждём синхронизацию',
+           'offline':'Проверьте подключение',
+           'waiting':'Запрос точного времени…','updated':'Время обновлено','timeout':'Нет свежих данных',
+           'adjusting':'Идёт коррекция','unavailable':'Служба недоступна','zone_error':'Пояс не сохранён',
            'blocked':'Доступ закрыт','busy':'Проверка занята'}[state]
-    tone=RED if state in ('timeout','unavailable','blocked') else MUTED
-    label(d,ui.face,300,104,value,168,15,False,tone,'r')
+    tone=RED if state in ('unavailable','blocked','zone_error') else MUTED
+    label(d,ui.face,16,75,value,285,14,False,tone)
+    rule(d,85,16)
+    label(d,ui.face,16,103,'Часовой пояс',153,17)
+    offset=offset_name(int(dt.utcoffset().total_seconds()//60))
+    label(d,ui.face,278,103,offset,112,16,False,MUTED,'r')
+    arrow(d,296,103)
     box=(3,127,316,169)
     enabled=not busy and state!='blocked'
     text='Синхронизировать' if enabled else 'Синхронизация…' if busy else 'Недоступно'
-    if state=='checking':text='Проверяем время…'
     action_button(ui,d,box,text,primary=enabled,enabled=enabled)
-    return im,[('back',BACK)]+([('sync',box)] if enabled else [])
-
+    return im,[('back',BACK),('zone',(3,85,316,121))]+([('sync',box)] if enabled else [])
