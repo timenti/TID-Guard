@@ -53,11 +53,28 @@ class Docs(unittest.TestCase):
         version = compiler["HEADER"].search(read(DOCS / "RELEASES.md"))[1]
         commit = "3" * 40
         body = compiler["render"](version, commit)
-        self.assertIn(f"/{commit}/assets/releases/{version}.png)", body)
         self.assertNotIn("\n## ", body)
-        with Image.open(ROOT / f"assets/releases/{version}.png") as preview:
+        self.assertNotIn("../assets/releases/", body)
+        urls = re.findall(r'!\[[^]]+\]\(([^)]+\.gif)\)', body)
+        prefix = f"https://raw.githubusercontent.com/timenti/TID-Guard/{commit}/assets/releases/"
+        self.assertTrue(urls)
+        self.assertEqual(len(urls), len(set(urls)))
+        self.assertEqual(set(urls), {prefix + f.name for f in (ROOT / 'assets/releases').glob(version + '-*.gif')})
+        for url in urls:
+            self.assertTrue(url.startswith(prefix + version + '-'))
+            with Image.open(ROOT / "assets/releases" / url.split('/')[-1]) as preview:
+                self.assertEqual(preview.format, "GIF")
+                self.assertTrue(preview.is_animated)
+                self.assertEqual(preview.info['loop'], 0)
+        # Published before the animation requirement. Its historical cover
+        # and commit-qualified URL must continue to work for notes-only edits.
+        legacy = compiler["render"]("0.9.3", commit)
+        self.assertIn(prefix + "0.9.3.png)", legacy)
+        with Image.open(ROOT / "assets/releases/0.9.3.png") as preview:
             self.assertEqual(preview.format, "PNG")
             preview.verify()
+        with self.assertRaises(ValueError):
+            compiler["animations"]("No demo", version, ROOT)
         with self.assertRaises(ValueError):
             compiler["render"](version, "main")
 
