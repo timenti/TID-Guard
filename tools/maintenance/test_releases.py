@@ -33,10 +33,10 @@ class Releases(unittest.TestCase):
     def test_screen_in_the_same_archive(self):
         with zipfile.ZipFile(io.BytesIO(self.raw)) as z:
             meta=json.loads(z.read('manifest.json'))
-            self.assertEqual(len(meta['after']),31)
+            self.assertEqual(len(meta['after']),33)
             self.assertEqual({k for k in r.KEYS if meta['before'][k]!=meta['after'][k]},
                              {'panel/wifi_check.py','portable/base-deps.json','panel/home_loop.py',
-                              'panel/preferences.py','panel/wifi_status.py','portable/registration.py'})
+                              'panel/preferences.py','panel/clockface.py','panel/home25.py','panel/wifi_status.py','portable/registration.py'})
             self.assertEqual(z.read('program/panel/screen.py'),
                              (Path(__file__).parents[2]/'guard/panel/screen.py').read_bytes())
             older={**meta['before'],'panel/screen.py':'1ec532833e275e03fe6bfa8e54e952277ddf0cd2522e47d78aa6fc2b2f8912dd'}
@@ -228,7 +228,7 @@ class Releases(unittest.TestCase):
         plan=dict(targets=manifest['after'],base=dict(files=base))
         change=tx.Change(None,plan,None,Path('.'),{})
         self.assertEqual(change.services,['tid-panel','tid-portable'])
-        self.assertEqual(len(change.diff),6)
+        self.assertEqual(len(change.diff),8)
         self.assertFalse(change.media)
 
 class ClockTests(unittest.TestCase):
@@ -246,6 +246,81 @@ class ClockTests(unittest.TestCase):
                     'lcd_engine':unittest.mock.Mock(canvas=lambda:Image.new('RGB',(320,172))),
                     'touch_ui':unittest.mock.Mock()}):
             exec(compile(data['guard/panel/preferences.py'],'preferences.py','exec'),cls.p.__dict__)
+    def test_clock_alerts_only_after_grace_and_clear_after_sync(self):
+        p=self.p
+        w=p.ClockWatch()
+        with patch.object(p,'_health',w),patch.object(p,'_time_allowed',return_value=True),patch.object(p,'_chrony',return_value=None) as request:
+            b=p.NoticeBook({})
+            w.poll(0,None)
+            w.poll(14,None)
+            b.refresh(('unknown','off','wait'))
+            self.assertIsNone(b.slot())
+            w.poll(15,None)
+            b.refresh(('unknown','off','wait'))
+            self.assertEqual(b.slot(),'network')
+            w.poll(16,'wlan')
+            b.refresh(('direct','off','ok'))
+            self.assertIsNone(b.slot())
+            w.poll(28,'wlan')
+            b.refresh(('direct','off','ok'))
+            self.assertEqual(b.slot(),'time')
+            request.return_value=(p.time.time(),.01)
+            w.poll(63,'wlan')
+            b.refresh(('direct','off','ok'))
+            self.assertIsNone(b.slot())
+
+    def test_disabled_auto_schedule_only_checks_metadata(self):
+        import types
+        ui=types.ModuleType('offline_updater')
+        with patch.dict(sys.modules,{'tid_ui':unittest.mock.Mock(),'lcd_engine':unittest.mock.Mock()}):
+            exec(compile(Path(__file__).with_name('tid_update_ui.py').read_bytes(),'ui.py','exec'),ui.__dict__)
+        with TemporaryDirectory() as td,patch.object(Path,'is_file',return_value=True),patch.object(ui,'start') as start,patch.object(ui,'read_result',return_value={}):
+            ui.AUTO=Preference(Path(td).resolve())
+            ui.IDLE=Path(td)/'idle'
+            ui.IDLE.write_bytes(b'idle')
+            for n in range(60):ui.idle(n,True,CURRENT,None)
+            start.assert_not_called()
+            self.assertFalse(ui.IDLE.exists())
+            for n in range(60,121):ui.idle(n,True,CURRENT,None)
+            start.assert_called_once_with(None,'notice')
+            self.assertFalse(ui.IDLE.exists())
+            ui.idle(122,False,CURRENT,None)
+            ui.idle(722,True,CURRENT,None)
+            start.assert_called_once_with(None,'notice')
+            with patch.object(Path,'is_file',return_value=False):
+                for n in range(4000,4065):ui.idle(n,True,CURRENT,None)
+            start.assert_called_once_with(None,'notice')
+            self.assertFalse(ui.IDLE.exists())
+
+    def test_release_dot_only_clears_on_its_own_page(self):
+        import types
+        from unittest.mock import Mock
+        p=self.p
+        ui=types.ModuleType('offline_updater')
+        with patch.dict(sys.modules,{'tid_ui':Mock(),'lcd_engine':Mock()}):
+            exec(compile(Path(__file__).with_name('tid_update_ui.py').read_bytes(),'ui.py','exec'),ui.__dict__)
+        with TemporaryDirectory() as td,patch.dict(sys.modules,{'lcd_engine':Mock(),'wifi_link':Mock(),'lcd_route':Mock()}),patch.object(p,'updates_module',return_value=ui),patch.object(p,'PATH',Path(td)/'prefs'),patch.object(p,'level',return_value=64):
+            ui.STATE=Path(td).resolve()
+            ui.RESULT=ui.STATE/'result'
+            ui.screen=Mock(return_value=(None,[('back',()),('review',())]))
+            import wifi_link
+            wifi_link.Wifi.return_value.home.return_value=('Lab',3)
+            cfg=dict(p.DEFAULT)
+            b=p.NoticeBook(cfg,ui)
+            tag='v0.9.10'
+            ui.RESULT.write_text(json.dumps(dict(state='available',tag=tag,stamp=int(p.time.time()))))
+            b.refresh(('lost','auto','fault'))
+            with patch.object(p,'choose_row',return_value='back'):
+                p.settings(None,None,None,None,cfg,{},b)
+            self.assertEqual(b.mark('updates'),'new')
+            with patch.object(p,'choose_row',side_effect=['updates','back','back']):
+                p.settings(None,None,None,None,cfg,{},b)
+            self.assertIsNone(b.mark('updates'))
+            self.assertEqual(b.slot(),'network')
+            self.assertEqual(p.load()['seen'],{'updates':tag})
+            b.refresh(('direct','off','ok'))
+            self.assertIsNone(b.slot())
+
     def test_panel_intro_loop(self):
         from PIL import ImageChops
         view=self.p.UpdateView(None)
@@ -978,6 +1053,37 @@ class Manager(unittest.TestCase):
         with patch.object(m,'time',clock),patch.object(m.tx,'usr_open'),patch.object(m,'runner') as check:
             self.assertFalse(m.stable('example',20))
             self.assertEqual(check.call_args.args[-1],2)
+
+    def test_notice_is_metadata_only_and_yields_to_an_interactive_check(self):
+        import release_manager as m
+        from contextlib import ExitStack
+        with TemporaryDirectory() as d,ExitStack() as st:
+            def fake(obj,field,*args,**kw):return st.enter_context(patch.object(obj,field,*args,**kw))
+            root=Path(d).resolve()
+            fake(m,'STATE',root)
+            fake(m,'RESULT',root/'status')
+            fake(m.tx,'STORE',root)
+            permit=fake(m.tx,'usr_open')
+            fake(m,'installed',return_value=CURRENT)
+            latest=fake(m.client,'latest',return_value=TAG)
+            download=fake(m.client,'download')
+            runner=fake(m,'runner')
+            m.notice()
+            self.assertEqual(json.loads(m.RESULT.read_bytes())['tag'],TAG)
+            self.assertEqual(permit.call_count,2)
+            def changed(*args):
+                m.report('checking')
+                return TAG
+            latest.side_effect=changed
+            m.notice()
+            self.assertEqual(json.loads(m.RESULT.read_bytes())['state'],'checking')
+            latest.side_effect=OSError()
+            with self.assertRaises(OSError):m.notice()
+            self.assertEqual(json.loads(m.RESULT.read_bytes())['state'],'checking')
+            permit.side_effect=PermissionError()
+            with self.assertRaises(PermissionError):m.notice()
+            download.assert_not_called()
+            runner.assert_not_called()
 
     def test_activity_during_auto(self):
         import release_manager as m

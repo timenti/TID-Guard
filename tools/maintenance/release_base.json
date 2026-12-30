@@ -13,6 +13,8 @@
   "mcp/windows_read.py": "a266676f0cc4323de54b8834cf06b127322f31656cae6bb06cb1637340003e9e",
   "panel/apps/Guard/editor.py": "45cd32af2f6212e2dcbebb4f2baf78cce24ee2cfa7cb999ffe43cc27bf371e19",
   "panel/apps/Guard/hardware.py": "fee7693c44ff738d940d380c3647bfa74ebab3c5c23000ef716b755e8b1f8095",
+  "panel/clockface.py": "3f42c0182f39a858c8233c1b28bde88d152b30afd7cca3c6a76000c77be578c7",
+  "panel/home25.py": "d7b9720c1630ea86f36acfba4c9e403c9427032275c60750d12fccb6090d4a56",
   "panel/home_loop.py": "18306513977c334564e03c2b2938c784c0e856193b6eb4468c79a8918ac5bced",
   "panel/preferences.py": "f227a9b8b4de3dabb0d94418f1e6031d56bff1394ea45e594cb20b832811a962",
   "panel/screen.py": "91863d13dbcc3d9574a06c0a30512b60a5b419cdac55d890df79d96eb6f68ab0",

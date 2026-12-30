@@ -7,7 +7,7 @@ KEYS=frozenset("""
 guard/exchange/app.js guard/exchange/index.html guard/guard_auth.py guard/guest_policy.py guard/web/assets/guard.css
 mcp/mcp-extra.py mcp/monitor_view.py mcp/nanokvm_control.py mcp/nanokvm_hid_reset.py mcp/nanokvm_transfer.py
 mcp/rotate-transfers-v1.py mcp/windows_read.py panel/apps/Guard/editor.py panel/apps/Guard/hardware.py
-panel/wifi_check.py panel/wifi_status.py portable/registration.py panel/screen.py panel/preferences.py panel/home_loop.py portable/base-deps.json storage/exchange_usb_guard.py storage/web/app.js
+panel/wifi_check.py panel/wifi_status.py portable/registration.py panel/screen.py panel/clockface.py panel/home25.py panel/preferences.py panel/home_loop.py portable/base-deps.json storage/exchange_usb_guard.py storage/web/app.js
 storage/windows/Build-StorageApp.ps1 storage/windows/HostBridge.cs storage/windows/Install-PortableKVM.ps1
 storage/windows/PortableKVM.Common.ps1 storage/windows/PortableKVM.Mount.ps1 storage/windows/Start-PortableKVM.ps1
 storage/windows/StorageApp.cs storage/windows/Uninstall-PortableKVM.ps1

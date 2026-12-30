@@ -36,6 +36,91 @@ class Panel(ut.TestCase):
             with patch.object(pref,'choose_row',return_value=result) as pick,patch.object(pref,'level',return_value=75),patch.object(w.Wifi,'home',return_value=('Home',3)):
                 self.assertEqual(pref.settings(None,None,None,u,pref.DEFAULT),None if result=='back' else result)
                 self.assertEqual([x[0] for x in pick.call_args.args[5]],['wifi','vpn','screen','motion','time','security','log'])
+    def test_clock_priority_and_recovery(self):
+        from clockface import clock,layout
+        cfg=dict(pref.DEFAULT)
+        feed=Mock()
+        feed.read_result.return_value={}
+        b=pref.NoticeBook(cfg,feed)
+        with patch.object(pref,'PATH',temp(self)/'prefs'),patch.object(pref,'_health',NS(offline=False,trouble=False)):
+            self.assertIsNone(b.slot())
+            b.refresh(('probe','auto','wait'))
+            self.assertIsNone(b.slot())
+            b.refresh(('lost','auto','fault'))
+            feed.read_result.return_value=dict(state='available',tag='v0.9.10')
+            pref._health.trouble=True
+            b.refresh(('switch','auto','wait'))
+            self.assertEqual((b.slot(),b.mark('updates'),b.mark('time')),('network','new','error'))
+            b.ack('wifi')
+            self.assertEqual(b.slot(),'network')
+            b.refresh(('failed','always','fault'))
+            self.assertEqual((b.slot(),b.mark('wifi'),b.mark('vpn')),('vpn',None,'error'))
+            b.refresh(('vpn','always','ok'))
+            self.assertEqual(b.slot(),'time')
+            pref._health.trouble=False
+            b.refresh(('direct','off','ok'))
+            self.assertEqual(b.slot(),'info')
+            pos={}
+            b.locate(pos)
+            self.assertGreater(pos['Настройки'],0)
+            self.assertNotIn('seen',cfg)
+            b.ack('updates')
+            self.assertIsNone(b.slot())
+            b=pref.NoticeBook(pref.load(),feed)
+            b.refresh(('direct','off','ok'))
+            self.assertIsNone(b.slot())
+            feed.read_result.return_value=dict(state='available',tag='v0.9.11')
+            b.refresh(('direct','off','ok'))
+            self.assertEqual(b.slot(),'info')
+            feed.read_result.return_value=dict(state='current')
+            b.refresh(('direct','off','ok'))
+            self.assertIsNone(b.slot())
+        for a,b in ((0,0),(2,0),(0,1),(3,5)):
+            seen=set()
+            for mark in ('network','vpn','time','error','info'):
+                rects=layout(a,b,mark)
+                self.assertEqual(len(rects),3)
+                x,width=rects[-1]
+                self.assertEqual(width,30)
+                self.assertLessEqual(x+width,320)
+                icon=clock(30000000,a,b,mark).crop((x,5,x+width,35))
+                self.assertEqual(any(r>220 and g<120 for r,g,_ in icon.get_flattened_data()),mark!='info')
+                seen.add(icon.tobytes())
+            self.assertEqual(len(seen),5)
+    def test_dots_follow_child_and_do_not_create_wheel_targets(self):
+        cfg=dict(pref.DEFAULT)
+        b=pref.NoticeBook(cfg)
+        b.offer('storage','v1')
+        b.offer('motion','v2')
+        with patch.object(pref,'PATH',temp(self)/'prefs'):
+            self.assertEqual(b.mark('security'),'new')
+            b.ack('security')
+            self.assertEqual(b.mark('security'),'new')
+            args=(u,'Безопасность',pref.SECURITY,0,None,'',None,True)
+            clean,taps=t.rows(*args)
+            marked,targets=b.paint(*args)
+            self.assertEqual(taps,targets)
+            bounds=ImageChops.difference(marked,clean).getbbox()
+            _,top,_,end=dict(taps)['storage']
+            self.assertTrue(top<=bounds[1]<bounds[3]<=end)
+            b.ack('storage')
+            self.assertIsNone(b.mark('security'))
+            self.assertEqual(b.mark('motion'),'new')
+            b.fault('storage',True)
+            b.ack('storage')
+            self.assertEqual(b.mark('security'),'error')
+            b.fault('storage',False)
+            self.assertIsNone(b.mark('security'))
+            self.assertEqual(b.slot(),'info')
+    def test_notice_tap_opens_settings_without_consuming_the_event(self):
+        cfg=dict(pref.DEFAULT)
+        b=pref.NoticeBook(cfg)
+        b.offer('wifi','test-1')
+        with patch.object(pref,'PATH',temp(self)/'prefs'),patch.object(pref,'level',return_value=60),patch.object(w.Wifi,'home',return_value=('Lab',3)),patch.object(pref,'choose_row',side_effect=['back','wifi']):
+            pref.settings(None,None,None,u,cfg,{},b)
+            self.assertEqual(b.mark('wifi'),'new')
+            self.assertEqual(pref.settings(None,None,None,u,cfg,{},b),'wifi')
+            self.assertIsNone(b.mark('wifi'))
     def test_badges(self):
         base=t.launcher(u.face,-1,(1,3,2))
         for i,(l,y,r,bm) in enumerate(t.RECT):

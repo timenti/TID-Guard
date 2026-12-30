@@ -109,7 +109,8 @@ RESULT=STATE/'release-status.json'
 IDLE=Path('/run/tid-release-idle')
 AUTO=Preference(STATE) if STATE.is_dir() else None
 LABELS={'checking':'Проверка…','loading':'Загрузка…','backup':'Резервная копия…','applying':'Обновление…','verifying':'Проверка служб…','returning':'Восстановление…'}
-_since=_last=_check=None
+_since=_last=_check=_policy=None
+_notice_due=0.
 def read_result():
     try:
         v=json.loads(RESULT.read_bytes())
@@ -123,24 +124,36 @@ def read_result():
         return v
     except (OSError,ValueError):return {}
 def start(manager,cmd,*args):
-    return subprocess.Popen(['systemd-run','--unit=tid-release-task','--collect','--quiet','--no-block',
+    unit='tid-release-notice' if cmd=='notice' else 'tid-release-task'
+    return subprocess.Popen(['systemd-run','--unit='+unit,'--collect','--quiet','--no-block',
         '--property=RuntimeMaxSec=540s','/usr/bin/python3','-IBu',str(manager),cmd,*args],
         stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 def idle(now,clear,current,manager):
-    global _since,_last,_check
+    global _since,_last,_check,_policy,_notice_due
     # The home loop is suspended inside submenus. A gap must not count as
     # five idle minutes, even if the last idle marker still exists.
     if _last is None or not 0<=now-_last<10:
         _since=None
         IDLE.unlink(missing_ok=True)
     _last=now
-    if AUTO is None or not AUTO.read() or not clear or not Path('/run/tid-usr/permit').is_file():
+    if AUTO is None or not clear or not Path('/run/tid-usr/permit').is_file():
         _since=None
         IDLE.unlink(missing_ok=True)
         return
-    if _since is None:
+    enabled=AUTO.read()
+    if _since is None or enabled!=_policy:
+        _policy=enabled
         _since=now
         _check=None
+    if not enabled:
+        # Metadata only. Never leave an installation permission behind.
+        IDLE.unlink(missing_ok=True)
+        if now-_since>=60 and now>=_notice_due:
+            _notice_due=now+3600
+            recent=read_result()
+            if not recent or time.time()-recent.get('stamp',0)>=86400:
+                start(manager,'notice')
+        return
     if now-_since<300:return
     if IDLE.is_symlink():return
     if IDLE.exists():IDLE.touch()
@@ -149,7 +162,7 @@ def idle(now,clear,current,manager):
     if _check is None or now>=_check:
         recent=read_result()
         _check=now+3600
-        if not recent or recent.get('state')=='deferred' or time.time()-recent.get('stamp',0)>=86400:
+        if not recent or recent.get('state') in ('available','deferred') or time.time()-recent.get('stamp',0)>=86400:
             start(manager,'auto')
 
 def revision():
@@ -186,6 +199,7 @@ def run(options,current,manager):
         def draw(*_):
             return screen(current,record,policy.read(),status=busy,result=mode)
         draw.refresh_with_focus=bool(busy)
+        draw.notice_tag=tag if mode=='available' and record and not busy else None
         choice=options('Обновления',[(k,'','') for k,_ in draw()[1][1:]],painter=draw,refresh=.65 if busy else 0)
         if choice=='back':return
         if choice=='toggle':

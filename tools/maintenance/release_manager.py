@@ -151,13 +151,35 @@ def run(action,requested,manager):
     runner(tool,'confirm',45)
     report('installed',tag)
     print('CONFIRMED',tag,flush=True)
+def notice():
+    """Fetch release metadata without holding the interactive updater lock."""
+    tx.usr_open()
+    if Preference(STATE).read():return
+    previous=RESULT.read_bytes() if RESULT.exists() else None
+    current=installed()
+    tag=client.latest(current,tx.usr_open)
+    with (tx.STORE/'release.lock').open('a') as file:
+        fcntl.flock(file,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        tx.usr_open()
+        if installed()!=current or Preference(STATE).read():return
+        if previous!=(RESULT.read_bytes() if RESULT.exists() else None):return
+        if tag:report('available',tag)
+        else:report('current')
+
 def main():
     require(sys.flags.isolated and os.geteuid()==0 and platform.machine() in ('aarch64','arm64'),'device only')
     cmd,*args=sys.argv[1:]
-    require(cmd in ('check','install','preview','first','auto') and len(args)==int(cmd in ('install','preview','first')),'argument')
+    require(cmd in ('check','install','preview','first','auto','notice') and len(args)==int(cmd in ('install','preview','first')),'argument')
     os.umask(0o077)
     for p in (STATE,tx.STORE):
         require(p.resolve()==p and p.is_dir() and not p.stat().st_uid and not p.stat().st_mode&0o022,'unsafe state')
+    if cmd=='notice':
+        # No foreground failure animation or status reset on a transient outage.
+        try:notice()
+        except Exception as exc:
+            print('HELD',type(exc).__name__,flush=True)
+            raise SystemExit(1) from None
+        return
     with (tx.STORE/'release.lock').open('a') as file:
         fcntl.flock(file,fcntl.LOCK_EX|fcntl.LOCK_NB)
         try:run(cmd,args[0] if args else '',Path(sys.argv[0]).resolve())

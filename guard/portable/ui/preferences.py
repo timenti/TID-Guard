@@ -17,6 +17,9 @@ def load():
         cfg=json.loads(PATH.read_text())
         for key in values:
             if type(cfg.get(key)) is type(values[key]):values[key]=cfg[key]
+        if isinstance(cfg.get('seen'),dict):
+            seen={k:v for k,v in cfg['seen'].items() if k in NOTICE_KEYS and valid_notice(v)}
+            if seen:values['seen']=seen
         if isinstance(cfg.get('zone'),str) and zone_info(cfg['zone']) is not None:
             values['zone']=cfg['zone']
         if values['delay'] not in (3,4,5):values['delay']=5
@@ -364,13 +367,129 @@ def motion_rows(cfg):
     return [('transition','Переходы экранов','motion',cfg['transition']),
             ('icons','Значки уведомлений','notifications',cfg['icons'])]
 
-def settings(nav,display,touch,ui,cfg,position=None):
+NOTICE_ROOTS=('wifi','vpn','screen','motion','time','security','log','updates')
+NOTICE_CHILDREN={'security':tuple(k for k,*_ in SECURITY),'motion':('transition','icons')}
+NOTICE_KEYS=frozenset(NOTICE_ROOTS).union(*NOTICE_CHILDREN.values())
+
+def valid_notice(value):
+    import re
+    return isinstance(value,str) and re.fullmatch(r'[A-Za-z0-9._-]{1,48}',value) is not None
+
+class NoticeBook:
+    """One third slot. Source state and acknowledgement are independent of priority."""
+    def __init__(self,cfg,module=None):
+        self.cfg,self.module=cfg,module
+        self.pending={}
+        self.errors=set()
+        self.network=None
+        self.next_poll=0.
+
+    def offer(self,key,event):
+        if key not in NOTICE_KEYS or not valid_notice(event):raise ValueError('notice')
+        self.pending[key]=event
+
+    def fault(self,key,active):
+        if key not in NOTICE_KEYS:raise ValueError('notice')
+        if active:self.errors.add(key)
+        else:self.errors.discard(key)
+
+    def ack(self,key):
+        event=self.pending.get(key)
+        seen=self.cfg.get('seen',{})
+        if not event or seen.get(key)==event:return
+        try:save(self.cfg,'seen',dict(seen,**{key:event}))
+        except OSError:pass # Never block the settings page on a read-only volume.
+
+    def mark(self,key):
+        keys=(key,)+NOTICE_CHILDREN.get(key,())
+        if self.network in keys or any(k in self.errors for k in keys):return 'error'
+        seen=self.cfg.get('seen',{})
+        if any(k in self.pending and self.pending[k]!=seen.get(k) for k in keys):return 'new'
+        return None
+
+    def first(self):
+        if self.network:return self.network
+        if not self.errors and not self.pending:return None
+        first=None
+        for key in NOTICE_ROOTS:
+            kind=self.mark(key)
+            if kind=='error':return key
+            if kind and not first:first=key
+        return first
+
+    def slot(self):
+        key=self.first()
+        if not key:return None
+        if self.mark(key)!='error':return 'info'
+        return {'wifi':'network','vpn':'vpn','time':'time'}.get(key,'error')
+
+    def locate(self,pos):
+        key=self.first()
+        if key:
+            pos.pop(('wheel','Настройки'),None)
+            pos['Настройки']=max(0,NOTICE_ROOTS.index(key)-1)
+
+    def refresh(self,route):
+        key,_,status=route
+        if status=='ok':self.network=None
+        elif _health.offline:self.network='wifi'
+        elif status=='fault':self.network='vpn' if key in ('failed','vpn') else 'wifi'
+        # A retry cannot conceal a confirmed outage or consume a queued notice.
+        self.fault('time',_health.trouble)
+        if self.module is None:return
+        try:result=self.module.read_result()
+        except (ValueError,TypeError,OSError):return
+        if not isinstance(result,dict):return
+        state=result.get('state')
+        if state=='available':
+            import re
+            tag=result.get('tag')
+            if not isinstance(tag,str) or not re.fullmatch(r'v[0-9]{1,4}(?:\.[0-9]{1,4}){2}',tag):return
+            if tuple(map(int,tag[1:].split('.')))>tuple(map(int,RELEASE[1:].split('.'))):
+                self.offer('updates',tag)
+            else:self.pending.pop('updates',None)
+        elif state in ('current','installed'):self.pending.pop('updates',None)
+        if state in ('failed','available','current','installed'):self.fault('updates',state=='failed')
+
+    def repaint(self):
+        import lcd_route
+        now=time.monotonic()
+        if now>=self.next_poll:
+            self.refresh(lcd_route.read_route())
+            self.next_poll=now+.75
+        return tuple(self.mark(k) for k in NOTICE_KEYS)
+
+    def paint(self,*args):
+        from tid_ui import rows
+        from home25 import marker
+        im,taps=rows(*args)
+        for key,(left,top,right,bottom) in taps:
+            kind=self.mark(key)
+            if kind:
+                icon=marker(kind)
+                im.paste(icon,(30,top+2),icon)
+        return im,taps
+
+def settings(nav,display,touch,ui,cfg,position=None,notices=None):
     # Only list offsets, stable row keys and the parent page survive a child.
     # No dialog, approval, gesture or user data is resumed.
     pos={} if position is None else position
     parent=pos.pop('return_page',None)
+    if notices is None:notices=NoticeBook(cfg,updates_module())
+    notices.next_poll=0.
     def options(title,items,painter=None,empty='Список пуст',tool=None,refresh=0):
-        return choose_row(nav,display,touch,ui,title,items,position=pos,compact=True,painter=painter,empty=empty,tool=tool,refresh=refresh)
+        marks=title in ('Настройки','Безопасность','Анимации')
+        key=choose_row(nav,display,touch,ui,title,items,position=pos,compact=True,
+                       painter=notices.paint if marks else painter,empty=empty,tool=tool,refresh=refresh,
+                       repaint=notices.repaint if marks else None)
+        if marks and key in NOTICE_KEYS:
+            if key!='updates':notices.ack(key)
+            notices.next_poll=0.
+        if title=='Обновления' and getattr(painter,'notice_tag',None):
+            # Also acknowledge a release found by a manual check on this page.
+            notices.offer('updates',painter.notice_tag)
+            notices.ack('updates')
+        return key
     while True:
         import lcd_route
         from wifi_link import Wifi
@@ -585,8 +704,15 @@ class ClockWatch:
         self.due=0
         self.attempt=0
         self.last_request=-100.
+        self.offline=self.trouble=False
+        self.missing_since=self.error_since=None
     def poll(self,now,route):
+        if route:self.missing_since=None
+        elif self.missing_since is None:self.missing_since=now
+        self.offline=self.missing_since is not None and now-self.missing_since>=15
         if route!=self.route:
+            self.trouble=False
+            self.error_since=None
             self.route=route
             self.attempt=0
             self.due=max(now,self.last_request+8)
@@ -595,15 +721,25 @@ class ClockWatch:
             if not _time_allowed():return
             self.due=now+3
             sample=_chrony()
+            self.error_since=None
             if _valid_clock(sample,time.time(),3600):
-                self.due=float('inf')
+                self.trouble=False
+                self.due=now+3600
+                return
+            self.trouble=self.attempt>0
+            if self.attempt>len(self.RETRY):
+                self.due=now+60
                 return
             # No network requests from the paint loop. Rate-limit flapping links.
             self.last_request=now
-            self.due=now+(self.RETRY[self.attempt] if self.attempt<len(self.RETRY) else float('inf'))
+            self.due=now+(self.RETRY[self.attempt] if self.attempt<len(self.RETRY) else 12)
             self.attempt+=1
             _request_samples(sample)
-        except _CLOCK_ERRORS:pass
+        except _CLOCK_ERRORS:
+            if self.error_since is None:self.error_since=now
+            elif now-self.error_since>=12:
+                self.trouble=True
+                self.due=now+30
         finally:_CLOCK_LOCK.release()
 
     def run(self):
@@ -611,10 +747,12 @@ class ClockWatch:
             self.poll(time.monotonic(),_route_key() if _time_allowed() else None)
             time.sleep(1.0 if self.route is None else 2.0)
 
+_health=ClockWatch()
+
 def start_clock_watch():
     global _watch
     if _watch is not None and _watch.is_alive():return
-    _watch=threading.Thread(target=ClockWatch().run,daemon=True,name='tid-time')
+    _watch=threading.Thread(target=_health.run,daemon=True,name='tid-time')
     try:_watch.start()
     except RuntimeError:_watch=None
 
@@ -689,6 +827,10 @@ def time_settings(nav,display,touch,ui,pos,cfg=None):
                 result,working=events.get_nowait()
                 if not (result=='unknown' and state=='timeout'):state=result
                 if not working:
+                    if state in ('ok','updated'):_health.trouble=False
+                    elif state in ('timeout','unavailable'):
+                        _health.trouble=True
+                        _health.due=min(_health.due,time.monotonic()+12)
                     pending=busy=False
                     due=time.monotonic()+(8 if state in ('ok','updated') else 3)
         except Empty:pass
@@ -733,7 +875,7 @@ def time_frame(ui,stamp,state,busy,cfg=None):
            'waiting':'Запрос точного времени…','updated':'Время обновлено','timeout':'Нет свежих данных',
            'adjusting':'Идёт коррекция','unavailable':'Служба недоступна','zone_error':'Пояс не сохранён',
            'blocked':'Доступ закрыт','busy':'Проверка занята'}[state]
-    tone=RED if state in ('unavailable','blocked','zone_error') else MUTED
+    tone=RED if state in ('unavailable','blocked','zone_error','timeout','offline') else MUTED
     label(d,ui.face,16,75,value,285,14,False,tone)
     rule(d,85,16)
     label(d,ui.face,16,103,'Часовой пояс',153,17)

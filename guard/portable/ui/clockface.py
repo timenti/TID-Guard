@@ -75,46 +75,51 @@ def badge(title,width,device):
     d.text((x+42,28),title,font=f,anchor='lm',fill=8)
     return im.resize((width,30),Image.Resampling.LANCZOS)
 
-def layout(a,b,tx=0):
-    width=125 if a and b and tx else 138
-    sizes=(width if a else 0,width if b else 0,44 if tx else 0)
+def layout(a,b,notice=None):
+    width=132 if a and b and notice else 138
+    sizes=(width if a else 0,width if b else 0,30 if notice else 0)
     x=(320-sum(sizes)-6*max(0,sum(bool(w) for w in sizes)-1))//2
     result=[]
     for w in sizes:
-        result.append((x if w else 160,w))
+        result.append((x,w))
         if w:x+=w+6
     return tuple(result)
 
-@lru_cache(maxsize=3)
-def arrows(tx):
-    im=Image.new('L',(88,60))
+@lru_cache(maxsize=5)
+def symbol(kind):
+    im=Image.new('L',(240,240))
     d=ImageDraw.Draw(im)
-    d.rounded_rectangle((0,0,87,59),29,fill=248)
-    for n in (1,2):
-        if not (tx&n):continue
-        x=44 if tx!=3 else (30 if n==1 else 58)
-        a,b=(14,45) if n==1 else (45,14)
-        y=b+(-11 if n==1 else 11)
-        d.line((x,a,x,b),8,4)
-        d.line([(x-11,y),(x,b),(x+11,y)],8,4,joint='curve')
-    return im.resize((44,30),Image.Resampling.LANCZOS)
+    d.ellipse((0,0,239,239),fill=248)
+    if kind in ('network','vpn','time','error'):
+        from home25 import status_mask
+        im.paste(4,(32,32,208,208),status_mask(176,kind))
+    else:
+        d.ellipse((103,42,136,75),fill=8)
+        d.rounded_rectangle((105,96,134,193),radius=13,fill=8)
+    return im.resize((30,30),Image.Resampling.LANCZOS)
 
-def frame(minute,count,devices,tx=0,old=(0,0,0),t=1):
+def frame(minute,count,devices,notice=None,old=(0,0,0),t=1):
     dt=datetime.fromtimestamp(minute*60,ZONE)
     im=Image.new('L',SIZE)
     d=ImageDraw.Draw(im)
     mix=lambda a,b:round(a+(b-a)*t)
     old=(*old,0)[:3]
-    new=(count,devices,tx)
+    new=(count,devices,notice)
+    color=None
     shift=mix(18 if any(old) else 0,18 if any(new) else 0)
     for i,((x0,w0),(x1,w1)) in enumerate(zip(layout(*old),layout(*new))):
         x,w=mix(x0,x1),mix(w0,w1)
         if w<2:continue
         n=new[i] or old[i]
-        full=max(w0,w1)
-        pill=arrows(n) if i==2 else badge(caption(n,i==1),full,i==1)
+        full=w if w0 and w1 else max(w0,w1)
+        if i==2 and n!='info':color=(x,5,x+w,35)
+        pill=symbol(n) if i==2 else badge(caption(n,i==1),full,i==1)
         if w<full:
-            pill=pill.crop(((full-w)//2,0,(full-w)//2+w,30)).point(lambda c,w=w,full=full:c*w/full)
+            pill=pill.point(lambda c,w=w,full=full:c*w/full)
+            if i==2:
+                im.paste(pill.resize((w,w),Image.Resampling.LANCZOS),(x,5+(30-w)//2))
+                continue
+            pill=pill.crop(((full-w)//2,0,(full-w)//2+w,30))
         im.paste(pill,(x,5))
     digits=dt.strftime('%H%M')
     widths=[44 if c=='1' else 62 for c in digits]
@@ -131,11 +136,18 @@ def frame(minute,count,devices,tx=0,old=(0,0,0),t=1):
     for y in (44,77):im.paste(dot,(cx-7,y+shift))
     label=f'{DAYS[dt.weekday()]}, {dt.day} {MONTHS[dt.month-1]}'
     d.text((160,134+shift),label,font=date_font(),anchor='mm',fill=185)
-    return im.convert('RGB')
+    rgb=im.convert('RGB')
+    if color:
+        red=im.crop(color)
+        green=red.point(_MUTED)
+        rgb.paste(Image.merge('RGB',(red,green,green)),color)
+    return rgb
+
+_MUTED=tuple(round(c*.34) for c in range(256))
 
 @lru_cache(maxsize=3)
-def clock(minute,count=0,devices=0,tx=0):
-    return frame(minute,count,devices,tx)
+def clock(minute,count=0,devices=0,notice=None):
+    return frame(minute,count,devices,notice)
 
 def transition(display,minute,old,new):
     import time

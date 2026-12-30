@@ -351,7 +351,8 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
     import lcd_route
     from wifi_panel import Wifi,networks
     cfg=load()
-    from preferences import apply_zone,start_clock_watch
+    from preferences import apply_zone,start_clock_watch,NoticeBook
+    notices=NoticeBook(cfg,maintenance)
     apply_zone(cfg)
     desk.animate=cfg['icons']
     if 'level' in cfg:
@@ -369,7 +370,7 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
         try:
             if section=='settings':
                 while True:
-                    key=settings(nav,display,touch,screen,cfg,positions)
+                    key=settings(nav,display,touch,screen,cfg,positions,notices)
                     if key in ('guests','sessions'):
                         local_menu(key,nav,display,touch,screen)
                         continue
@@ -391,10 +392,10 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
             screen.feedback(display,'Настройки недоступны',(),seconds=1.2)
         idle=cfg['delay']-.2
         desk.animate=cfg['icons']
+        indicator.poll=0
         focus=-1;last=None;refresh=home_refresh=0
         nav.last=time.monotonic()
     journal=None
-    active=None
     fade=Dissolve()
     from home25 import Indicator
     indicator=Indicator()
@@ -412,7 +413,7 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
                 from lcd_engine import eased
                 gain=eased((until-now)/fade.duration)
                 image=image.point([round(i*gain) for i in range(256)]*3)
-        else:image=clock(minute,count,devices,tx) if show_clock else desk.paint(focus)
+        else:image=clock(minute,count,devices,notice) if show_clock else desk.paint(focus)
         if home_visible:
             indicator.paint(image)
             image=flow.paint(image,now).copy()
@@ -437,12 +438,6 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
         # Back off dynamically on small boards, including conversion and write.
         cost=max(0,time.monotonic()-now)
         return now+frame_delay(cost,fade.source is not None)
-    def pick_transfer(rows):
-        from touch_ui import choose_row
-        if len(rows)==1:return rows[0]['uid']
-        picked=choose_row(nav,display,touch,screen,'Передачи',
-            [(r['uid'],r['path'].split('/')[-1],'disk',r['who']) for r in rows])
-        return None if picked=='back' else picked
     focus=-1
     last=None
     refresh=0
@@ -464,7 +459,7 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
         elif opening and cfg['icons']:
             initial=prepared_image if prepared_image is not None else progress.splash(0.)
         else:
-            initial=clock(minute,0,0,0)
+            initial=clock(minute)
         display.show(initial)
         # Light the actual first frame before the first potentially slow RPC.
         # Only a cold, uncovered splash can outlive a temporarily offline desk.
@@ -563,25 +558,23 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
         minute=int(time.time()//60)
         count=0 if desk.offline else int(desk.live)
         devices=0 if desk.offline else desk.device_count
-        items=desk.transfers
-        tx=(1 if any(not t['up'] and not t['finished'] for t in items) else 0)|(2 if any(t['up'] and not t['finished'] for t in items) else 0)
-        if active:
-            desk.present_transfer(active)
-            active=None
+        transferring=any(not item['finished'] for item in desk.transfers)
         show_clock=sleeping and not desk.card
-        update_idle.report(now,bool(show_clock and not desk.log and not count and not tx and not desk.offline))
+        update_idle.report(now,bool(show_clock and not desk.log and not count and not transferring and not desk.offline))
         update_stage=progress.observe(now) if show_clock and not desk.log else None
-        if not show_clock or desk.log or update_stage or (desk.offline and not cold) or count or tx:
+        if not show_clock or desk.log or update_stage or (desk.offline and not cold) or count or transferring:
             until=0.
         splashing=now<until
         moving=splashing or bool(update_stage and cfg['icons'])
         home_visible=not (show_clock or desk.card or desk.log)
-        if not home_visible:indicator.poll=0
-        changed=home_visible and indicator.update(now,lcd_route.read_route,cfg['icons'])
+        visible=home_visible or show_clock
+        if not visible:indicator.poll=0
+        changed=visible and indicator.update(now,lcd_route.read_route,home_visible and cfg['icons'],notices)
+        notice=indicator.mark
         if home_visible and now>=home_refresh:
             desk.home_info=(account_count(desk.client),None)
             home_refresh=now+3
-        view=('clock',minute,count,devices,tx) if show_clock else desk.view()
+        view=('clock',minute,count,devices,notice) if show_clock else desk.view()
         if update_stage:view=('update',update_stage)
         elif splashing:view=('splash',)
         buttons=desk.buttons()
@@ -595,15 +588,15 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
             elif last and last[0] is not None:focus=-1
             if focus>=len(buttons):focus=-1
             if cfg['transition'] and show_clock and not update_stage and last and last[0]=='clock':
-                transition(display,minute,last[2:],(count,devices,tx))
-                fade.frame(clock(minute,count,devices,tx),now,False)
+                transition(display,minute,last[2:],(count,devices,notice))
+                fade.frame(clock(minute,count,devices,notice),now,False)
             else:
                 old_card=last and last[0]=='card'
                 # Never cross-fade a confirmation or a view from another menu.
                 blend=bool(cfg['transition'] and last and (desk.card or old_card) and not desk.urgent()
                            and not (old_card and last[1][0] in (0,3)))
                 if last==('splash',) or (last and last[0]=='update' and last[1][0] in ('installed','failed')):
-                    blend=bool(cfg['transition'] and view[0]=='clock' and not (count or tx or (desk.offline and not cold)))
+                    blend=bool(cfg['transition'] and view[0]=='clock' and not (count or transferring or (desk.offline and not cold)))
                     if blend:
                         # Fade through black even if a slow first poll skipped
                         # the tail of the animation. No extra presented frame.
@@ -658,19 +651,18 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
             from clockface import layout
             hit=next(((x,y) for kind,x,y,_ in events if kind=='down'),None)
             if not update_stage and not splashing and hit and 4<=hit[1]<=36:
-                for i,(x,w) in enumerate(layout(count,devices,tx)):
+                for i,(x,w) in enumerate(layout(count,devices,notice)):
                     if w and x<=hit[0]<x+w:
                         if i==0:
                             open_section('sessions')
                             break
                         if i==2:
-                            active=pick_transfer(items)
-                            last=None;refresh=0
+                            notices.locate(positions)
+                            open_section('settings')
                             break
                         from device_panel import directory
                         directory(desk,display,touch,nav,screen)
                         break
-            if active:continue
             sleeping=False
             wake=time.monotonic()+.065
             nav.last=time.monotonic()

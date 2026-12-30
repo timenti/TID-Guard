@@ -12,13 +12,19 @@ The panel uses the configured sources of the [NanoKVM Pro time service](https://
 
 Under **Time zone**, choose a region and city or set a fixed UTC offset in 15-minute increments. Moscow is the default. City zones follow seasonal time rules. This affects the TID display only. System time and Guard code verification are unchanged.
 
+### Clock notifications
+
+A red crossed Wi-Fi icon or VPN shield takes priority until connectivity is confirmed. A red clock indicates a time sync error. A red exclamation mark indicates another failure. After recovery, a white circle with an “i” appears for outstanding notices. Tap the icon to locate the relevant settings row. Opening its page clears the white dot for that event. A red exclamation mark stays visible until the fault clears.
+
+With automatic installation disabled, the panel checks GitHub for a new release after one idle minute. It waits a day after a successful check and retries after an hour on failure. This action only fetches metadata. Each new version can notify you once.
+
 ### Compatibility with 0.9.9
 
-An administrator upgrading from 0.9.8 must first update the trusted verifier locally, retaining the publisher key. The 31-file scope adds the site registration checks for the panel and route service. The old 29-file verifier rejects this package. The package cannot replace its own verifier. Confirm route readiness and an active panel service before installation.
+An administrator upgrading from 0.9.8 must first update the trusted verifier locally, retaining the publisher key. The 33-file scope adds clock and home notifications and the site registration checks for the panel and route service. The old 29-file verifier rejects this package. The package cannot replace its own verifier. Confirm route readiness and an active panel service before installation.
 
 ## Single panel update starting with 0.9.4
 
-The signed package covers 29 program files. The panel launcher, home loop and settings share one backup, panel restart and rollback timer. The updater waits for the current panel process to report a rendered verification frame and for the normal health checks to pass. Keep power connected. No boot partition is part of this package.
+For 0.9.4 through 0.9.8 the signed package covers 29 program files. The panel launcher, home loop and settings share one backup, panel restart and rollback timer. The updater waits for the current panel process to report a rendered verification frame and for the normal health checks to pass. Keep power connected. No boot partition is part of this package.
 
 An installation using the original 28-file verifier needs a one-time administrator upgrade to the trusted verifier with the same publisher key. The old verifier rejects the new archive. A network package cannot replace its own verifier. Upgrading the panel to 0.9.3 did not update that verifier. Both supported 0.9.3 launcher variants are checked against complete program inventories.
 
