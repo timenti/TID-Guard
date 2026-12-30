@@ -20,6 +20,20 @@ ORIGINS={
 SITE=b'storage.example.test'
 LOCAL=b'@@TID_LEGACY_USB_IPV4@@'
 KEY=b'TID-Guard / board programme delta / schema 1\0'
+TAG=re.compile(r'v(?:0|[1-9]\d{0,3})(?:\.(?:0|[1-9]\d{0,3})){2}(?:-beta\.[1-9]\d{0,3})?',re.ASCII)
+def version(tag):
+    require(type(tag)==str and TAG.fullmatch(tag),'release tag')
+    base,_,n=tag[1:].partition('-beta.')
+    return (*map(int,base.split('.')),0 if n else 1,int(n or 0))
+
+def is_beta(tag):return version(tag)[3]==0
+
+def compatible_bases(build,extra):
+    require(type(extra)==dict and len(extra)<=256,'compatibility list')
+    for tag,h in extra.items():
+        require(version(tag)<version(build) and type(h)==str and re.fullmatch('[a-f0-9]{64}',h),'compatibility entry')
+    return extra
+
 def require(a,why):
     if not a:raise ValueError(why)
 def digest(b):return hashlib.sha256(b).hexdigest()
@@ -73,7 +87,7 @@ def compile_common(before,after,build):
         rows['program/'+k]=rhs
     rows['manifest.json']=encode(dict(product='TID-Guard',schema=1,build=build,before=old,after=new))
     return packed(rows)
-def for_device(raw,build,inventory,read):
+def for_device(raw,build,inventory,read,*,return_from=None):
     """For verified artifacts only. Also used offline by the release builder."""
     require(len(raw)<=4*1024*1024 and inventory['schema']==1 and not inventory['links'],'layout')
     data={};sites=set();actual={}
@@ -82,7 +96,11 @@ def for_device(raw,build,inventory,read):
         require(len(z.namelist())==len(expected) and set(z.namelist())==expected,'unexpected archive entries')
         require(all(0<x.file_size<=1048576 for x in z.infolist()) and sum(x.file_size for x in z.infolist())<8*1024*1024,'sizes')
         m=json.loads(z.read('manifest.json'))
-        require(set(m)=={'product','schema','build','before','after'} and m['schema']==1 and m['product']=='TID-Guard' and m['build']==build,'release')
+        schema=m.get('schema')
+        require(schema in (1,2) and m['product']=='TID-Guard' and m['build']==build,'release')
+        fields={'product','schema','build','before','after'}
+        require(set(m)==(fields if schema==1 else fields|{'compatible'}),'manifest fields')
+        extra=compatible_bases(build,m.get('compatible',{}))
         require(set(m['before'])==set(m['after'])==KEYS,'scope')
         for k in sorted(KEYS):
             orig=read(k); entry=inventory['files'][k]
@@ -101,7 +119,13 @@ def for_device(raw,build,inventory,read):
             require(LOCAL not in new and b'.example.test' not in new,'placeholder')
             if k.endswith('.py'):compile(new,k,'exec')
             data[k]=new
-    check_baseline(build,actual,m['before'])
+    if return_from is not None:
+        # Only the exact stable base of the authenticated installed beta.
+        require(is_beta(return_from['build']) and not is_beta(build)
+                and version(build)<version(return_from['build'])
+                and actual==return_from['after'] and m['after']==return_from['before'],'incompatible return')
+    elif digest(encode(actual)) not in extra.values():
+        check_baseline(build,actual,m['before'])
     require(len(sites)==1,'inconsistent local origins')
     for n,h in json.loads(data['portable/base-deps.json']).items():
         name='panel/'+n
@@ -113,6 +137,26 @@ def verified(raw,signature,pinned_public_key,build,inventory,read):
     require(len(raw)<=4*1024*1024,'archive size')
     Ed25519PublicKey.from_public_bytes(pinned_public_key).verify(signature,KEY+raw)
     return for_device(raw,build,inventory,read)
+def signed_manifest(raw,signature,pinned,tag=None):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    require(len(raw)<=4*1024*1024,'archive size')
+    Ed25519PublicKey.from_public_bytes(pinned).verify(signature,KEY+raw)
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        require(z.getinfo('manifest.json').file_size<=65536,'manifest size')
+        m=json.loads(z.read('manifest.json'))
+    version(m['build'])
+    require(m['product']=='TID-Guard' and m['schema'] in (1,2) and
+            (tag is None or tag==m['build']),'signed source')
+    require(set(m['after'])==set(m['before'])==KEYS,'source scope')
+    for table in (m['after'],m['before']):
+        require(all(re.fullmatch('[a-f0-9]{64}',s) for s in table.values()),'source hashes')
+    return m
+
+def verified_return(target,source,pinned,build,current,inventory,read):
+    previous=signed_manifest(*source,pinned,current)
+    signed_manifest(*target,pinned,build)
+    return for_device(target[0],build,inventory,read,return_from=previous)
+
 def specialize(data,inventory,template,collector,tag):
     """Private transaction bound to this installation. Only trusted, local updater code is executable."""
     require(set(data)==KEYS and template.count(b'PRODUCT_PLAN=None')==1,'updater template')

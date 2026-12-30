@@ -2,7 +2,7 @@
 from pathlib import Path
 import contextlib,fcntl,json,os,platform,subprocess,sys,time,zipfile,secrets
 import inventory,transaction as tx,release_shared as data,release_client as client
-from update_preference import Preference
+from update_preference import Preference,beta_enabled
 from release_public import PUBLIC
 from release_shared import require
 
@@ -17,7 +17,7 @@ def installed():
     client.version(found)
     return found
 def report(state,tag=''):
-    tx.atomic(RESULT,data.encode(dict(state=state,tag=tag,stamp=int(time.time()))))
+    tx.atomic(RESULT,data.encode(dict(state=state,tag=tag,stamp=int(time.time()),beta=beta_enabled(STATE))))
 def inactive():
     return (Preference(STATE).read() and IDLE.is_file() and not IDLE.is_symlink() and
             0<=time.time()-IDLE.stat().st_mtime<10 and IDLE.read_bytes()==b'idle')
@@ -48,15 +48,19 @@ def stable(tool,deadline,tag=None):
         time.sleep(min(8,max(0,deadline-time.monotonic())))
     return False
 
-def stage(raw,signature,tag,manager):
+def stage(raw,signature,tag,manager,*,previous=None):
     paths=dict(inventory.directory_paths())
     inv=inventory.collect()
     def read_old(k):
         p=paths[k]
         require(p.is_file() and p.resolve()==p and p.stat().st_size<=1048576,'invalid program path')
         return p.read_bytes()
-    proposed=data.verified(raw,signature,PUBLIC,tag,inv,read_old)
-    name='release-'+tag+'-'+secrets.token_hex(4)
+    if previous is None:
+        proposed=data.verified(raw,signature,PUBLIC,tag,inv,read_old)
+    else:
+        proposed=data.verified_return((raw,signature),previous,PUBLIC,tag,installed(),inv,read_old)
+    name=('release-' if len(tag)<=24 else 'upd-')+tag+'-'+secrets.token_hex(4)
+    require(len(name)<=41,'release identifier')
     with zipfile.ZipFile(manager) as z:
         blob=data.specialize(proposed,inv,z.read('transaction.py'),z.read('inventory.py'),name)
     work=tx.STORE/('stage-'+name)
@@ -90,7 +94,7 @@ def local_release(current):
         meta=z.getinfo('manifest.json')
         require(0<meta.file_size<=65536,'manifest')
         tag=json.loads(z.read(meta))['build']
-    if client.version(tag)<=client.version(current):return None
+    if client.version(tag)<=client.version(current) or (data.is_beta(tag) and not beta_enabled(STATE)):return None
     return tag,raw,signature
 
 def run(action,requested,manager):
@@ -100,12 +104,32 @@ def run(action,requested,manager):
     current='v0.0.0' if action in ('preview','first') else installed()
     if action in ('preview','first'):
         require(b"RELEASE=" not in PANEL.read_bytes(),'already managed')
+    beta=action not in ('preview','first') and beta_enabled(STATE)
+    returning=action=='restore'
+    def check_policy():
+        if action not in ('preview','first'):
+            require(beta_enabled(STATE)==beta,'channel changed')
+        if returning:require(not beta and data.is_beta(current),'manual return only')
+    check_policy()
     report('checking')
     local=local_release(current) if action in ('check','install') else None
-    tag=local[0] if local else client.latest(current,tx.usr_open)
+    if returning:
+        tag=client.stable_tag(tx.usr_open)
+        require(not data.is_beta(tag) and data.version('v0.9.9')<=data.version(tag)<data.version(current),'return target')
+    elif action=='check' and not local and not beta and data.is_beta(current):
+        tag=client.stable_tag(tx.usr_open)
+        check_policy()
+        if data.version(tag)<data.version(current):
+            if data.version(tag)>=data.version('v0.9.9'):report('returnable',tag)
+            else:report('current')
+            return
+    else:
+        tag=local[0] if local else client.latest(current,tx.usr_open,beta=beta)
+    check_policy()
     if not tag:
         report('current')
         return
+    require(beta or not data.is_beta(tag),'not enrolled')
     if action=='check':
         report('available',tag)
         return
@@ -114,9 +138,14 @@ def run(action,requested,manager):
         report('deferred',tag)
         return
     report('loading',tag)
-    raw,signature=local[1:] if local else client.download(current,tag,tx.usr_open)
+    if returning:
+        previous=client.signed_asset(current,tx.usr_open)
+        raw,signature=client.signed_asset(tag,tx.usr_open)
+    else:
+        raw,signature=local[1:] if local else client.download(current,tag,tx.usr_open,beta=beta)
     tx.usr_open()
-    item,tool=stage(raw,signature,tag,manager)
+    check_policy()
+    item,tool=stage(raw,signature,tag,manager,**({'previous':previous} if returning else {}))
     try:
         runner(item,'preview')
         if action=='preview':
@@ -126,6 +155,7 @@ def run(action,requested,manager):
         if auto and not inactive():
             report('deferred',tag)
             return
+        check_policy()
         report('backup',tag)
         runner(item,'prepare')
         require(tool.read_bytes()==item.read_bytes(),'backup')
@@ -140,6 +170,7 @@ def run(action,requested,manager):
         report('deferred',tag)
         return
     tx.usr_open()
+    check_policy()
     report('applying',tag)
     runner(tool,'apply',230)
     report('verifying',tag)
@@ -157,11 +188,12 @@ def notice():
     if Preference(STATE).read():return
     previous=RESULT.read_bytes() if RESULT.exists() else None
     current=installed()
-    tag=client.latest(current,tx.usr_open)
+    beta=beta_enabled(STATE)
+    tag=client.latest(current,tx.usr_open,beta=beta)
     with (tx.STORE/'release.lock').open('a') as file:
         fcntl.flock(file,fcntl.LOCK_EX|fcntl.LOCK_NB)
         tx.usr_open()
-        if installed()!=current or Preference(STATE).read():return
+        if installed()!=current or Preference(STATE).read() or beta_enabled(STATE)!=beta:return
         if previous!=(RESULT.read_bytes() if RESULT.exists() else None):return
         if tag:report('available',tag)
         else:report('current')
@@ -169,7 +201,7 @@ def notice():
 def main():
     require(sys.flags.isolated and os.geteuid()==0 and platform.machine() in ('aarch64','arm64'),'device only')
     cmd,*args=sys.argv[1:]
-    require(cmd in ('check','install','preview','first','auto','notice') and len(args)==int(cmd in ('install','preview','first')),'argument')
+    require(cmd in ('check','install','preview','first','auto','notice','restore') and len(args)==int(cmd in ('install','preview','first','restore')),'argument')
     os.umask(0o077)
     for p in (STATE,tx.STORE):
         require(p.resolve()==p and p.is_dir() and not p.stat().st_uid and not p.stat().st_mode&0o022,'unsafe state')

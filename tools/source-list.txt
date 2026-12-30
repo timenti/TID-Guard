@@ -11,6 +11,7 @@ assets/cover.png
 assets/guard.gif
 assets/login.gif
 assets/releases/0.9.3.png
+assets/releases/0.9.9.png
 assets/updates.png
 docs/ARCHITECTURE.md
 docs/BUILD.md
@@ -112,6 +113,7 @@ tools/host_iso.py
 tools/host_usb.py
 tools/install_host_media.sh
 tools/kvm-icon.cjs
+tools/maintenance/CHANNELS.md
 tools/maintenance/README.md
 tools/maintenance/bundle.py
 tools/maintenance/freeze.py
@@ -122,6 +124,7 @@ tools/maintenance/reconcile.py
 tools/maintenance/release26.py
 tools/maintenance/release_base.json
 tools/maintenance/release_client.py
+tools/maintenance/release_compatible.json
 tools/maintenance/release_manager.py
 tools/maintenance/release_public.py
 tools/maintenance/release_shared.py
@@ -135,6 +138,7 @@ tools/maintenance/transaction.py
 tools/maintenance/update_preference.py
 tools/maintenance/windows26.ps1
 tools/mcp-desktop.mjs
+tools/prepare_update_bases.py
 tools/release_notes.py
 tools/render-drive.cjs
 tools/smoke.py

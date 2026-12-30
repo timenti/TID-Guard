@@ -12,12 +12,12 @@ from update_preference import Preference
 from release_public import PUBLIC
 from release_signature import SIGNATURE
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
-from tools.build_update import release,helper
-TAG='v0.9.9'
+from tools.build_update import release,helper,panel_tag
+TAG=panel_tag()
 CURRENT='v0.9.8'
-def entry():
-    return dict(tag_name=TAG,draft=False,prerelease=False,html_url=client.WEB+'tag/'+TAG,assets=[
-        dict(name=name,state='uploaded',browser_download_url=client.WEB+'download/'+TAG+'/'+name)
+def entry(tag="v0.9.9"):
+    return dict(tag_name=tag,draft=False,prerelease=False,html_url=client.WEB+'tag/'+tag,assets=[
+        dict(name=name,state='uploaded',browser_download_url=client.WEB+'download/'+tag+'/'+name)
         for name in (client.ASSET,client.ASSET+'.sig')])
 class Releases(unittest.TestCase):
     @classmethod
@@ -34,8 +34,10 @@ class Releases(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(self.raw)) as z:
             meta=json.loads(z.read('manifest.json'))
             self.assertEqual(len(meta['after']),33)
-            self.assertEqual({k for k in r.KEYS if meta['before'][k]!=meta['after'][k]},
-                             {'panel/wifi_check.py','portable/base-deps.json','panel/home_loop.py',
+            changed={k for k in r.KEYS if meta['before'][k]!=meta['after'][k]}
+            self.assertIn('panel/preferences.py',changed)
+            if TAG=='v0.9.9':
+                self.assertEqual(changed,{'panel/wifi_check.py','portable/base-deps.json','panel/home_loop.py',
                               'panel/preferences.py','panel/clockface.py','panel/home25.py','panel/wifi_status.py','portable/registration.py'})
             self.assertEqual(z.read('program/panel/screen.py'),
                              (Path(__file__).parents[2]/'guard/panel/screen.py').read_bytes())
@@ -57,7 +59,7 @@ class Releases(unittest.TestCase):
         if os.geteuid()!=0:self.skipTest('root-owned staging fixture')
         key=Ed25519PrivateKey.generate()
         pub=key.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
-        with TemporaryDirectory() as d,patch.object(m.tx,'STORE',Path(d)),patch.object(m,'PUBLIC',pub):
+        with TemporaryDirectory() as d,patch.object(m.tx,'STORE',Path(d)),patch.object(m,'PUBLIC',pub),patch.object(m,'beta_enabled',return_value=r.is_beta(TAG)):
             self.assertIsNone(m.local_release(CURRENT))
             inbox=Path(d)/'incoming'
             inbox.mkdir(mode=0o700)
@@ -69,7 +71,7 @@ class Releases(unittest.TestCase):
             sig.chmod(0o600)
             self.assertEqual(m.local_release(CURRENT),(TAG,self.raw,sig.read_bytes()))
             self.assertIsNone(m.local_release(TAG))
-            self.assertIsNone(m.local_release('v0.9.10'))
+            self.assertIsNone(m.local_release('v9999.9999.9999'))
             with patch.object(m,'report') as report,patch.object(m,'installed',return_value=CURRENT),patch.object(m.tx,'usr_open'),patch.object(m.client,'latest',side_effect=AssertionError):
                 m.run('check','',None)
                 report.assert_called_with('available',TAG)
@@ -102,8 +104,8 @@ class Releases(unittest.TestCase):
         meta=tomllib.loads(data['guard/panel/app.toml'].decode())
         self.assertEqual(meta['application']['version'],TAG[1:])
     def test_catalogue(self):
-        self.assertEqual(client.latest(CURRENT,None,lambda *_:r.encode(entry())),TAG)
-        for current in (TAG,'v0.10.0','v1.0.0'):
+        self.assertEqual(client.latest(CURRENT,None,lambda *_:r.encode(entry())),'v0.9.9')
+        for current in ('v0.9.9','v0.10.0','v1.0.0'):
             self.assertIsNone(client.latest(current,None,lambda *_:r.encode(entry())))
         for change in (dict(prerelease=True),dict(draft=True),dict(html_url=client.WEB+'latest'),dict(assets=[])):
             with self.assertRaises(ValueError):client.latest(CURRENT,None,lambda *_:r.encode(dict(entry(),**change)))
@@ -116,7 +118,7 @@ class Releases(unittest.TestCase):
     def test_signature(self):
         for value in (self.raw[:-1],b'',self.raw+b'test'):
             with self.assertRaises(InvalidSignature):
-                client.download(CURRENT,TAG,None,lambda url,*_:SIGNATURE if url.endswith('.sig') else value)
+                client.download(CURRENT,TAG,None,lambda url,*_:SIGNATURE if url.endswith('.sig') else value,beta=r.is_beta(TAG))
         with self.assertRaises(InvalidSignature):
             r.verified(self.raw,SIGNATURE,b'\x31'*32,TAG,{},None)
         # A disposable key signs only this inert fixture. The real client
@@ -125,10 +127,10 @@ class Releases(unittest.TestCase):
         key=Ed25519PrivateKey.generate()
         sig=key.sign(r.KEY+sample)
         fetch=lambda url,*_:sig if url.endswith('.sig') else sample
-        with self.assertRaises(InvalidSignature):client.download(CURRENT,TAG,None,fetch)
+        with self.assertRaises(InvalidSignature):client.download(CURRENT,TAG,None,fetch,beta=r.is_beta(TAG))
         pub=key.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
         with patch.object(client,'PUBLIC',pub):
-            self.assertEqual(client.download(CURRENT,TAG,None,fetch),(sample,sig))
+            self.assertEqual(client.download(CURRENT,TAG,None,fetch,beta=r.is_beta(TAG)),(sample,sig))
     def test_rejects_old_versions_and_foreign_redirects(self):
         for tag in (CURRENT,'v0.8.4','v0.8.3','v0.9.2-rc','v0.09.1','latest'):
             with self.assertRaises(ValueError):client.download(CURRENT,tag,None,lambda *_:self.fail())
@@ -227,9 +229,165 @@ class Releases(unittest.TestCase):
         base={k:[v,3,420,0,0,1] for k,v in manifest['before'].items()}
         plan=dict(targets=manifest['after'],base=dict(files=base))
         change=tx.Change(None,plan,None,Path('.'),{})
-        self.assertEqual(change.services,['tid-panel','tid-portable'])
-        self.assertEqual(len(change.diff),8)
+        self.assertIn('tid-panel',change.services)
+        if TAG=='v0.9.9':
+            self.assertEqual(change.services,['tid-panel','tid-portable'])
+            self.assertEqual(len(change.diff),8)
         self.assertFalse(change.media)
+
+class Channels(unittest.TestCase):
+    def ui(self,folder):
+        import types
+        ui=types.ModuleType('offline_updater')
+        with patch.dict(sys.modules,{'tid_ui':unittest.mock.Mock(),'lcd_engine':unittest.mock.Mock()}):
+            exec(compile(Path(__file__).with_name('tid_update_ui.py').read_bytes(),'ui.py','exec'),ui.__dict__)
+        ui.STATE=Path(folder).resolve()
+        ui.RESULT=ui.STATE/'result'
+        ui.start=unittest.mock.Mock()
+        return ui
+
+    def test_numeric_precedence(self):
+        ordered=['v0.9.9','v0.10.0-beta.1','v0.10.0-beta.2','v0.10.0-beta.10','v0.10.0','v0.10.1-beta.1']
+        self.assertEqual(sorted(reversed(ordered),key=client.version),ordered)
+        for tag in ['v0.9.9-beta','v1.0.0-beta.0','v01.0.0','v0.9.9-beta.01','v1.0.0-beta.-1','1.2.3','v1.0.0-beta.1+build']:
+            with self.assertRaises(ValueError):client.version(tag)
+
+    def test_latest_by_channel_and_untrusted_entries(self):
+        def pre(tag,**kw):return dict(entry(tag),prerelease=True,**kw)
+        bad=pre('v9.0.3-beta.1')
+        bad['assets'][1]['browser_download_url']='https://example.test/other'
+        page=[pre('v0.10.0-beta.10'),pre('v0.10.0-beta.2'),pre('v9.0.0-beta.4',draft=True),
+              pre('v9.0.0-beta.5',assets=[]),entry('v9.0.0-beta.8'),pre('v9.1.0'),bad]
+        fetch=unittest.mock.Mock(side_effect=[r.encode(entry()),r.encode([entry()]*20),r.encode(page)])
+        self.assertEqual(client.latest('v0.9.9',None,fetch,beta=True),'v0.10.0-beta.10')
+        self.assertIn('page=2',fetch.call_args.args[0])
+        fetch=unittest.mock.Mock(return_value=r.encode(entry()))
+        self.assertIsNone(client.latest('v0.9.9',None,fetch))
+        self.assertEqual(fetch.call_count,1)
+        for beta in (True,False):
+            fetch=unittest.mock.Mock(side_effect=[r.encode(entry('v0.10.0')),r.encode(page)])
+            self.assertEqual(client.latest('v0.10.0-beta.10',None,fetch,beta=beta),'v0.10.0')
+        with self.assertRaises(ValueError):client.download('v0.9.9','v0.10.0-beta.3',None,lambda *_:self.fail())
+
+    def test_independent_preferences_and_stale_status(self):
+        with TemporaryDirectory() as folder:
+            ui=self.ui(folder)
+            pref=ui.BetaPreference(ui.STATE)
+            auto=Preference(ui.STATE)
+            for x in (True,False):
+                auto.set_enabled(x)
+                for y in (True,False):
+                    pref.set_enabled(y)
+                    self.assertEqual((auto.read(),pref.read()),(x,y))
+            ui.RESULT.write_bytes(r.encode(dict(state='available',tag='v0.10.0-beta.3',stamp=int(ui.time.time()),beta=True)))
+            self.assertEqual(ui.read_result(),{})
+            pref.set_enabled(True)
+            self.assertEqual(ui.read_result()['tag'],'v0.10.0-beta.3')
+            pref.file.write_bytes(b'bad')
+            self.assertFalse(pref.read())
+            self.assertFalse(ui.read_result())
+
+    def test_manual_install_always_requires_fresh_swipe(self):
+        for tag,action in [('v0.10.0','review'),('v0.10.0-beta.2','review'),('v0.9.9','restore')]:
+            for answer in (None,False,True,'changed','channel'):
+                with self.subTest(tag=tag,answer=answer),TemporaryDirectory() as folder:
+                    ui=self.ui(folder)
+                    preview=r.is_beta(tag)
+                    ui.BetaPreference(ui.STATE).set_enabled(preview)
+                    current='v0.10.0-beta.2' if action=='restore' else 'v0.9.9'
+                    item=dict(tag=tag,stamp=int(ui.time.time()),beta=preview,state='returnable' if action=='restore' else 'available')
+                    ui.RESULT.write_bytes(r.encode(item))
+                    def swipe(title,subtitle):
+                        self.assertIn(tag[1:].replace('-beta.',' Beta '),subtitle)
+                        if answer=='changed':ui.RESULT.unlink()
+                        if answer=='channel':ui.BetaPreference(ui.STATE).set_enabled(not preview)
+                        return answer
+                    ui.run(unittest.mock.Mock(side_effect=[action,'back']),current,'manager',swipe if answer is not None else None)
+                    if answer is True:ui.start.assert_called_once_with('manager','restore' if action=='restore' else 'install',tag)
+                    else:ui.start.assert_not_called()
+
+    def test_beta_enrolment_and_notes(self):
+        with TemporaryDirectory() as folder:
+            ui=self.ui(folder)
+            for value in (False,True):
+                ui.run(unittest.mock.Mock(side_effect=['beta','back']),'v0.9.9','manager',lambda *_:value)
+                self.assertEqual(ui.beta_enabled(ui.STATE),value)
+            ui.start.assert_called_once_with('manager','check')
+            tag='v0.10.0-beta.2'
+            self.assertEqual(ui.title(tag),'0.10.0 Beta')
+            self.assertEqual(ui.link(ui.record(tag)),client.WEB+'tag/'+tag)
+            with self.assertRaises(ValueError):ui.link(dict(ui.record(tag),prerelease=False))
+            ui.run(unittest.mock.Mock(side_effect=['beta','back']),tag,'manager',lambda *_:self.fail())
+            self.assertFalse(ui.beta_enabled(ui.STATE))
+
+    def test_signed_multi_base_and_explicit_return(self):
+        from tools.prepare_update_bases import prepare
+        from tools import bundle
+        from tools.build_update import path
+        key=Ed25519PrivateKey.generate()
+        pub=key.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+        files=bundle.components(bundle.sources(),bundle.parameters('storage.example.org','192.168.56.1','192.168.56.2'))[0]
+        with zipfile.ZipFile(io.BytesIO(release(TAG))) as z:
+            source={name:z.read(name) for name in z.namelist()}
+        manifest=json.loads(source['manifest.json'])
+        def fixture(tag,base=None,others=()):
+            entries=dict(source)
+            name='program/panel/preferences.py'
+            entries[name]=entries[name].replace(("RELEASE='"+TAG+"'").encode(),("RELEASE='"+tag+"'").encode())
+            after=dict(manifest['after'])
+            after['panel/preferences.py']=r.digest(entries[name])
+            meta=dict(manifest,build=tag,before=base or manifest['before'],after=after,schema=1)
+            meta.pop('compatible',None)
+            if others:meta.update(schema=2,compatible={t:r.digest(r.encode(b)) for t,b in others})
+            entries['manifest.json']=r.encode(meta)
+            raw=r.packed(entries)
+            return (raw,key.sign(r.KEY+raw)),after
+        stable='v0.9.9'
+        first='v0.10.0-beta.1'
+        third='v0.10.0-beta.3'
+        final='v0.10.0'
+        target,base=fixture(stable)
+        beta1,h1=fixture(first,base)
+        beta3,h3=fixture(third,base,[(first,h1)])
+        public,_=fixture(final,base,[(first,h1),(third,h3)])
+        with TemporaryDirectory() as folder:
+            paths=[]
+            for tag,(raw,sig) in ((stable,target),(first,beta1),(third,beta3)):
+                f=Path(folder)/(tag+'.zip')
+                paths.append(f)
+                f.write_bytes(raw)
+                f.with_suffix('.zip.sig').write_bytes(sig)
+            before,info=prepare(final,paths[0],paths[1:],pub)
+            self.assertEqual((before,info['sources']),(base,{first:r.digest(r.encode(h1)),third:r.digest(r.encode(h3))}))
+            paths[1].write_bytes(b'corrupt')
+            with self.assertRaises(InvalidSignature):prepare(final,paths[0],paths[1:],pub)
+        installed={k:files[path(k)] for k in r.KEYS}
+        for k in json.loads(installed['portable/base-deps.json']):
+            installed['panel/'+k]=files['guard/panel/'+k]
+        with zipfile.ZipFile(io.BytesIO(target[0])) as z:
+            for k in r.KEYS:
+                if k not in r.ORIGINS and k!=r.TRANSFER:installed[k]=z.read('program/'+k)
+        installed[r.TRANSFER]=source['program/'+r.TRANSFER].replace(r.LOCAL,b'USB_ADDRESS = "192.168.56.1"\nUSB_SUBNET = ipaddress.ip_network("192.168.56.0/24")')
+        originals=dict(installed)
+        def inv():return dict(schema=1,links=[],files={k:[r.digest(b),len(b),420,0,0,1] for k,b in installed.items()})
+        def install(blob,tag):
+            installed.update(r.verified(*blob,pub,tag,inv(),installed.__getitem__))
+            for k in [r.TRANSFER,*r.ORIGINS]:self.assertEqual(originals[k],installed[k])
+        install(beta1,first)
+        with self.assertRaises(ValueError):install(target,stable)
+        install(beta3,third)
+        current=dict(installed)
+        with self.assertRaises(ValueError):r.verified_return(target,beta1,pub,stable,first,inv(),installed.__getitem__)
+        wrong,_=fixture('v0.9.8')
+        with self.assertRaises(ValueError):r.verified_return(wrong,beta3,pub,'v0.9.8',third,inv(),installed.__getitem__)
+        installed.update(r.verified_return(target,beta3,pub,stable,third,inv(),installed.__getitem__))
+        self.assertEqual(installed,originals)
+        installed.update(current)
+        installed['panel/clockface.py']+=b'\n'
+        with self.assertRaises(ValueError):install(public,final)
+        installed.update(current)
+        install(public,final)
+        self.assertIn(("RELEASE='"+final+"'").encode(),installed['panel/preferences.py'])
 
 class ClockTests(unittest.TestCase):
     @classmethod
@@ -307,7 +465,7 @@ class ClockTests(unittest.TestCase):
             wifi_link.Wifi.return_value.home.return_value=('Lab',3)
             cfg=dict(p.DEFAULT)
             b=p.NoticeBook(cfg,ui)
-            tag='v0.9.10'
+            tag='v999.0.0'
             ui.RESULT.write_text(json.dumps(dict(state='available',tag=tag,stamp=int(p.time.time()))))
             b.refresh(('lost','auto','fault'))
             with patch.object(p,'choose_row',return_value='back'):
@@ -1066,12 +1224,13 @@ class Manager(unittest.TestCase):
             permit=fake(m.tx,'usr_open')
             fake(m,'installed',return_value=CURRENT)
             latest=fake(m.client,'latest',return_value=TAG)
+            fake(m,'beta_enabled',return_value=r.is_beta(TAG))
             download=fake(m.client,'download')
             runner=fake(m,'runner')
             m.notice()
             self.assertEqual(json.loads(m.RESULT.read_bytes())['tag'],TAG)
             self.assertEqual(permit.call_count,2)
-            def changed(*args):
+            def changed(*args,**kwargs):
                 m.report('checking')
                 return TAG
             latest.side_effect=changed
@@ -1100,6 +1259,7 @@ class Manager(unittest.TestCase):
             fake(m,'inactive',side_effect=[True,True,True,False])
             fake(m,'installed',return_value=CURRENT)
             fake(m.client,'latest',return_value=TAG)
+            fake(m,'beta_enabled',return_value=r.is_beta(TAG))
             fake(m.client,'download',return_value=(b'file',b'sig'))
             fake(m,'stage',return_value=(item,tool))
             report=fake(m,'report')

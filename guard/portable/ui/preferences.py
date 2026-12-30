@@ -186,7 +186,7 @@ class UpdateView:
             state,tag=item.get('state'),item.get('tag','')
             if not isinstance(state,str):state=''
             if type(item.get('stamp')) is int and time.time()-item['stamp'] < -5:state=''
-            if not isinstance(tag,str) or not re.fullmatch(r'v[0-9]{1,4}(?:\.[0-9]{1,4}){2}',tag):tag=''
+            if not isinstance(tag,str) or not re.fullmatch(r'v[0-9]{1,4}(?:\.[0-9]{1,4}){2}(?:-beta\.[1-9][0-9]{0,3})?',tag):tag=''
             if not state and self.active and 0<=now-self.last_good<.65:
                 # A transient read cannot end the animation or signal success.
                 self.poll=now+.10
@@ -286,7 +286,7 @@ class UpdateView:
             frame=self.logo.copy()
             d=pen(frame)
             caption=self.titles[state]
-            if tag and state in ('applying','installed'):caption+=' '+tag
+            if tag and state in ('applying','installed'):caption+=' '+tag[1:].replace('-beta.',' Beta ')
             tone=RED if state in ('failed','returning') else MUTED
             label(d,lcd.face,160,127,caption,306,15,False,tone,'m')
             self.base=stage,frame
@@ -320,7 +320,7 @@ class UpdateView:
         return frame
 
 
-def update_settings(module,options,nav,display,touch,animate):
+def update_settings(module,options,nav,display,touch,animate,ui=None):
     from lcd_engine import frame_delay
     motion=UpdateView(module)
     def show(title,items,**kwargs):
@@ -347,7 +347,10 @@ def update_settings(module,options,nav,display,touch,animate):
             events,turns=nav.read(touch,min(delay,max(0,until-time.monotonic())))
             if 'click' in turns or any(k=='down' and t>=start for k,x,y,t in events):
                 return 'back'
-    module.run(show,RELEASE,UPDATER)
+    def swipe(title,subtitle):
+        from touch_ui import confirm
+        return confirm(nav,display,touch,ui,title,subtitle,True)
+    module.run(show,RELEASE,UPDATER,confirm=swipe)
 
 
 def settings_rows(cfg,ssid,route,brightness):
@@ -444,12 +447,17 @@ class NoticeBook:
         if state=='available':
             import re
             tag=result.get('tag')
-            if not isinstance(tag,str) or not re.fullmatch(r'v[0-9]{1,4}(?:\.[0-9]{1,4}){2}',tag):return
-            if tuple(map(int,tag[1:].split('.')))>tuple(map(int,RELEASE[1:].split('.'))):
+            if not isinstance(tag,str) or not re.fullmatch(r'v[0-9]{1,4}(?:\.[0-9]{1,4}){2}(?:-beta\.[1-9][0-9]{0,3})?',tag):return
+            def order(text):
+                v,_,n=text[1:].partition('-beta.')
+                return (*map(int,v.split('.')),not n,int(n or 0))
+            try:newer=order(tag)>order(RELEASE)
+            except ValueError:return
+            if newer:
                 self.offer('updates',tag)
             else:self.pending.pop('updates',None)
-        elif state in ('current','installed'):self.pending.pop('updates',None)
-        if state in ('failed','available','current','installed'):self.fault('updates',state=='failed')
+        elif state in ('current','installed','returnable',None):self.pending.pop('updates',None)
+        if state in ('failed','available','current','returnable','installed'):self.fault('updates',state=='failed')
 
     def repaint(self):
         import lcd_route
@@ -500,7 +508,7 @@ def settings(nav,display,touch,ui,cfg,position=None,notices=None):
             time_settings(nav,display,touch,ui,pos,cfg)
             continue
         if res=='updates':
-            update_settings(updates_module(),options,nav,display,touch,cfg['icons'])
+            update_settings(updates_module(),options,nav,display,touch,cfg['icons'],ui)
             continue
         if res in ('wifi','vpn'):return res
         if res=='screen':

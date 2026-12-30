@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from approval import ApprovalError,ApprovalClient
 from controls import Controls
-from clockface import clock,transition
+from clockface import clock,ClockMotion
 from lcd_engine import frame_delay,Dissolve,PressMotion
 from lcd_style import FRAME,MAX_FPS
 from hardware import TouchDevice,Framebuffer
@@ -399,6 +399,7 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
     fade=Dissolve()
     from home25 import Indicator
     indicator=Indicator()
+    clock_motion=ClockMotion()
     leave=HoldExit()
     press=PressMotion()
     from lcd_engine import navigation,_HOME
@@ -413,7 +414,7 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
                 from lcd_engine import eased
                 gain=eased((until-now)/fade.duration)
                 image=image.point([round(i*gain) for i in range(256)]*3)
-        else:image=clock(minute,count,devices,notice) if show_clock else desk.paint(focus)
+        else:image=clock_motion.render(minute,(count,devices,notice),now) if show_clock else desk.paint(focus)
         if home_visible:
             indicator.paint(image)
             image=flow.paint(image,now).copy()
@@ -565,7 +566,8 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
         if not show_clock or desk.log or update_stage or (desk.offline and not cold) or count or transferring:
             until=0.
         splashing=now<until
-        moving=splashing or bool(update_stage and cfg['icons'])
+        if not show_clock or splashing or update_stage:clock_motion.old=None
+        moving=splashing or bool(update_stage and cfg['icons']) or clock_motion.old is not None
         home_visible=not (show_clock or desk.card or desk.log)
         visible=home_visible or show_clock
         if not visible:indicator.poll=0
@@ -587,9 +589,10 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
             elif desk.log:focus=min(focus,len(buttons)-1)
             elif last and last[0] is not None:focus=-1
             if focus>=len(buttons):focus=-1
-            if cfg['transition'] and show_clock and not update_stage and last and last[0]=='clock':
-                transition(display,minute,last[2:],(count,devices,notice))
-                fade.frame(clock(minute,count,devices,notice),now,False)
+            if cfg['transition'] and view[0]=='clock' and last and last[0]=='clock':
+                clock_motion.begin(last[2:],view[2:],now)
+                moving=clock_motion.old is not None
+                animation=present(now,False)
             else:
                 old_card=last and last[0]=='card'
                 # Never cross-fade a confirmation or a view from another menu.
@@ -650,6 +653,7 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
         if show_clock:
             from clockface import layout
             hit=next(((x,y) for kind,x,y,_ in events if kind=='down'),None)
+            if clock_motion.old is not None and hit and 4<=hit[1]<=36:continue
             if not update_stage and not splashing and hit and 4<=hit[1]<=36:
                 for i,(x,w) in enumerate(layout(count,devices,notice)):
                     if w and x<=hit[0]<x+w:

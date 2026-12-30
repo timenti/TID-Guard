@@ -135,7 +135,7 @@ def unified(data, host):
             result[key]=body
     # Use the assembled panel's release, including overlays. Both User APP
     # and the full package must identify the same build as Settings.
-    tags=re.findall(rb"(?m)^RELEASE='v([0-9]+\.[0-9]+\.[0-9]+)'$",result['guard/panel/preferences.py'])
+    tags=re.findall(rb"(?m)^RELEASE='v([0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[1-9][0-9]{0,3})?)'$",result['guard/panel/preferences.py'])
     if len(tags)!=1:raise ValueError("Missing or ambiguous panel release")
     meta='guard/panel/app.toml'
     result[meta],count=re.subn(rb'(?m)^version = "[^"]+"$',b'version = "'+tags[0]+b'"',result[meta])

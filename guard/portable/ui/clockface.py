@@ -1,7 +1,7 @@
-"""Monochrome minute face. Time matches Guard's Moscow log."""
+"""Local clock and animated session, device and status indicators."""
 from datetime import datetime, timezone, timedelta
 from functools import lru_cache
-from PIL import Image,ImageDraw,ImageFont
+from PIL import Image,ImageDraw,ImageFont,ImageChops
 import os,time
 from lcd_engine import eased
 from lcd_style import SIZE,CLOCK_STEPS,CLOCK_INTERVAL
@@ -51,17 +51,23 @@ def caption(n,device=False):
     index=2 if 11<=n%100<=14 else 0 if n%10==1 else 1 if 2<=n%10<=4 else 2
     return str(n)+' '+forms[index]
 
+@lru_cache(maxsize=32)
+def _measure(title,width):
+    s=2
+    path='C:/Windows/Fonts/segoeuib.ttf' if os.name=='nt' else '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
+    for size in (28,26,24,22,20):
+        f=ImageFont.truetype(path,size)
+        if f.getlength(title)<width*s-66:break
+    x=round((width*s-f.getlength(title)-42)/2)
+    return x,f
+
 @lru_cache(maxsize=20)
 def badge(title,width,device):
     s=2
     im=Image.new('L',(width*s,60))
     d=ImageDraw.Draw(im)
     d.rounded_rectangle((0,0,width*s-1,59),radius=29,fill=248)
-    path='C:/Windows/Fonts/segoeuib.ttf' if os.name=='nt' else '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
-    for size in (28,26,24,22,20):
-        f=ImageFont.truetype(path,size)
-        if f.getlength(title)<width*s-66:break
-    x=round((width*s-f.getlength(title)-42)/2)
+    x,f=_measure(title,width)
     if device=='user':
         d.ellipse((x+8,12,x+24,28),outline=8,width=3)
         d.arc((x,31,x+32,55),180,360,fill=8,width=3)
@@ -98,29 +104,107 @@ def symbol(kind):
         d.rounded_rectangle((105,96,134,193),radius=13,fill=8)
     return im.resize((30,30),Image.Resampling.LANCZOS)
 
+DURATION=max(.26,CLOCK_INTERVAL*CLOCK_STEPS)
+def _ease(value):
+    return eased(max(0.,min(1.,value)))
+
+@lru_cache(maxsize=24)
+def _parts(count,width,device):
+    title=caption(count,device)
+    x,_=_measure(title,width)
+    im=badge(title,width,device)
+    split=(x+37)//2
+    # Keep the outline and pictogram fixed. Only the caption rolls inside.
+    icon=im.crop((x//2-1,4,split,26))
+    _,font=_measure(title,width)
+    digit_end=round((x+42+font.getlength(str(count)))/2)+1
+    digits=im.crop((split,4,digit_end,26))
+    text=im.crop((digit_end,4,width-6,26))
+    return x//2,icon,digits,text
+
+def _roll(a,b,width,device,t):
+    x,icon,old,label0=_parts(a,width,device)
+    y,_,new,label1=_parts(b,width,device)
+    pill=Image.new('L',(width*2,60))
+    ImageDraw.Draw(pill).rounded_rectangle((0,0,width*2-1,59),29,fill=248)
+    pill=pill.resize((width,30),Image.Resampling.LANCZOS)
+    left=round(x+(y-x)*t)-1
+    pill.paste(icon,(left,4))
+    dx=left+icon.width
+    direction=1 if b>a else -1
+    span=round(old.width+(new.width-old.width)*t)
+    change=caption(a,device).split()[1]!=caption(b,device).split()[1]
+    label=label0 if t<.5 else label1
+    if change:
+        # Keep the noun readable while the plural suffix changes.
+        label=label.point(lambda c:248+(c-248)*(.74+.26*_ease(abs(2*t-1))))
+    pill.paste(label.crop((0,0,min(label.width,width-5-dx-span),22)),(dx+span,4))
+    for part,offset,opacity in ((old,-t,1-t),(new,1-t,t)):
+        dy=round(direction*offset*11)
+        region=part.crop((0,max(0,-dy),part.width,22-max(0,dy)))
+        region=region.point(lambda c:248+(c-248)*_ease(opacity))
+        pos=(dx+round((span-region.width)/2),4+max(0,dy))
+        box=(*pos,pos[0]+region.width,pos[1]+region.height)
+        pill.paste(ImageChops.darker(pill.crop(box),region),pos)
+    return pill
+
+@lru_cache(maxsize=5)
+def _circle(kind):
+    red=symbol(kind)
+    if kind=='info':return red.convert('RGB')
+    muted=red.point(lambda c:round(c*.34))
+    return Image.merge('RGB',(red,muted,muted))
+
+def _draw_row(rgb,old,new,t):
+    # Reserve space before a fade-in. On removal release it in reverse order.
+    add=any(y and not x for x,y in zip(old,new))
+    drop=any(x and not y for x,y in zip(old,new))
+    keep=any(x and y for x,y in zip(old,new))
+    start=.37 if drop else 0.
+    stop=.63 if add else 1.
+    move=_ease((t-start)/(stop-start))
+    for i,((x0,w0),(x1,w1)) in enumerate(zip(layout(*old),layout(*new))):
+        if not w0 and not w1:continue
+        opacity=1.
+        if not w0 or not w1:
+            phase=t if w1 else 1.-t
+            opacity=_ease((phase-.49)/.51) if keep or (drop and add) else _ease((phase-.28)/.72)
+            if opacity<=0:continue
+            x,w=(x1,w1) if w1 else (x0,w0)
+        else:
+            x=round(x0+(x1-x0)*move)
+            w=round(w0+(w1-w0)*move)
+        n=new[i] or old[i]
+        if i==2:
+            if w0 and w1 and old[i]!=new[i]:
+                # One physical slot, even on an error-to-information transition.
+                n=old[i] if t<.5 else new[i]
+                opacity=_ease(abs(2*t-1))
+            pill=_circle(n)
+        elif w0 and w1 and old[i]!=new[i] and 0<t<1:
+            pill=_roll(old[i],new[i],w,i==1,_ease(t)).convert('RGB')
+        else:
+            if t==0:n=old[i]
+            pill=badge(caption(n,i==1),w,i==1).convert('RGB')
+        y=5
+        if opacity<1:
+            scale=.82+.18*opacity
+            size=round(w*scale),round(30*scale)
+            x+=round((w-size[0])/2)
+            y+=round((30-size[1])/2)+round(1-opacity)
+            pill=pill.resize(size,Image.Resampling.LANCZOS).point(lambda c:c*opacity)
+        rgb.paste(pill,(x,y))
+
 def frame(minute,count,devices,notice=None,old=(0,0,0),t=1):
     dt=datetime.fromtimestamp(minute*60,ZONE)
     im=Image.new('L',SIZE)
     d=ImageDraw.Draw(im)
-    mix=lambda a,b:round(a+(b-a)*t)
     old=(*old,0)[:3]
     new=(count,devices,notice)
-    color=None
-    shift=mix(18 if any(old) else 0,18 if any(new) else 0)
-    for i,((x0,w0),(x1,w1)) in enumerate(zip(layout(*old),layout(*new))):
-        x,w=mix(x0,x1),mix(w0,w1)
-        if w<2:continue
-        n=new[i] or old[i]
-        full=w if w0 and w1 else max(w0,w1)
-        if i==2 and n!='info':color=(x,5,x+w,35)
-        pill=symbol(n) if i==2 else badge(caption(n,i==1),full,i==1)
-        if w<full:
-            pill=pill.point(lambda c,w=w,full=full:c*w/full)
-            if i==2:
-                im.paste(pill.resize((w,w),Image.Resampling.LANCZOS),(x,5+(30-w)//2))
-                continue
-            pill=pill.crop(((full-w)//2,0,(full-w)//2+w,30))
-        im.paste(pill,(x,5))
+    if t>=1:old=new
+    if t<=0:new=old
+    if any(old)==any(new):shift=18 if any(new) else 0
+    else:shift=round(18*_ease((t if any(new) else 1-t)/.45))
     digits=dt.strftime('%H%M')
     widths=[44 if c=='1' else 62 for c in digits]
     x=(320-sum(widths)-28)//2
@@ -137,29 +221,27 @@ def frame(minute,count,devices,notice=None,old=(0,0,0),t=1):
     label=f'{DAYS[dt.weekday()]}, {dt.day} {MONTHS[dt.month-1]}'
     d.text((160,134+shift),label,font=date_font(),anchor='mm',fill=185)
     rgb=im.convert('RGB')
-    if color:
-        red=im.crop(color)
-        green=red.point(_MUTED)
-        rgb.paste(Image.merge('RGB',(red,green,green)),color)
+    _draw_row(rgb,old,new,t)
     return rgb
-
-_MUTED=tuple(round(c*.34) for c in range(256))
 
 @lru_cache(maxsize=3)
 def clock(minute,count=0,devices=0,notice=None):
     return frame(minute,count,devices,notice)
 
-def transition(display,minute,old,new):
-    import time
-    if tuple(map(bool,old))!=tuple(map(bool,new)):
-        start=time.monotonic()
-        i=1
-        while i<CLOCK_STEPS:
-            t=i/CLOCK_STEPS
-            display.show(frame(minute,*new,old=old,t=eased(t)))
-            time.sleep(max(0,start+CLOCK_INTERVAL*i-time.monotonic()))
-            i=max(i+1,int((time.monotonic()-start)/CLOCK_INTERVAL)+1)
-    display.show(clock(minute,*new))
+class ClockMotion:
+    """The home loop schedules frames without blocking touch or incoming cards."""
+    def __init__(self):
+        self.old=None
+        self.start=0.
+    def begin(self,old,new,now):
+        self.old=old if old!=new else None
+        self.start=now
+    def render(self,minute,new,now):
+        t=(now-self.start)/DURATION
+        if self.old is None or t>=1:
+            self.old=None
+            return clock(minute,*new)
+        return frame(minute,*new,old=self.old,t=max(0.,t))
 
 def transfer_frame(ui,row,multiple=False):
     from activity import transfer

@@ -28,9 +28,24 @@ For 0.9.4 through 0.9.8 the signed package covers 29 program files. The panel la
 
 An installation using the original 28-file verifier needs a one-time administrator upgrade to the trusted verifier with the same publisher key. The old verifier rejects the new archive. A network package cannot replace its own verifier. Upgrading the panel to 0.9.3 did not update that verifier. Both supported 0.9.3 launcher variants are checked against complete program inventories.
 
-For an unpublished build, an administrator can stage the normal signed pair in the updater's private incoming directory. The regular Check and Update controls use that pair for a manual installation. Automatic updates only consult the public stable catalogue. A local candidate has no public release notes until publication.
+For an unpublished build, an administrator can stage the normal signed pair in the updater's private incoming directory. The regular Check and Update controls use that pair for a manual installation. Automatic updates follow the selected GitHub channel. Local beta builds also require opt-in. A local candidate has no public release notes until publication.
 
-## On-device updates
+## Choosing a channel
+
+Open **Settings → Updates** and scroll down to check for or install a release. Both switches default to off.
+
+| Beta builds | Automatic updates | Result |
+| --- | --- | --- |
+| Off | Off | Stable notifications, manual installation |
+| On | Off | Stable and beta notifications, manual installation |
+| Off | On | Automatic stable updates |
+| On | On | Automatic stable and beta updates |
+
+Swipe to join the beta channel. Test builds may be unstable. A list entry such as **0.10.0 Beta** opens the exact beta number and QR code for its GitHub release. The final 0.10.0 ranks above all 0.10.0 betas.
+
+Turning betas off keeps the installed version until a newer stable release is available. You may request a manual return to the latest stable build. Before writing, the device verifies both signatures, the installed beta and a complete match to its original stable base. Both packages and signatures must remain available on GitHub. Incompatible returns stop before any changes.
+
+## Updating on the device
 
 Close files on shared volumes and finish transfers. Leave the KVM powered and connected. Stay near the device for the first upgrade.
 
@@ -38,7 +53,7 @@ Close files on shared volumes and finish transfers. Leave the KVM powered and co
 
 1. Select **Settings → Updates → Check for updates** on the device.
 2. Tap the version row to show the QR code. It opens that release on GitHub. Scanning is read-only.
-3. Choose **Update**. The browser may disconnect while services restart. Sign in again once checks finish.
+3. Choose **Update**, check the exact build and swipe all the way to the right. Taps and partial swipes cannot start an installation. The browser may disconnect while services restart. Sign in again once checks finish.
 4. Verify your existing accounts, displays, volume grants, website and MCP connection.
 
 Automatic updates default to off. With opt-in enabled, the clock screen needs five minutes without a session or a transfer reported by the panel. The manager checks for idle status again before installation. If an external application keeps files open, use manual updates. The panel cannot detect every open document.

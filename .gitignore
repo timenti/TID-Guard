@@ -237,6 +237,8 @@
 
 !/README.en.md
 !/tools/build_update.py
+!/tools/prepare_update_bases.py
+!/tools/maintenance/release_compatible.json
 !/tools/maintenance/release_shared.py
 !/tools/maintenance/release_client.py
 !/tools/maintenance/release_manager.py

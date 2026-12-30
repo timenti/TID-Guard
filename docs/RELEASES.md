@@ -4,6 +4,38 @@
 
 # Изменения по версиям
 
+## 0.9.9 · Два канала обновлений и новые часы / Release channels and clock notifications
+
+![Уведомления и обновления на экране TID / Notifications and updates on the TID panel](../assets/releases/0.9.9.png)
+
+### Русский
+
+**Стабильный канал включён по умолчанию.** Участие в тестировании и автоматическая установка настраиваются отдельно. Можно получать уведомления о бета-версиях и решать, когда их устанавливать.
+
+#### Что изменилось
+
+- На часах плашки сеансов и устройств появляются целиком. Изменение количества сопровождается прокруткой цифр.
+- Ошибки сети, VPN и времени имеют приоритет над белым значком новых уведомлений. Коснитесь значка, чтобы найти нужный раздел.
+- Часы запрашивают время при появлении сети. В разделе **Дата и время** можно выбрать город или смещение UTC.
+
+#### Как обновляться
+
+В **Настройки → Обновления** прокрутите вниз, проверьте выпуск и откройте его описание по QR-коду. Для ручной установки подтвердите точную версию свайпом. При переходе с 0.9.8 сначала прочитайте [требования к модулю проверки](https://github.com/timenti/TID-Guard/blob/v0.9.9/docs/UPDATES.md).
+
+### English
+
+**Stable is the default channel.** Beta access and automatic installation are independent. You can receive beta notifications and choose when to install.
+
+#### Changes
+
+- Session and device counters appear as complete badges. Digits roll when the count changes.
+- Network, VPN and clock errors take priority over the white information badge. Tap the badge to find the relevant settings page.
+- The clock requests a time sample when connectivity returns. Choose a city or a UTC offset under **Date & Time**.
+
+#### How to update
+
+Scroll down in **Settings → Updates**. Check the release, scan the QR code for its notes and confirm the exact build with a swipe. Before upgrading from 0.9.8, read the [verifier requirements](https://github.com/timenti/TID-Guard/blob/v0.9.9/docs/UPDATES.en.md).
+
 ## 0.9.3 · Часы и обновление с экрана / Clock and on-device updates
 
 ![Установка обновления и синхронизация часов на дисплее TID · Update progress and clock sync](../assets/releases/0.9.3.png)

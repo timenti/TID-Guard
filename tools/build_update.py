@@ -15,6 +15,18 @@ def path(k):
     group={'panel':'guard/panel','mcp':'server','portable':'guard/lib'}.get(group,group)
     return group+'/'+('mcp_extra.py' if rel=='mcp-extra.py' else rel)
 
+def panel_tag():
+    panel=ROOT/'guard/portable/ui/preferences.py'
+    tag,=re.findall(r"^RELEASE='([^']+)'$",panel.read_text('utf8'),re.M)
+    version(tag)
+    return tag
+
+def compat(tag):
+    path=HERE/'release_compatible.json'
+    info=json.loads(path.read_bytes())
+    r.require(info['target']==tag,'compatibility target')
+    return r.compatible_bases(tag,info['sources'])
+
 def release(tag):
     version(tag)
     before=json.loads((HERE/'release_base.json').read_bytes())
@@ -34,7 +46,10 @@ def release(tag):
         rows['program/'+k]=raw
         hashes[k]=r.digest(raw)
     check_release_catalogue.validate_files(rows)
-    rows['manifest.json']=r.encode(dict(product='TID-Guard',schema=1,build=tag,before=before,after=hashes))
+    manifest=dict(product='TID-Guard',schema=1,build=tag,before=before,after=hashes)
+    extra=compat(tag)
+    if extra:manifest.update(schema=2,compatible=extra)
+    rows['manifest.json']=r.encode(manifest)
     return r.packed(rows)
 def helper():
     names=['release_public','release_client','release_manager','release_shared','transaction','inventory','tid_update_ui','update_preference']
@@ -50,6 +65,7 @@ def main():
     parser.add_argument('--unsigned',action='store_true',help='offline signing input only')
     args=parser.parse_args()
     args.out.mkdir(exist_ok=True,parents=True)
+    if args.tag=='panel' and args.unsigned:args.tag=panel_tag()
     raw=release(args.tag)
     if args.unsigned:
         (args.out/'unsigned.bin').write_bytes(raw)

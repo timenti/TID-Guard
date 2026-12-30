@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-HEADER = re.compile(r'^## ([0-9]+\.[0-9]+\.[0-9]+) · (.+)$', re.M)
+HEADER = re.compile(r'^## ([0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[1-9][0-9]{0,3})?) · (.+)$', re.M)
 
 
 def render(version, revision, root=ROOT):

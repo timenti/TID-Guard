@@ -2,10 +2,11 @@
 import os,tempfile,stat
 from pathlib import Path
 class Preference:
+    name="updates.enabled"
     def __init__(self,existing_settings_directory):
         self.home=Path(existing_settings_directory)
         if self.home.resolve()!=self.home or not self.home.is_dir():raise ValueError('settings directory')
-        self.file=self.home/'updates.enabled'
+        self.file=self.home/self.name
     def read(self):
         try:
             st=self.file.lstat()
@@ -29,3 +30,9 @@ class Preference:
         finally:
             if staged:staged.unlink(missing_ok=True)
         if self.read()!=value:raise OSError('setting was not saved')
+
+class BetaPreference(Preference):
+    name='updates.beta'
+
+def beta_enabled(home):
+    return BetaPreference(home).read() if home.is_dir() else False

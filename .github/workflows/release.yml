@@ -23,7 +23,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME#notes/}"
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]{0,3})?$ ]]
           test "$GITHUB_SHA" = "$(git rev-parse origin/main)"
           git merge-base --is-ancestor "refs/tags/$tag" HEAD
           python3 -IB tools/release_notes.py "${tag#v}" "$GITHUB_SHA" > "$RUNNER_TEMP/notes.md"
@@ -79,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME#publish/}"
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]{0,3})?$ ]]
           version="${tag#v}"
           commit=$(git rev-parse --verify "refs/tags/$tag^{commit}")
           git merge-base --is-ancestor "$commit" origin/main
@@ -103,4 +103,8 @@ jobs:
           "$RUNNER_TEMP/release-verify/bin/python" -m pip install 'cryptography>=43'
           "$RUNNER_TEMP/release-verify/bin/python" -IB tools/build_update.py "$tag" "$out"
           (cd "$out" && sha256sum tid-guard-*.tar.gz TIDDrive.exe TID-Drive-Windows.zip TID-Architecture.html TID-Release.pyz TID-Update.zip TID-Update.zip.sig > SHA256SUMS)
-          gh release create "$tag" --verify-tag --title "TID Guard $title" --notes-file "$RUNNER_TEMP/notes.md" "$out"/*
+          flags=()
+          if [[ "$tag" == *-beta.* ]]; then
+            flags+=(--prerelease --latest=false)
+          fi
+          gh release create "$tag" "${flags[@]}" --verify-tag --title "TID Guard $title" --notes-file "$RUNNER_TEMP/notes.md" "$out"/*

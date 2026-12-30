@@ -47,7 +47,7 @@ class Panel(ut.TestCase):
             b.refresh(('probe','auto','wait'))
             self.assertIsNone(b.slot())
             b.refresh(('lost','auto','fault'))
-            feed.read_result.return_value=dict(state='available',tag='v0.9.10')
+            feed.read_result.return_value=dict(state='available',tag='v999.0.10')
             pref._health.trouble=True
             b.refresh(('switch','auto','wait'))
             self.assertEqual((b.slot(),b.mark('updates'),b.mark('time')),('network','new','error'))
@@ -69,7 +69,7 @@ class Panel(ut.TestCase):
             b=pref.NoticeBook(pref.load(),feed)
             b.refresh(('direct','off','ok'))
             self.assertIsNone(b.slot())
-            feed.read_result.return_value=dict(state='available',tag='v0.9.11')
+            feed.read_result.return_value=dict(state='available',tag='v999.0.11')
             b.refresh(('direct','off','ok'))
             self.assertEqual(b.slot(),'info')
             feed.read_result.return_value=dict(state='current')
@@ -121,6 +121,39 @@ class Panel(ut.TestCase):
             self.assertEqual(b.mark('wifi'),'new')
             self.assertEqual(pref.settings(None,None,None,u,cfg,{},b),'wifi')
             self.assertIsNone(b.mark('wifi'))
+    def test_clock_motion_preserves_edges_and_updates_counts(self):
+        import clockface as cf
+        from itertools import product
+        minute=30000000
+        states=list(product((0,1),(0,2),(None,'network','info')))
+        m=cf.ClockMotion()
+        for old,new in product(states,repeat=2):
+            m.begin(old,new,0.)
+            self.assertEqual(m.render(minute,new,0.),cf.clock(minute,*old))
+            self.assertEqual(m.render(minute,new,cf.DURATION),cf.clock(minute,*new))
+            self.assertIsNone(m.old)
+        for old,new in [((0,0,None),(1,0,None)),((0,0,None),(0,2,None)),
+                        ((1,1,None),(3,12,None)),((2,12,'info'),(2,12,'vpn'))]:
+            m.begin(old,new,0.)
+            samples=[]
+            for n in range(17):
+                frame=m.render(minute,new,cf.DURATION*n/16)
+                self.assertEqual(frame.size,(320,172))
+                samples.append(frame.crop((0,0,320,35)).tobytes())
+                if not any(old):
+                    rect=frame.crop((0,0,320,23)).getbbox()
+                    if rect:
+                        self.assertEqual(frame.getpixel((rect[0],rect[1])),(0,0,0))
+            self.assertGreater(len(set(samples)),8)
+
+    def test_update_confirmation_rejects_tap_and_short_drag(self):
+        import touch_ui
+        for distance,expected in [(0,'back'),(94,'back'),(212,'slide')]:
+            gesture=NS(armed=0.,press=None)
+            for kind,x,at in [('down',54,1.),('move',54+distance//2,1.2),('move',54+distance,1.45),('up',54+distance,1.5)]:
+                result=touch_ui.swipe(gesture,(kind,x,107,at),at)
+            self.assertEqual(result,expected)
+
     def test_badges(self):
         base=t.launcher(u.face,-1,(1,3,2))
         for i,(l,y,r,bm) in enumerate(t.RECT):
