@@ -18,17 +18,19 @@ A red crossed Wi-Fi icon or VPN shield takes priority until connectivity is conf
 
 With automatic installation disabled, the panel checks GitHub for a new release after one idle minute. It waits a day after a successful check and retries after an hour on failure. This action only fetches metadata. Each new version can notify you once.
 
-### Compatibility with 0.9.9
+## Compatibility with 0.9.9
 
-An administrator upgrading from 0.9.8 must first update the trusted verifier locally, retaining the publisher key. The 33-file scope adds clock and home notifications and the site registration checks for the panel and route service. The old 29-file verifier rejects this package. The package cannot replace its own verifier. Confirm route readiness and an active panel service before installation.
+Version 0.9.9 checks 33 program files. Older verifiers accept only 28 or 29. A network package cannot replace its own verifier. On managed installations running 0.9.3–0.9.8, an administrator must first prepare TID-Release.pyz from this release separately, verify its checksum and the existing publisher key, back up the old verifier and check the complete installed version. Wait for this step before using the panel. Upgrading from 0.9.8 replaces eight program files including panel and routing code. Expect a brief interruption.
 
-## Single panel update starting with 0.9.4
+Keep power and network connected. Confirm the website and MCP are available, end sessions and finish file transfers first. The update leaves boot partitions and firmware untouched. Do not run first-time setup again.
 
-For 0.9.4 through 0.9.8 the signed package covers 29 program files. The panel launcher, home loop and settings share one backup, panel restart and rollback timer. The updater waits for the current panel process to report a rendered verification frame and for the normal health checks to pass. Keep power connected. No boot partition is part of this package.
+### Return from a local backup
 
-An installation using the original 28-file verifier needs a one-time administrator upgrade to the trusted verifier with the same publisher key. The old verifier rejects the new archive. A network package cannot replace its own verifier. Upgrading the panel to 0.9.3 did not update that verifier. Both supported 0.9.3 launcher variants are checked against complete program inventories.
+After a confirmed upgrade from a supported version starting with 0.9.4, open **Settings → Updates**, scroll to **Return to**, check the version and swipe right. Returning to a beta requires beta opt-in. This one-step restore keeps the current settings, pairings and verifier. Returning to 0.9.3 requires local console access.
 
-For an unpublished build, an administrator can stage the normal signed pair in the updater's private incoming directory. The regular Check and Update controls use that pair for a manual installation. Automatic updates follow the selected GitHub channel. Local beta builds also require opt-in. A local candidate has no public release notes until publication.
+![Returning to 0.9.8 from the local backup](../assets/releases/0.9.9-rollback.gif)
+
+There is no need to download the package again. Health checks still require a working route, website and MCP. The updater verifies the release signature, backup and live program files before writing. A mismatch stops the operation. The return has its own recovery copy and timer. Automatic installation skips a failed or manually reversed version. You can retry it manually or wait for a newer release. If the option is missing or verification fails, keep the backup and contact the administrator.
 
 ## Choosing a channel
 
@@ -60,7 +62,7 @@ Automatic updates default to off. With opt-in enabled, the clock screen needs fi
 
 ## What stays local
 
-The upgrade from 0.9.2 to 0.9.3 checks 28 program files and replaces only `panel/home_loop.py` and `panel/preferences.py`. On this transition the new screen appears after the panel restarts. The bar tracks milestones and fills completely only after confirmation. Owner identity, certificates, pairing records, network settings, VPN subscriptions and storage permissions stay in their existing locations. The Windows host, USB image, removable card and Sipeed firmware are outside the update. Each device keeps its own recovery copy. Back up personal data separately before hardware replacement or reimaging.
+The bar tracks milestones and fills completely only after confirmation. Owner identity, certificates, pairing records, network settings, VPN subscriptions and storage permissions stay in their existing locations. The Windows host, USB image, removable card and Sipeed firmware are outside the update. Each device keeps its own recovery copy. Back up personal data separately before hardware replacement or reimaging.
 
 The device checks the detached Ed25519 signature before opening the archive. It checks the source version, local program hashes, file permissions and running services. Unrecognized installations stop without replacing programs. An independent five-minute timer starts before the first write. A write failure initiates recovery immediately. Automatic acceptance requires repeated successful service and channel checks. Without acceptance the timer restores the previous programs. Physical isolation takes priority. The return waits for a local release of USR if necessary.
 
@@ -68,13 +70,13 @@ The timer runs while the device is powered. Inspect an interrupted transaction l
 
 ## First transition
 
-The 0.9.3 package targets an existing managed 0.9.2 installation with a verified release manager. The update retains that verifier. Changes to display startup and release tooling in the source archive do not replace these components on a running board. A version number alone cannot establish compatibility. If the menu is missing or the program inventory does not match, leave the existing installation intact. Do not run first-time setup to repair an existing installation.
+A version number alone cannot establish compatibility. If the menu is missing or the program inventory does not match, leave the existing installation intact. Do not run first-time setup to repair an existing installation.
 
-## Returning to the previous version
+## Recovery from the local console
 
 On a managed installation, record the exact path printed after `BACKUP OK` in the task log. If confirmation is missing, automatic rollback starts five minutes after the timer was armed. Wait for the task to finish. Never overlap updates or rollbacks.
 
-To undo the **latest confirmed** update, stop file transfers and use a trusted local console. Verify archive ownership and integrity. Set `tool` to the absolute path of the original on-device `change-…/update.zip`. Before the second command, check the version and confirm that the transaction is accepted and rollback has not started. Stop on a version mismatch, route change or active isolation.
+If the panel cannot restore the **latest confirmed** update, stop file transfers and use a trusted local console. Verify archive ownership and integrity. Set `tool` to the absolute path of the original on-device `change-…/update.zip`. Before the second command, check the version and confirm that the transaction is accepted and rollback has not started. Stop on a version mismatch, route change or active isolation.
 
 ```sh
 /usr/bin/python3 -IBu "$tool" status

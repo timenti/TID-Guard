@@ -24,6 +24,7 @@ jobs:
           python3 -m pip install 'aiohttp>=3.12,<4' 'Pillow>=11,<14' 'botocore>=1.35,<2' 'cryptography>=43'
           python3 -IB -m unittest discover -s tools/maintenance -p test_releases.py
           if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" == v* ]]; then
+            python3 -IB tools/release_notes.py "${GITHUB_REF_NAME#v}" "$GITHUB_SHA" > "$RUNNER_TEMP/notes.md"
             python3 -IB tools/build_update.py "$GITHUB_REF_NAME" "$RUNNER_TEMP/verified-release"
           else
             python3 -IB tools/build_update.py panel "$RUNNER_TEMP/preview-release" --unsigned

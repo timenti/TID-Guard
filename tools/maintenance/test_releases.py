@@ -246,6 +246,16 @@ class Channels(unittest.TestCase):
         ui.start=unittest.mock.Mock()
         return ui
 
+    def test_scrolled_last_action_has_no_empty_group(self):
+        with TemporaryDirectory() as folder:
+            ui=self.ui(folder)
+            page=ui.t.ListPage.return_value
+            page.cell.return_value=60
+            ui.screen('v0.9.9',prior='v0.9.8',result='current',pos=2)
+            self.assertIsNone(ui.t.ListPage.call_args.kwargs['split'])
+            self.assertEqual(page.item.call_args.args[1],'undo')
+            self.assertEqual(page.item.call_args.kwargs['value'],'0.9.8')
+
     def test_numeric_precedence(self):
         ordered=['v0.9.9','v0.10.0-beta.1','v0.10.0-beta.2','v0.10.0-beta.10','v0.10.0','v0.10.1-beta.1']
         self.assertEqual(sorted(reversed(ordered),key=client.version),ordered)
@@ -305,6 +315,62 @@ class Channels(unittest.TestCase):
                     ui.run(unittest.mock.Mock(side_effect=[action,'back']),current,'manager',swipe if answer is not None else None)
                     if answer is True:ui.start.assert_called_once_with('manager','restore' if action=='restore' else 'install',tag)
                     else:ui.start.assert_not_called()
+
+    def test_local_previous_confirmation(self):
+        for result in (False,True,'stale'):
+            with TemporaryDirectory() as folder:
+                ui=self.ui(folder)
+                path=ui.STATE/'updates.previous'
+                entry=dict(installed='v0.9.9',before='v0.9.8',folder='change-release-v0.9.9-12345678-'+'0'*12,digest='0'*64)
+                path.write_bytes(r.encode(entry))
+                self.assertEqual(ui.commands('current',False,'v0.9.8')[-1],'undo')
+                self.assertNotIn('undo',ui.commands('checking',True,'v0.9.8'))
+                def ask(title,subtitle):
+                    self.assertIn('0.9.8',subtitle)
+                    if result=='stale':path.unlink()
+                    return result
+                ui.run(unittest.mock.Mock(side_effect=['undo','back']),'v0.9.9','manager',ask)
+                if result is True:ui.start.assert_called_once_with('manager','undo','v0.9.8')
+                else:ui.start.assert_not_called()
+                path.write_bytes(r.encode(dict(entry,before='v0.9.9-beta.1')))
+                self.assertIsNone(ui.previous_entry(ui.STATE,'v0.9.9',False))
+                self.assertIsNotNone(ui.previous_entry(ui.STATE,'v0.9.9',True))
+                for bad in (dict(before='v0.10.0'),dict(installed='v0.9.8'),dict(folder='../other')):
+                    path.write_bytes(r.encode(dict(entry,**bad)))
+                    self.assertIsNone(ui.previous_entry(ui.STATE,'v0.9.9',True))
+
+    def test_legacy_panel_uses_swipe_and_fails_closed(self):
+        import types
+        with TemporaryDirectory() as folder:
+            ui=self.ui(folder)
+            self.assertIsNone(ui.old_panel_swipe(None,'v0.9.8'))
+            touch_ui=types.ModuleType('touch_ui')
+            touch_ui.confirm=unittest.mock.Mock(return_value=False)
+            def update_settings(nav,display,touch):
+                def show():return nav,display,touch
+                return show
+            show=update_settings(1,2,3)
+            show.__qualname__='update_settings.<locals>.show'
+            with patch.dict(sys.modules,{'touch_ui':touch_ui}):
+                self.assertIsNone(ui.old_panel_swipe(show,'v0.9.9'))
+                self.assertFalse(ui.old_panel_swipe(show,'v0.9.8')('a','b'))
+                touch_ui.confirm.assert_called_once_with(1,2,3,ui.ui,'a','b',True)
+
+    @unittest.skipUnless(sys.platform=='linux','Linux service API')
+    def test_auto_does_not_repeat_returned_version(self):
+        import release_manager as m
+        with TemporaryDirectory() as d,patch.object(m,'STATE',Path(d)),patch.object(m,'report') as report, \
+            patch.object(m,'installed',return_value='v0.9.8'),patch.object(m,'inactive',return_value=True), \
+            patch.object(m.tx,'usr_open'),patch.object(m.client,'latest',return_value='v0.9.9'),patch.object(m.client,'download') as get:
+            self.assertFalse(m.held('v0.9.8','v0.9.9'))
+            m.tx.atomic(Path(d)/'updates.paused-through',b'v0.9.9')
+            m.run('auto','',None)
+            report.assert_called_with('available','v0.9.9')
+            get.assert_not_called()
+            self.assertFalse(m.held('v0.9.8','v0.9.10'))
+            with patch.object(m,'local_release',return_value=None):
+                get.side_effect=ValueError('manual retry reached download')
+                with self.assertRaisesRegex(ValueError,'manual retry'):m.run('install','v0.9.9',None)
 
     def test_beta_enrolment_and_notes(self):
         with TemporaryDirectory() as folder:

@@ -4,7 +4,7 @@
 
 <h1 align="center">TID Guard for NanoKVM Pro</h1>
 <p align="center">See the HDMI console, grant a guest access and decide which drives to share from the device in front of you.</p>
-<p align="center"><a href="https://github.com/timenti/TID-Guard/releases/tag/v0.9.3"><b>Version 0.9.3</b></a>　·　<a href="docs/GUIDE.en.md">Getting started</a>　·　<a href="docs/UPDATES.en.md">Updating an existing KVM</a>　·　<a href="docs/TOOLS.md">MCP catalogue</a></p>
+<p align="center"><a href="https://github.com/timenti/TID-Guard/releases/tag/v0.9.9"><b>Version 0.9.9</b></a>　·　<a href="docs/GUIDE.en.md">Getting started</a>　·　<a href="docs/UPDATES.en.md">Updating an existing KVM</a>　·　<a href="docs/TOOLS.md">MCP catalogue</a></p>
 
 ## Start with the task
 
@@ -16,17 +16,17 @@
 | Use ChatGPT to check or control the console | [MCP profiles](docs/GUIDE.en.md#mcp) | A personal tunnel and a suitable profile |
 | Update without losing local settings | [Release guide](docs/UPDATES.en.md) | A supported baseline and a trusted update manager |
 
-## New in 0.9.3
+## New in 0.9.9
 
-![Clock sync and the new update display](assets/releases/0.9.3.png)
+![Clock with session counters, connected devices and priority alerts](assets/releases/0.9.9-clock.gif)
 
-Open **Settings → Date and time** on the KVM to check the clock and request synchronization, even when you cannot sign in to Guard. The display shows the current update stage. Touching the panel or turning the dial immediately resets the automatic update idle period.
+**Clock.** Tap an alert to open network, VPN or time settings. The clock requests a time sample as the network comes up. Choose your time zone on the device.
 
-The panel now has a release page on compatible installations. Scan the code with your phone to read the notes for that exact version. Automatic updates start off. The updater verifies the signature, checks the installed code and keeps a local copy before switching versions. An independent five-minute timer starts before the first write.
+Hold the clock or the TID main menu for five seconds to return to the NanoKVM interface. Release early to cancel.
 
-![The 320 × 172 display showing a version check, available update and release QR code](assets/updates.png)
+**Updates.** Stable releases are the default. Opt in separately to betas and automatic installation. Swipe to install manually or return to the previous version from a local backup.
 
-The 0.9.2 upgrade checks **28 program files** and replaces two panel files. It leaves local identities, access grants, subscriptions, network settings and the Windows host image in place. A failed health check triggers a return to the previous programs. Keep the device powered throughout the update.
+[Watch the release demos](https://github.com/timenti/TID-Guard/releases/tag/v0.9.9)　·　[Prepare an upgrade from 0.9.3–0.9.8](docs/UPDATES.en.md)
 
 ## What runs where
 
@@ -39,6 +39,6 @@ The 0.9.2 upgrade checks **28 program files** and replaces two panel files. It l
 
 ## Downloads and reference
 
-[Source archive](https://github.com/timenti/TID-Guard/releases/download/v0.9.3/tid-guard-0.9.3.tar.gz) · [SHA-256](https://github.com/timenti/TID-Guard/releases/download/v0.9.3/SHA256SUMS) · [Offline architecture viewer · RU](https://github.com/timenti/TID-Guard/releases/download/v0.9.3/TID-Architecture.html) · [Machine-readable catalogue](docs/mcp-catalogue.json)
+[Source archive](https://github.com/timenti/TID-Guard/releases/download/v0.9.9/tid-guard-0.9.9.tar.gz) · [SHA-256](https://github.com/timenti/TID-Guard/releases/download/v0.9.9/SHA256SUMS) · [Offline architecture viewer · RU](https://github.com/timenti/TID-Guard/releases/download/v0.9.9/TID-Architecture.html) · [Machine-readable catalogue](docs/mcp-catalogue.json)
 
 Read the [operating limits](docs/GUIDE.en.md#boundaries) before enabling remote control. Existing installations must pass the upgrade compatibility check. The first-install wizard is for an empty device. Independent project for NanoKVM Pro hardware.

@@ -26,7 +26,9 @@ jobs:
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]{0,3})?$ ]]
           test "$GITHUB_SHA" = "$(git rev-parse origin/main)"
           git merge-base --is-ancestor "refs/tags/$tag" HEAD
-          python3 -IB tools/release_notes.py "${tag#v}" "$GITHUB_SHA" > "$RUNNER_TEMP/notes.md"
+          python3 -m venv "$RUNNER_TEMP/notes-env"
+          "$RUNNER_TEMP/notes-env/bin/python" -m pip install 'Pillow>=11,<14'
+          "$RUNNER_TEMP/notes-env/bin/python" -IB tools/release_notes.py "${tag#v}" "$GITHUB_SHA" > "$RUNNER_TEMP/notes.md"
       - name: Update the existing description only
         env:
           GH_TOKEN: ${{ github.token }}
@@ -86,7 +88,9 @@ jobs:
           git merge-base --is-ancestor "$commit" HEAD
           run=$(gh run list --workflow check.yml --commit "$commit" --branch "$tag" --event push --limit 1 --json conclusion --jq '.[0].conclusion')
           test "$run" = success
-          python3 -IB tools/release_notes.py "$version" "$commit" > "$RUNNER_TEMP/notes.md"
+          python3 -m venv "$RUNNER_TEMP/notes-env"
+          "$RUNNER_TEMP/notes-env/bin/python" -m pip install 'Pillow>=11,<14'
+          "$RUNNER_TEMP/notes-env/bin/python" -IB tools/release_notes.py "$version" "$commit" > "$RUNNER_TEMP/notes.md"
           title=$(awk -v v="$version" '$1=="##" && $2==v {print substr($0,4)}' docs/RELEASES.md)
           test -s "$RUNNER_TEMP/notes.md" && test -n "$title"
           mkdir "$RUNNER_TEMP/assets"

@@ -15,6 +15,7 @@
 !/assets/cover.png
 !/assets/releases/
 !/assets/releases/[0-9]*.[0-9]*.[0-9]*.png
+!/assets/releases/[0-9]*.[0-9]*.[0-9]*-*.gif
 !/tools/release_notes.py
 !/assets/login.gif
 !/assets/guard.gif

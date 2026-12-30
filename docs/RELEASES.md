@@ -4,37 +4,59 @@
 
 # Изменения по версиям
 
-## 0.9.9 · Два канала обновлений и новые часы / Release channels and clock notifications
+## 0.9.9 · Обновления и часы / Updates and clock
 
-![Уведомления и обновления на экране TID / Notifications and updates on the TID panel](../assets/releases/0.9.9.png)
+![Часы, сеансы, устройства и предупреждения / Clock, sessions, devices and alerts](../assets/releases/0.9.9-clock.gif)
+
+[Русский](#русский)　·　[English](#english)
+
+**Выход из TID · Exit TID**
+
+Удерживайте экран часов 5 секунд. Отпустите раньше для отмены. / Hold the clock face for 5 seconds. Release early to cancel.
+
+![Выход с часов и отмена / Clock hold and cancellation](../assets/releases/0.9.9-exit.gif)
+
+| Установка свайпом · Install | Возврат из копии · Local rollback |
+| :---: | :---: |
+| ![Отмена и подтверждение установки / Cancel and confirm an update](../assets/releases/0.9.9-stable.gif) | ![Вернуться с 0.9.9 на 0.9.8 / Restore 0.9.8 from 0.9.9](../assets/releases/0.9.9-rollback.gif) |
+
+| Бета-версии · Beta opt-in | Возврат на стабильную · Back to stable |
+| :---: | :---: |
+| ![Подключить тестовые выпуски / Enable beta releases](../assets/releases/0.9.9-beta.gif) | ![Отключить беты и выбрать стабильную версию / Leave beta and choose a stable release](../assets/releases/0.9.9-return.gif) |
+
+*0.10.0 и Beta 2 показаны для примера. Время операций в демонстрациях сокращено. / 0.10.0 and Beta 2 are examples. Operation times are shortened.*
 
 ### Русский
 
-**Стабильный канал включён по умолчанию.** Участие в тестировании и автоматическая установка настраиваются отдельно. Можно получать уведомления о бета-версиях и решать, когда их устанавливать.
+**0.9.9 — стабильный выпуск.** На часах видны активные сеансы и подключённые устройства. При сбое связи, VPN или синхронизации времени красное предупреждение заменяет белый значок информации. Коснитесь его, чтобы перейти к нужному пункту настроек.
 
-#### Что изменилось
+#### Установка и возврат
 
-- На часах плашки сеансов и устройств появляются целиком. Изменение количества сопровождается прокруткой цифр.
-- Ошибки сети, VPN и времени имеют приоритет над белым значком новых уведомлений. Коснитесь значка, чтобы найти нужный раздел.
-- Часы запрашивают время при появлении сети. В разделе **Дата и время** можно выбрать город или смещение UTC.
+1. **Перед переходом с 0.9.3–0.9.8** администратору нужно один раз обновить локальный модуль проверки с сохранением ключа издателя. Старый модуль отклонит пакет до записи. [Подготовка КВМ и совместимость](https://github.com/timenti/TID-Guard/blob/v0.9.9/docs/UPDATES.md).
+2. На совместимой КВМ откройте **Настройки → Обновления**. Проверьте номер выпуска. Для ручной установки проведите ползунок вправо. Если отпустить раньше, установка отменится.
+3. После подтверждённого перехода с 0.9.8 прокрутите тот же экран вниз. **Вернуться на 0.9.8** восстанавливает программы из местной копии. Настройки и привязки остаются на устройстве. После возврата автоустановка пропускает этот выпуск, пока вы сами не повторите установку или не выйдет более новая версия.
 
-#### Как обновляться
+#### Что ещё изменилось
 
-В **Настройки → Обновления** прокрутите вниз, проверьте выпуск и откройте его описание по QR-коду. Для ручной установки подтвердите точную версию свайпом. При переходе с 0.9.8 сначала прочитайте [требования к модулю проверки](https://github.com/timenti/TID-Guard/blob/v0.9.9/docs/UPDATES.md).
+- Бета-версии и автообновление включаются независимо. Для подключения бета-версий нужен отдельный свайп. По умолчанию доступны стабильные выпуски.
+- Часы запрашивают время при появлении сети. В разделе **Дата и время** можно повторить синхронизацию, выбрать город или задать смещение UTC.
+- Каждая установка сохраняет заменяемые программы. Если КВМ не подтвердит работоспособность служб, независимый таймер запустит восстановление. Оставьте питание включённым до завершения проверки.
 
 ### English
 
-**Stable is the default channel.** Beta access and automatic installation are independent. You can receive beta notifications and choose when to install.
+**0.9.9 is a stable release.** The clock shows active sessions and connected devices. A network, VPN or time sync failure replaces the white information badge with a red warning. Tap it to open the relevant setting.
 
-#### Changes
+#### Install and return
 
-- Session and device counters appear as complete badges. Digits roll when the count changes.
-- Network, VPN and clock errors take priority over the white information badge. Tap the badge to find the relevant settings page.
-- The clock requests a time sample when connectivity returns. Choose a city or a UTC offset under **Date & Time**.
+1. **For 0.9.3–0.9.8**, an administrator must first update the local verifier once while keeping the publisher key. The old verifier rejects this package before writing. [Compatibility and preparation](https://github.com/timenti/TID-Guard/blob/v0.9.9/docs/UPDATES.en.md).
+2. On a compatible device, open **Settings → Updates**. Check the version and slide right to install manually. Releasing early cancels the installation.
+3. After a confirmed upgrade from 0.9.8, scroll down to **Return to 0.9.8**. The device restores program files from its local backup and keeps your settings and pairings. Automatic installation skips the release you just left. Retry manually or wait for a newer release.
 
-#### How to update
+#### Also in this release
 
-Scroll down in **Settings → Updates**. Check the release, scan the QR code for its notes and confirm the exact build with a swipe. Before upgrading from 0.9.8, read the [verifier requirements](https://github.com/timenti/TID-Guard/blob/v0.9.9/docs/UPDATES.en.md).
+- Beta access and automatic installation are independent. Swipe to opt in to betas. The default channel offers stable releases.
+- The clock requests a time sample when connectivity returns. Under **Date & Time**, retry sync, choose a city or set a UTC offset.
+- Every installation backs up the files it replaces. If the device cannot confirm service health, an independent timer triggers recovery. Keep the device powered throughout.
 
 ## 0.9.3 · Часы и обновление с экрана / Clock and on-device updates
 

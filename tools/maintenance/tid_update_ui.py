@@ -1,6 +1,6 @@
 """TID local panel. Network I/O and transactions run outside the paint loop."""
 from pathlib import Path
-from update_preference import Preference,BetaPreference,beta_enabled
+from update_preference import Preference,BetaPreference,beta_enabled,previous as previous_entry
 from release_shared import TAG,version as numbers,is_beta
 import subprocess,json,time
 import re
@@ -53,15 +53,15 @@ def review_matrix(url):
         for x in range(n):
             if code.isDark(y,x):block.putpixel((x+4,y+4),0)
     return block.resize(((n+8)*scale,)*2,Image.Resampling.NEAREST)
-def commands(result,busy=False):
+def commands(result,busy=False,prior=None):
     action={'available':'review','returnable':'restore'}.get(result,'check')
-    return ('toggle','beta','notes')+(() if busy else (action,))
+    return ('toggle','beta','notes')+(() if busy else (action,)+(('undo',) if prior else ()))
 
-def screen(current,release=None,auto=False,focus=None,status='',result='',*,beta=False,pos=0):
+def screen(current,release=None,auto=False,focus=None,status='',result='',*,beta=False,pos=0,prior=None):
     tag=link(release).rsplit('/',1)[1] if release else current
-    keys=commands(result,bool(status))
+    keys=commands(result,bool(status),prior)
     pos=max(0,min(pos,len(keys)-3))
-    page=t.ListPage(ui,'Обновления',len(keys),pos,split=2-pos)
+    page=t.ListPage(ui,'Обновления',len(keys),pos,split=2-pos if pos<2 else None)
     for i,key in enumerate(keys[pos:pos+3]):
         if key in ('toggle','beta'):
             page.item(i,key,'Автообновление' if key=='toggle' else 'Бета-версии',
@@ -72,6 +72,8 @@ def screen(current,release=None,auto=False,focus=None,status='',result='',*,beta
             if result=='failed':text='Ошибка'
             page.item(i,key,text,value=title(tag),redirect=True,
                       value_tone=t.RED if result=='failed' else t.WHITE)
+        elif key=='undo':
+            page.item(i,key,'Вернуться на',value=title(prior),redirect=True,value_tone=t.WHITE)
         else:
             y=page.cell(i,key)
             caption={'review':'Обновить','restore':'Вернуться на '+title(tag)}.get(key,
@@ -189,7 +191,20 @@ def revision():
         return st.st_ino,st.st_mtime_ns
     except OSError:return None
 
+def old_panel_swipe(show,current):
+    """0.9.3–8 pass the navigator through their nested show callback.
+    Only adapt that exact callback. A missing input surface is never consent.
+    """
+    import inspect
+    if not (numbers('v0.9.3')<=numbers(current)<=numbers('v0.9.8') and inspect.isfunction(show)
+            and show.__qualname__=='update_settings.<locals>.show'):return
+    env=inspect.getclosurevars(show).nonlocals
+    if not all(name in env for name in ('nav','display','touch')):return
+    from touch_ui import confirm
+    return lambda title,subtitle:confirm(env['nav'],env['display'],env['touch'],ui,title,subtitle,True)
+
 def run(options,current,manager,confirm=None):
+    if confirm is None:confirm=old_panel_swipe(options,current)
     policy=Preference(STATE)
     previews=BetaPreference(STATE)
     waiting=None
@@ -217,11 +232,14 @@ def run(options,current,manager,confirm=None):
             tag,mode=current,'current'
         shown=record(tag)
         busy='Запуск…' if starting else LABELS.get(mode,'')
+        ticket=previous_entry(STATE,current,beta)
+        prior=ticket['before'] if ticket else None
+        if mode=='returnable' and tag==prior:prior=None
         def draw(_ui,_title,_rows,pos,_tool,_empty,focus,_compact):
-            return screen(current,shown,policy.read(),focus,busy,mode,beta=beta,pos=pos)
+            return screen(current,shown,policy.read(),focus,busy,mode,beta=beta,pos=pos,prior=prior)
         draw.refresh_with_focus=bool(busy)
         draw.notice_tag=tag if mode=='available' and not busy else None
-        choice=options('Обновления',[(k,'','') for k in commands(mode,bool(busy))],
+        choice=options('Обновления',[(k,'','') for k in commands(mode,bool(busy),prior)],
                        painter=draw,refresh=.65 if busy else 0)
         if choice=='back':return
         if busy:continue
@@ -236,6 +254,11 @@ def run(options,current,manager,confirm=None):
                 waiting=launch('check')
             elif choice=='notes':
                 options('',[],painter=lambda *_:notes(shown))
+            elif choice=='undo' and prior:
+                if not confirm or not confirm('Предыдущая версия','Вернуться на '+prior[1:].replace('-beta.',' Beta ')):continue
+                if before!=revision() or previews.read()!=beta or ticket!=previous_entry(STATE,current,beta):continue
+                failed=False
+                waiting=launch('undo',prior)
             elif choice in ('check','review','restore') and choice in commands(mode):
                 if choice in ('review','restore'):
                     question=install_prompt(tag) if choice=='review' else (RETURN_PROMPT[0],RETURN_PROMPT[1]+title(tag))

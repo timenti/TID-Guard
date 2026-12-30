@@ -24,7 +24,7 @@ def _radii():
 
 
 class HoldExit:
-    """One continuous physical contact on the launcher, independent of tile."""
+    """One continuous physical contact on the clock or launcher."""
     duration=5.
     tap_limit=.30
     frames=round(duration*MAX_FPS)
@@ -422,6 +422,10 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
                 leave.background=image.copy()
             press.paint(image)
             leave.paint(image,screen.face,cfg['icons'])
+        elif clock_exit and leave.active:
+            # The idle clock is cached. Never paint a gesture into its source.
+            image=image.copy()
+            leave.paint(image,screen.face,cfg['icons'])
         just_icon=(change is None and fade.source is None and desk.card and
                    desk.card[0] in (1,2,4,6) and hasattr(display,'show_icon'))
         previous=fade.last
@@ -561,7 +565,7 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
         devices=0 if desk.offline else desk.device_count
         transferring=any(not item['finished'] for item in desk.transfers)
         show_clock=sleeping and not desk.card
-        update_idle.report(now,bool(show_clock and not desk.log and not count and not transferring and not desk.offline))
+        update_idle.report(now,bool(show_clock and not leave.active and not desk.log and not count and not transferring and not desk.offline))
         update_stage=progress.observe(now) if show_clock and not desk.log else None
         if not show_clock or desk.log or update_stage or (desk.offline and not cold) or count or transferring:
             until=0.
@@ -579,6 +583,11 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
         view=('clock',minute,count,devices,notice) if show_clock else desk.view()
         if update_stage:view=('update',update_stage)
         elif splashing:view=('splash',)
+        clock_exit=show_clock and not (update_stage or splashing or desk.log)
+        # Keep the contact across minute changes. A real foreground event
+        # (approval, notification, update) must still interrupt the gesture.
+        if clock_exit and leave.active and last and last[0]=='clock':
+            view=last
         buttons=desk.buttons()
         if view!=last:
             leave.reset()
@@ -613,6 +622,8 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
             nav.reset(view,now,max(0,focus),focus>=0,delay)
             gesture=Gesture(now+delay)
             last=view
+        elif clock_exit and leave.tick(now):
+            animation=present(now,False)
         elif (moving or desk.card and desk.animate or fade.source is not None) and now>=animation:
             animation=present(now)
         elif home_visible:
@@ -626,12 +637,12 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
         if desk.card:wait=min(wait,desk.expires()-time.monotonic())
         if desk.card and desk.card[0]!=6 and desk.expires()<=time.monotonic():refresh=0
         if show_clock:wait=min(wait,60-time.time()%60)
-        elif leave.active:wait=min(wait,leave.next-time.monotonic())
-        elif not desk.card:wait=min(wait,idle-(time.monotonic()-nav.last))
+        if leave.active:wait=min(wait,leave.next-time.monotonic())
+        elif not (show_clock or desk.card):wait=min(wait,idle-(time.monotonic()-nav.last))
         if press.next is not None:wait=min(wait,press.next-time.monotonic())
         events,turns=read_home(nav,touch,wait,desk.feed)
         if events or turns:update_idle.report(time.monotonic(),False)
-        if home_visible and leave.start is not None and leave.frame==leave.frames:
+        if (home_visible or clock_exit) and leave.start is not None and leave.frame==leave.frames:
             # Drain a queued release/move before consulting the kernel. A held
             # stationary finger produces no new events at the deadline.
             clean=not turns
@@ -653,10 +664,12 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
         if show_clock:
             from clockface import layout
             hit=next(((x,y) for kind,x,y,_ in events if kind=='down'),None)
-            if clock_motion.old is not None and hit and 4<=hit[1]<=36:continue
-            if not update_stage and not splashing and hit and 4<=hit[1]<=36:
+            badge=False
+            if clock_exit and not leave.active and hit and 4<=hit[1]<=36:
+                if clock_motion.old is not None:continue
                 for i,(x,w) in enumerate(layout(count,devices,notice)):
                     if w and x<=hit[0]<x+w:
+                        badge=True
                         if i==0:
                             open_section('sessions')
                             break
@@ -667,6 +680,20 @@ def run(focus,desk,nav,display,touch,sleeping,*,launch=False):
                         from device_panel import directory
                         directory(desk,display,touch,nav,screen)
                         break
+            if clock_exit and not badge:
+                if turns:
+                    if leave.active:
+                        leave.cancel(time.monotonic())
+                        continue
+                else:
+                    tap=False
+                    for event in events:
+                        result=leave.event(event,gesture.armed,time.monotonic(),touch.parser.previous_contact)
+                        if result=='tap':
+                            tap=True
+                            break
+                        if result=='cancel':break
+                    if not tap:continue
             sleeping=False
             wake=time.monotonic()+.065
             nav.last=time.monotonic()

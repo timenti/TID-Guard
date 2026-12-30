@@ -36,3 +36,20 @@ class BetaPreference(Preference):
 
 def beta_enabled(home):
     return BetaPreference(home).read() if home.is_dir() else False
+
+def previous(home,current,beta):
+    """Metadata for one confirmed local step. The manager rechecks its proof."""
+    import json,re
+    from release_shared import version,is_beta
+    try:
+        p=home/'updates.previous'
+        s=p.lstat()
+        if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1 or s.st_size>1024:return
+        item=json.loads(p.read_bytes())
+        target=item['before']
+        if (item['installed']==current and version('v0.9.4')<=version(target)<version(current)
+                and (beta or not is_beta(target))
+                and re.fullmatch(r'change-(?:release|upd)-'+re.escape(current)+r'-[a-f0-9]{8}-[a-f0-9]{12}',item['folder'])
+                and re.fullmatch('[a-f0-9]{64}',item['digest'])):
+            return item
+    except (OSError,ValueError,TypeError,KeyError):pass

@@ -16,12 +16,12 @@ Connect power and a trusted network. Run an HDMI cable from the computer's outpu
 | MCP only | You need a personal connection to ChatGPT | An installation without an existing agent |
 | In-place update | A compatible TID installation already works | [The update guide](UPDATES.en.md) |
 
-Download the [0.9.3 source archive](https://github.com/timenti/TID-Guard/releases/download/v0.9.3/tid-guard-0.9.3.tar.gz) and [SHA256SUMS](https://github.com/timenti/TID-Guard/releases/download/v0.9.3/SHA256SUMS) from the same release. From the directory containing both files, check the archive before unpacking it.
+Download the [0.9.9 source archive](https://github.com/timenti/TID-Guard/releases/download/v0.9.9/tid-guard-0.9.9.tar.gz) and [SHA256SUMS](https://github.com/timenti/TID-Guard/releases/download/v0.9.9/SHA256SUMS) from the same release. From the directory containing both files, check the archive before unpacking it.
 
 ```sh
-grep '  tid-guard-0.9.3.tar.gz$' SHA256SUMS | sha256sum -c - &&
-tar -xzf tid-guard-0.9.3.tar.gz &&
-cd TID-Guard-0.9.3 &&
+grep '  tid-guard-0.9.9.tar.gz$' SHA256SUMS | sha256sum -c - &&
+tar -xzf tid-guard-0.9.9.tar.gz &&
+cd TID-Guard-0.9.9 &&
 sh install.sh --suite --stage ../tid-preview
 ```
 

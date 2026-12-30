@@ -2,7 +2,7 @@
 from pathlib import Path
 import contextlib,fcntl,json,os,platform,subprocess,sys,time,zipfile,secrets
 import inventory,transaction as tx,release_shared as data,release_client as client
-from update_preference import Preference,beta_enabled
+from update_preference import Preference,beta_enabled,previous as previous_entry
 from release_public import PUBLIC
 from release_shared import require
 
@@ -10,9 +10,9 @@ STATE=Path('/var/lib/tid-panel')
 RESULT=STATE/'release-status.json'
 IDLE=Path('/run/tid-release-idle')
 PANEL=inventory.ROOTS['panel']/'preferences.py'
-def installed():
+def installed(raw=None):
     import ast
-    found,=[n.value.value for n in ast.parse(PANEL.read_bytes()).body
+    found,=[n.value.value for n in ast.parse(PANEL.read_bytes() if raw is None else raw).body
             if isinstance(n,ast.Assign) and isinstance(n.targets[0],ast.Name) and n.targets[0].id=='RELEASE']
     client.version(found)
     return found
@@ -48,14 +48,64 @@ def stable(tool,deadline,tag=None):
         time.sleep(min(8,max(0,deadline-time.monotonic())))
     return False
 
-def stage(raw,signature,tag,manager,*,previous=None):
+def local_target(ticket,current,requested,inv,read):
+    """Build the reverse change from data, never by running an archived tool."""
+    import stat
+    require(ticket and ticket['before']==requested and ticket['installed']==current,'backup changed')
+    directory=tx.STORE/ticket['folder']
+    s=directory.lstat()
+    require(directory.resolve()==directory and stat.S_ISDIR(s.st_mode) and not s.st_uid and not s.st_mode&0o077,'backup directory')
+    def checked(p,limit):
+        st=p.lstat()
+        require(stat.S_ISREG(st.st_mode) and not st.st_uid and not st.st_mode&0o077
+                and st.st_nlink==1 and p.resolve()==p and 0<st.st_size<=limit,'backup file')
+        return p.read_bytes()
+    require(checked(directory/'accepted',1)==b'1' and not any((directory/k).exists()
+        for k in ('restoring','restored','reverted')),'unconfirmed backup')
+    tool=checked(directory/'update.zip',12*1024*1024)
+    require(data.digest(tool)==ticket['digest'] and directory.name.endswith('-'+ticket['digest'][:12]),'backup identity')
+    import io
+    with zipfile.ZipFile(io.BytesIO(tool)) as z:
+        require(z.getinfo('plan.json').file_size<=1048576,'backup plan')
+        plan=json.loads(z.read('plan.json'))
+    require(set(plan['targets'])==data.KEYS and not inv['links'],'backup scope')
+    old={}
+    for key,h in plan['targets'].items():
+        b=plan['base']['files'][key]
+        require(inv['files'][key][0]==h and inv['files'][key][2:]==b[2:],'updated program changed')
+        old[key]=read(key) if b[0]==h else checked(directory/'before'/key,1048576)
+    require(installed(old['panel/preferences.py'])==requested,'backup version')
+    # The publisher pinned the entirety of the old version and its result.
+    # Applying that proof to the backups must reproduce the live installation.
+    raw=checked(directory/'signed.zip',4*1024*1024)
+    sig=checked(directory/'signed.zip.sig',64)
+    expected=data.verified(raw,sig,PUBLIC,current,plan['base'],old.__getitem__)
+    require(all(data.digest(expected[k])==plan['targets'][k] and expected[k]==read(k) for k in data.KEYS),
+            'installed version differs')
+    return old
+
+def remember(tool,current,tag,raw,signature):
+    tx.atomic(tool.parent/'signed.zip',raw)
+    tx.atomic(tool.parent/'signed.zip.sig',signature)
+    return data.encode(dict(before=current,installed=tag,folder=tool.parent.name,digest=tx.digest(tool)))
+
+def held(current,tag):
+    try:
+        limit=(STATE/'updates.paused-through').read_text('ascii')
+        return data.version(current)<data.version(tag)<=data.version(limit)
+    except FileNotFoundError:return False
+    except (ValueError,OSError):return True
+
+def stage(raw,signature,tag,manager,*,previous=None,ticket=None):
     paths=dict(inventory.directory_paths())
     inv=inventory.collect()
     def read_old(k):
         p=paths[k]
         require(p.is_file() and p.resolve()==p and p.stat().st_size<=1048576,'invalid program path')
         return p.read_bytes()
-    if previous is None:
+    if ticket is not None:
+        proposed=local_target(ticket,installed(),tag,inv,read_old)
+    elif previous is None:
         proposed=data.verified(raw,signature,PUBLIC,tag,inv,read_old)
     else:
         proposed=data.verified_return((raw,signature),previous,PUBLIC,tag,installed(),inv,read_old)
@@ -106,14 +156,20 @@ def run(action,requested,manager):
         require(b"RELEASE=" not in PANEL.read_bytes(),'already managed')
     beta=action not in ('preview','first') and beta_enabled(STATE)
     returning=action=='restore'
+    undo=action=='undo'
+    ticket=previous_entry(STATE,current,beta) if undo else None
     def check_policy():
         if action not in ('preview','first'):
             require(beta_enabled(STATE)==beta,'channel changed')
+        if undo:
+            require(ticket and ticket==previous_entry(STATE,current,beta) and ticket['before']==requested,'previous release changed')
         if returning:require(not beta and data.is_beta(current),'manual return only')
     check_policy()
     report('checking')
     local=local_release(current) if action in ('check','install') else None
-    if returning:
+    if undo:
+        tag=requested
+    elif returning:
         tag=client.stable_tag(tx.usr_open)
         require(not data.is_beta(tag) and data.version('v0.9.9')<=data.version(tag)<data.version(current),'return target')
     elif action=='check' and not local and not beta and data.is_beta(current):
@@ -130,22 +186,24 @@ def run(action,requested,manager):
         report('current')
         return
     require(beta or not data.is_beta(tag),'not enrolled')
-    if action=='check':
+    if action=='check' or (auto and held(current,tag)):
         report('available',tag)
         return
     require(tag==requested or auto,'selection changed')
     if auto and not inactive():
         report('deferred',tag)
         return
-    report('loading',tag)
-    if returning:
+    report('backup' if undo else 'loading',tag)
+    if undo:
+        raw=signature=None
+    elif returning:
         previous=client.signed_asset(current,tx.usr_open)
         raw,signature=client.signed_asset(tag,tx.usr_open)
     else:
         raw,signature=local[1:] if local else client.download(current,tag,tx.usr_open,beta=beta)
     tx.usr_open()
     check_policy()
-    item,tool=stage(raw,signature,tag,manager,**({'previous':previous} if returning else {}))
+    item,tool=stage(raw,signature,tag,manager,**({'previous':previous} if returning else {'ticket':ticket} if undo else {}))
     try:
         runner(item,'preview')
         if action=='preview':
@@ -171,6 +229,16 @@ def run(action,requested,manager):
         return
     tx.usr_open()
     check_policy()
+    backwards=undo or returning
+    history=remember(tool,current,tag,raw,signature) if not backwards and action!='first' else None
+    # Hold a failed upgrade as well as a manually reversed one. A new
+    # version or explicit manual retry remains possible with auto enabled.
+    tx.usr_open()
+    check_policy()
+    if auto and not inactive():
+        report('deferred',tag)
+        return
+    tx.atomic(STATE/'updates.paused-through',(current if backwards else tag).encode('ascii'))
     report('applying',tag)
     runner(tool,'apply',230)
     report('verifying',tag)
@@ -180,6 +248,10 @@ def run(action,requested,manager):
         report('returning',tag)
         raise RuntimeError('unconfirmed release')
     runner(tool,'confirm',45)
+    if history:
+        tx.atomic(STATE/'updates.previous',history)
+    else:
+        (STATE/'updates.previous').unlink(missing_ok=True)
     report('installed',tag)
     print('CONFIRMED',tag,flush=True)
 def notice():
@@ -201,7 +273,7 @@ def notice():
 def main():
     require(sys.flags.isolated and os.geteuid()==0 and platform.machine() in ('aarch64','arm64'),'device only')
     cmd,*args=sys.argv[1:]
-    require(cmd in ('check','install','preview','first','auto','notice','restore') and len(args)==int(cmd in ('install','preview','first','restore')),'argument')
+    require(cmd in ('check','install','preview','first','auto','notice','restore','undo') and len(args)==int(cmd in ('install','preview','first','restore','undo')),'argument')
     os.umask(0o077)
     for p in (STATE,tx.STORE):
         require(p.resolve()==p and p.is_dir() and not p.stat().st_uid and not p.stat().st_mode&0o022,'unsafe state')

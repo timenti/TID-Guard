@@ -1,4 +1,10 @@
 {
-  "sources": {},
+  "sources": {
+    "v0.9.3": "1dd72c03404fc68045fc96e0655807f2f6fa40fcb52a5c5351fe7ef48dd973e7",
+    "v0.9.4": "9d236dc1d2dc5b4af26dffd209d1d35e71436e7fb69fffee8a495a165a8af253",
+    "v0.9.5": "e01c369caff5aaa769611b3a65dbad55d60e44bb512666f745ea5f11d2cdaa71",
+    "v0.9.6": "9e940fc0187d0e6490a7c37305861a4cde388d58f1d05916709bf8ac277f60db",
+    "v0.9.7": "cb218c52f1cc29ba88eb567736e70a846c96d81c7ba4d5b9b8fbe123a3c692eb"
+  },
   "target": "v0.9.9"
 }

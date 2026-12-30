@@ -46,9 +46,13 @@ LEGACY='ee6239bd90b11d6adbd618ac15ba8ded5a3802dc0d688218c0ba2376c7813853'
 # 28-file installer. Pin their entire normalized 29-file baseline, not just
 # a list of interchangeable LCD executables.
 PANEL_UPGRADE_093='245efb1587bad0c84fc2a1c11d95c4d7c7099aa01078ace2cd135265878cfc34'
+# The same managed 0.9.3 with the 0.9.2 launcher, now including all four
+# newly tracked files. Accept only this full 33-file set on the 0.9.9 hop.
+UPGRADED_093_33='96d825fed52df7a3a7e17bbc4d1f4f3ee87a5058cf8c799e2c69c76c9c964445'
 def check_baseline(build,actual,expected):
     require(set(actual)==set(expected)==KEYS,'scope')
     if actual==expected:return
+    if build=='v0.9.9' and digest(encode(actual))==UPGRADED_093_33:return
     if build=='v0.9.4' and digest(encode(actual))==PANEL_UPGRADE_093:return
     require(build=='v0.9.2' and set(actual)==KEYS and digest(encode(actual))==LEGACY,'unsupported installation')
 def packed(rows):

@@ -11,6 +11,12 @@ assets/cover.png
 assets/guard.gif
 assets/login.gif
 assets/releases/0.9.3.png
+assets/releases/0.9.9-beta.gif
+assets/releases/0.9.9-clock.gif
+assets/releases/0.9.9-exit.gif
+assets/releases/0.9.9-return.gif
+assets/releases/0.9.9-rollback.gif
+assets/releases/0.9.9-stable.gif
 assets/releases/0.9.9.png
 assets/updates.png
 docs/ARCHITECTURE.md

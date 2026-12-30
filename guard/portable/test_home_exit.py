@@ -133,7 +133,15 @@ class Exit(ut.TestCase):
                 self.launch(tap=seconds)
             self.assertEqual(self.menu.call_count,1 if seconds<.3 else 0)
 
-    def launch(self,end=None,tap=None):
+    def test_clock_exit_and_release(self):
+        self.launch(clock=True)
+        for end,tap in [('up',None),(None,.18),(None,2.),(None,4.999)]:
+            with self.assertRaises(StopIteration):
+                self.launch(end,tap,clock=True)
+            self.assertEqual(self.painted.called,tap==.18)
+            self.menu.assert_not_called()
+
+    def launch(self,end=None,tap=None,clock=False):
         self.assertEqual(Path(home.__file__).parent,C/'panel')
         self.assertEqual(Path(main.__file__).parent,C/'panel')
         now=[10.]
@@ -153,7 +161,8 @@ class Exit(ut.TestCase):
              feed=Mock(),home_info=None,client=None,alerts_enabled=False,
              schedule=Mock(),view=lambda:(None,False),poll=Mock(),urgent=lambda:False,
              buttons=lambda:[('settings',(0,0,319,171))],
-             paint=lambda _:Image.new('RGB',(320,172)))
+             paint=Mock(side_effect=lambda _:Image.new('RGB',(320,172))))
+        self.painted=d.paint
         with ExitStack() as st:
             st.enter_context(patch.object(time,'monotonic',lambda:now[0]))
             st.enter_context(patch.object(home,'read_home',side_effect=read))
@@ -163,7 +172,10 @@ class Exit(ut.TestCase):
             self.menu=st.enter_context(patch.object(pref,'settings',return_value=None))
             st.enter_context(patch.object(lcd,'read_route',return_value=(0,0,'ok')))
             st.enter_context(patch('panel.Screen',return_value=u))
-            result=home.run(-1,d,nav,Mock(),self.touch(),False)
+            st.enter_context(patch.object(pref,'start_clock_watch'))
+            st.enter_context(patch.object(home,'first_light',return_value=False))
+            st.enter_context(patch.object(time,'time',lambda:1700000037.+now[0]-10.))
+            result=home.run(-1,d,nav,Mock(),self.touch(),clock)
             self.assertAlmostEqual(now[0],15.15)
             self.assertEqual(result,4)
             self.assertEqual(main.desktop(d,lambda *args:result),0)
