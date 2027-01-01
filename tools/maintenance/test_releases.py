@@ -26,16 +26,18 @@ class Releases(unittest.TestCase):
     def test_build(self):
         self.assertEqual(self.raw,release(TAG))
         with zipfile.ZipFile(io.BytesIO(self.raw)) as z:
-            self.assertEqual({k[8:] for k in z.namelist() if k.startswith('program/')},r.KEYS)
+            self.assertEqual({k[8:] for k in z.namelist() if k.startswith('program/')},r.KEYS|{'panel/wifi_panel.py','panel/wifi_link.py','guard/web/assets/tid-shell.js'})
             self.assertEqual(json.loads(z.read('manifest.json'))['build'],TAG)
         self.assertEqual(helper(),helper())
 
     def test_screen_in_the_same_archive(self):
         with zipfile.ZipFile(io.BytesIO(self.raw)) as z:
             meta=json.loads(z.read('manifest.json'))
-            self.assertEqual(len(meta['after']),33)
-            changed={k for k in r.KEYS if meta['before'][k]!=meta['after'][k]}
+            self.assertEqual(len(meta['after']),36)
+            changed={k for k in meta['after'] if meta['before'][k]!=meta['after'][k]}
             self.assertIn('panel/preferences.py',changed)
+            if TAG=='v0.9.10-beta.1':
+                self.assertEqual(changed,{'panel/preferences.py','panel/home_loop.py','panel/wifi_panel.py','panel/wifi_link.py','portable/base-deps.json','guard/web/assets/tid-shell.js'})
             if TAG=='v0.9.9':
                 self.assertEqual(changed,{'panel/wifi_check.py','portable/base-deps.json','panel/home_loop.py',
                               'panel/preferences.py','panel/clockface.py','panel/home25.py','panel/wifi_status.py','portable/registration.py'})
@@ -230,6 +232,9 @@ class Releases(unittest.TestCase):
         plan=dict(targets=manifest['after'],base=dict(files=base))
         change=tx.Change(None,plan,None,Path('.'),{})
         self.assertIn('tid-panel',change.services)
+        if TAG=='v0.9.10-beta.1':
+            self.assertEqual(change.services,['tid-panel','tid-portable','timenti-session-guard'])
+            self.assertEqual(set(change.diff),{'panel/preferences.py','panel/home_loop.py','panel/wifi_panel.py','panel/wifi_link.py','portable/base-deps.json','guard/web/assets/tid-shell.js'})
         if TAG=='v0.9.9':
             self.assertEqual(change.services,['tid-panel','tid-portable'])
             self.assertEqual(len(change.diff),8)
@@ -396,6 +401,14 @@ class Channels(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(release(TAG))) as z:
             source={name:z.read(name) for name in z.namelist()}
         manifest=json.loads(source['manifest.json'])
+        # This fixture intentionally exercises historical schema 1 / 2.
+        for k in set(manifest['before'])-r.KEYS:
+            source.pop('program/'+k)
+            source.pop('return/'+k,None)
+            for name in ('before','after'):manifest[name].pop(k)
+        manifest.pop('introduced',None)
+        manifest.pop('engine',None)
+        source.pop('support/updater.pyz',None)
         def fixture(tag,base=None,others=()):
             entries=dict(source)
             name='program/panel/preferences.py'

@@ -46,6 +46,8 @@ def assemble(guard=GUARD):
     # Read-only adapter for the same supplicant as the panel. Do not copy management operations.
     wifi=files['panel/wifi_link.py'][1].decode('utf8')
     reader=wifi[:wifi.index('def strength(')]+wifi[wifi.index('class Wifi:'):wifi.index('    def ok(self,')]+wifi[wifi.index('    def state(self):'):wifi.index('    def signal(self):')]+wifi[wifi.index('    def profiles(self):'):wifi.index('    def auto(self,')]
+    # No panel authority in the VPN reader.
+    reader=replace_once(reader,'def _usr_permitted():','def permitted():')
     reader=replace_once(reader,"dir='/run'","dir='/run/tid-portable'")
     reader=replace_once(reader,"    def ask(self,command):","    def ask(self,command):\n        if command not in (b'STATUS',b'LIST_NETWORKS'):raise Unavailable()")
     files['lib/radio.py']=None,reader.encode()

@@ -250,3 +250,7 @@
 !/tools/maintenance/update_preference.py
 !/tools/maintenance/test_releases.py
 !/assets/updates.png
+!/tools/maintenance/program_scope.py
+!/tools/maintenance/release_extensions.json
+!/tools/maintenance/test_components.py
+!/tools/maintenance/unmanaged_base.json

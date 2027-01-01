@@ -205,7 +205,13 @@ def _networks(nav,display,touch,ui,wifi,live,target=None):
     def join(n):
         if n.security not in ('WPA2','WPA3','Открытая'):
             ui.feedback(display,'Тип сети не поддержан',(),seconds=1.6);return
-        saved=n.raw in [name for name,_ in wifi.profiles().values()]
+        saved=n.raw in {name for name,_ in wifi.profiles().values()}
+        if not saved and n.raw in known:
+            # The radio may still be reloading its list. Do not treat a
+            # temporarily missing profile as consent to replace it.
+            live.invalidate()
+            ui.feedback(display,'Обновляем список сетей',('Повторите подключение',),seconds=1.45)
+            return
         while True:
             if n.security=='Открытая':
                 if not confirm(*args,'Подключиться без пароля?',n.name,True):return
@@ -224,9 +230,18 @@ def _networks(nav,display,touch,ui,wifi,live,target=None):
                 progress(*args,n.name,'Подключение…',partial(wifi.join,n,password))
                 if previous!=n.raw:site.changed(start);lcd_route.changed(start)
             except Unavailable:
-                saved=False
-                ui.feedback(display,'Нет подключения',('Проверьте сеть и пароль',),seconds=1.45)
-                if n.security=='Открытая':return
+                live.invalidate()
+                if saved and n.security!='Открытая':
+                    # A DHCP timeout or a missing AP is not a password verdict.
+                    ui.feedback(display,'Нет подключения',('Сеть уже сохранена',),seconds=1.45)
+                    if not confirm(*args,'Ввести другой пароль?',n.name,True):return
+                    if not permitted():return
+                    matches=[name for name,_ in wifi.profiles().values() if name==n.raw]
+                    if len(matches)!=1:return
+                    saved=False
+                else:
+                    ui.feedback(display,'Нет подключения',('Проверьте сеть и пароль',),seconds=1.45)
+                    if n.security=='Открытая':return
                 continue
             finally:password=None
             live.invalidate()

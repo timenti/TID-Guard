@@ -3,6 +3,105 @@ import hashlib,stat
 from contextlib import ExitStack
 from test_r25 import ut,temp,w,wp,u,Mock,patch,NS,C,Path
 
+class DeskGate(ut.TestCase):
+    def test_profile_requires_local_screen_and_ignores_any_legacy_permit(self):
+        for ready,local in ((True,True),(False,True),(True,False),(False,False)):
+            with patch.object(w,'_exists',return_value=True),patch.object(w,'_desk_ready',return_value=ready),\
+                 patch.object(w,'_panel_context',return_value=local),patch.object(w,'_usr_permitted') as legacy:
+                self.assertEqual(w.permitted(),ready and local)
+                legacy.assert_not_called()
+    def test_missing_and_partial_installs_never_open_access(self):
+        for err in (OSError(),PermissionError(),FileNotFoundError()):
+            with patch.object(w,'_exists',return_value=True),patch.object(w,'_desk_ready',side_effect=err):
+                self.assertFalse(w.permitted())
+        for exists in (True,False):
+            with patch.object(w,'_exists',return_value=False),patch.object(w,'_usr_permitted',return_value=exists),\
+                 patch.object(w,'_panel_context') as desk:
+                self.assertEqual(w.permitted(),exists)
+                desk.assert_not_called()
+
+class RememberedNetworks(ut.TestCase):
+    def attempt(self,*,kind='WPA2',saved=True,answer=False,vanish=False,success=False,enabled=True):
+        network=w.Network(b'Test Lab',3,kind)
+        radio=Mock()
+        radio.enabled.return_value=True
+        radio.current.return_value=(b'',{})
+        old={b'9':(network.raw,enabled)} if saved else {}
+        radio.profiles.side_effect=[old,{} if vanish else old,old,old,old,old]
+        radio.scan.return_value=[network]
+        radio.join.side_effect=None if success else w.Unavailable()
+        live=Mock()
+        steps=[('join',network),'back']
+        with ExitStack() as st:
+            st.enter_context(patch.object(wp,'permitted',return_value=True))
+            st.enter_context(patch.object(wp,'ScanFeed',return_value=Mock()))
+            st.enter_context(patch.object(wp,'choose_row',side_effect=steps))
+            st.enter_context(patch.object(wp,'progress',side_effect=lambda *v:v[-1]()))
+            st.enter_context(patch.object(wp,'wifi_reconnect'))
+            st.enter_context(patch.object(wp,'site'))
+            st.enter_context(patch.object(wp,'lcd_route'))
+            edit=st.enter_context(patch.object(wp,'edit',return_value=None))
+            confirm=st.enter_context(patch.object(wp,'confirm',return_value=answer))
+            wp._networks(None,None,None,Mock(),radio,live)
+        radio.forget.assert_not_called()
+        radio.pin.assert_not_called()
+        return radio,edit,confirm
+    def test_unavailable_is_not_a_credential_failure(self):
+        for kind in ('WPA2','WPA3'):
+            for enabled in (True,False):
+                radio,edit,confirm=self.attempt(kind=kind,enabled=enabled)
+                edit.assert_not_called()
+                confirm.assert_called_once()
+                self.assertEqual(radio.join.call_args.args[1],None)
+    def test_manual_replacement_cancel_keeps_profile(self):
+        radio,edit,confirm=self.attempt(answer=True)
+        confirm.assert_called_once()
+        edit.assert_called_once()
+        radio.join.assert_called_once()
+        self.assertIsNone(radio.join.call_args.args[1])
+    def test_temporarily_empty_list_does_not_prompt(self):
+        radio,edit,confirm=self.attempt(vanish=True)
+        radio.join.assert_not_called()
+        confirm.assert_not_called()
+        edit.assert_not_called()
+    def test_known_network_can_connect_without_input(self):
+        radio,edit,confirm=self.attempt(success=True)
+        radio.join.assert_called_once()
+        edit.assert_not_called()
+        confirm.assert_not_called()
+    def test_ip_timeout_does_not_replace_credentials(self):
+        for kind in ('WPA2','WPA3'):
+            for replacement in (False,True):
+                radio=w.Wifi()
+                n=w.Network(b'Test Lab',3,kind)
+                with ExitStack() as st:
+                    prev=b'WIFI_CFG_SSID=Old\n'
+                    auto=st.enter_context(patch.object(w,'AUTO'))
+                    auto.read_bytes.return_value=prev
+                    st.enter_context(patch.object(w,'MARK')).exists.return_value=False
+                    st.enter_context(patch.object(w,'permitted',return_value=True))
+                    st.enter_context(patch.object(w,'lease'))
+                    st.enter_context(patch.object(radio,'state',return_value={b'id':b'2'}))
+                    st.enter_context(patch.object(radio,'profiles',return_value={b'2':(b'Old',True),b'9':(n.raw,False)}))
+                    st.enter_context(patch.object(radio,'wait',side_effect=[True,False,True]))
+                    st.enter_context(patch.object(radio,'ask',return_value=b'11'))
+                    commands=st.enter_context(patch.object(radio,'ok'))
+                    pin=st.enter_context(patch.object(radio,'pin'))
+                    with self.assertRaises(w.Unavailable):
+                        radio.join(n,'test-profile-only' if replacement else None)
+                    pin.assert_not_called()
+                    sent=[call.args[0] for call in commands.call_args_list]
+                    self.assertNotIn(b'SAVE_CONFIG',sent)
+                    self.assertEqual([cmd for cmd in sent if cmd.startswith(b'REMOVE_NETWORK')],[b'REMOVE_NETWORK 11'] if replacement else [])
+                    self.assertIn(b'SELECT_NETWORK 2',sent)
+                    self.assertFalse(any(cmd.startswith(b'SET_NETWORK 9 ') for cmd in sent))
+
+    def test_unknown_network_asks_once(self):
+        radio,edit,confirm=self.attempt(saved=False)
+        radio.join.assert_not_called()
+        edit.assert_called_once()
+        confirm.assert_not_called()
+
 class Station(ut.TestCase):
     def setUp(self):
         self.assertEqual(Path(w.__file__),C/'panel/wifi_link.py')
@@ -70,6 +169,32 @@ class Station(ut.TestCase):
             self.status=b'DISCONNECTED'
             w.AUTO.unlink(missing_ok=True)
         else:raise AssertionError(cmd)
+    def test_desk_service_selects_stock_radio_and_retains_networks(self):
+        actions=[]
+        def local(cmd,limit):
+            if cmd[0]==w.CONTROL:
+                actions.append(cmd[2:])
+                if cmd[2:]==['start','tid-desk-wifi-off.service']:return w.native_switch('off')
+                self.assertEqual(cmd[2:],['reload-or-restart','tid-desk-wifi-on.service'])
+                return w.native_switch('on')
+            return self.run_cmd(cmd,limit)
+        with patch.object(w,'desk_station',return_value=True),patch.object(w,'run',local),\
+             patch.object(w,'DESK_VENDOR_SHA',w.VENDOR_SHA),patch.object(w,'VENDOR_SHA','0'*64):
+            self.radio.power(True)
+            self.assertTrue(self.radio.enabled())
+            self.assertEqual(self.radio.scan()[0].raw,b'Phone')
+            self.profiles={b'2':(b'Phone',True),b'7':(b'Spare',False)}
+            self.radio.power(False)
+            self.assertFalse(self.radio.enabled())
+            self.assertEqual(len(self.profiles),2)
+            self.assertEqual(len(actions),2)
+            self.vendor.read_bytes.return_value=b'wrong firmware'
+            with self.assertRaises(w.Unavailable):self.radio.power(True)
+        with patch.object(w,'desk_station',return_value=False),patch.object(w,'DESK_VENDOR_SHA',w.VENDOR_SHA),\
+             patch.object(w,'VENDOR_SHA','0'*64):
+            self.vendor.read_bytes.return_value=b'fixture'
+            with self.assertRaises(w.Unavailable):self.radio.power(True)
+
     def test_idle_without_socket_has_switch_no_actions(self):
         self.assertEqual(self.radio.home(),('Выключен',-1))
         self.assertEqual(self.radio.scan(),[])

@@ -3,6 +3,7 @@ The trust root and the exact code-only scope are local to the updater.
 """
 import io,ipaddress,zipfile,hashlib,json,re
 from pathlib import Path
+from program_scope import DEFAULTS
 KEYS=frozenset("""
 guard/exchange/app.js guard/exchange/index.html guard/guard_auth.py guard/guest_policy.py guard/web/assets/guard.css
 mcp/mcp-extra.py mcp/monitor_view.py mcp/nanokvm_control.py mcp/nanokvm_hid_reset.py mcp/nanokvm_transfer.py
@@ -12,6 +13,7 @@ storage/windows/Build-StorageApp.ps1 storage/windows/HostBridge.cs storage/windo
 storage/windows/PortableKVM.Common.ps1 storage/windows/PortableKVM.Mount.ps1 storage/windows/Start-PortableKVM.ps1
 storage/windows/StorageApp.cs storage/windows/Uninstall-PortableKVM.ps1
 """.split())
+ENGINE='manager/tid-release.pyz'
 TRANSFER='mcp/nanokvm_transfer.py'
 ORIGINS={
 'storage/windows/StorageApp.cs':(b'AllowedOrigin = "https://',6),
@@ -49,8 +51,50 @@ PANEL_UPGRADE_093='245efb1587bad0c84fc2a1c11d95c4d7c7099aa01078ace2cd135265878cf
 # The same managed 0.9.3 with the 0.9.2 launcher, now including all four
 # newly tracked files. Accept only this full 33-file set on the 0.9.9 hop.
 UPGRADED_093_33='96d825fed52df7a3a7e17bbc4d1f4f3ee87a5058cf8c799e2c69c76c9c964445'
+def scope(keys):
+    return KEYS <= set(keys) <= KEYS.union(DEFAULTS)
+
+def validate_manifest(m,build=None):
+    version(m['build'])
+    schema=m['schema']
+    require(type(schema)==int and schema in (1,2,3) and m['product']=='TID-Guard'
+            and (build is None or m['build']==build),'release')
+    fields={'product','schema','build','before','after'}
+    if schema>=2:fields.add('compatible')
+    if schema==3:fields.update(('introduced','engine'))
+    require(set(m)==fields,'manifest fields')
+    compatible_bases(m['build'],m.get('compatible',{}))
+    for table in (m['after'],m['before']):
+        require(type(table)==dict and all(type(s)==str and re.fullmatch('[a-f0-9]{64}',s)
+                for s in table.values()),'source hashes')
+    keys=set(m['after'])
+    require(keys==set(m['before']) and (scope(keys) if schema==3 else keys==KEYS),'source scope')
+    if schema==3:
+        require(type(m['engine'])==str and re.fullmatch('[a-f0-9]{64}',m['engine']),'engine digest')
+        new=m['introduced']
+        require(type(new)==list and new==sorted(set(new)) and set(new)<=keys-KEYS
+                and all(DEFAULTS[k]==m['before'][k] for k in new),'extension baseline')
+    return keys
+
+def layout(z,build):
+    items=z.infolist()
+    require(len(items)<=2+len(KEYS)+2*len(DEFAULTS) and
+            all(0<x.file_size<=2*1024**2 for x in items) and
+            sum(x.file_size for x in items)<=8*1024**2 and
+            z.getinfo('manifest.json').file_size<=65536,'sizes')
+    m=json.loads(z.read('manifest.json'))
+    keys=validate_manifest(m,build)
+    expected={'program/'+k for k in keys}|{'manifest.json'}|{'return/'+k for k in m.get('introduced',[])}
+    if 'engine' in m:
+        expected.add('support/updater.pyz')
+        require('support/updater.pyz' in z.namelist() and digest(z.read('support/updater.pyz'))==m['engine'],'engine data')
+    require(len(items)==len(expected) and set(z.namelist())==expected,'unexpected archive entries')
+    for k in m.get('introduced',[]):
+        require(digest(z.read('return/'+k))==m['before'][k],'return payload')
+    return m
+
 def check_baseline(build,actual,expected):
-    require(set(actual)==set(expected)==KEYS,'scope')
+    require(set(actual)==set(expected) and scope(actual),'scope')
     if actual==expected:return
     if build=='v0.9.9' and digest(encode(actual))==UPGRADED_093_33:return
     if build=='v0.9.4' and digest(encode(actual))==PANEL_UPGRADE_093:return
@@ -91,28 +135,24 @@ def compile_common(before,after,build):
         rows['program/'+k]=rhs
     rows['manifest.json']=encode(dict(product='TID-Guard',schema=1,build=build,before=old,after=new))
     return packed(rows)
-def for_device(raw,build,inventory,read,*,return_from=None):
+def for_device(raw,build,inventory,read,*,return_from=None,restore=None):
     """For verified artifacts only. Also used offline by the release builder."""
     require(len(raw)<=4*1024*1024 and inventory['schema']==1 and not inventory['links'],'layout')
     data={};sites=set();actual={}
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
-        expected={'program/'+k for k in KEYS}|{'manifest.json'}
-        require(len(z.namelist())==len(expected) and set(z.namelist())==expected,'unexpected archive entries')
-        require(all(0<x.file_size<=1048576 for x in z.infolist()) and sum(x.file_size for x in z.infolist())<8*1024*1024,'sizes')
-        m=json.loads(z.read('manifest.json'))
-        schema=m.get('schema')
-        require(schema in (1,2) and m['product']=='TID-Guard' and m['build']==build,'release')
-        fields={'product','schema','build','before','after'}
-        require(set(m)==(fields if schema==1 else fields|{'compatible'}),'manifest fields')
-        extra=compatible_bases(build,m.get('compatible',{}))
-        require(set(m['before'])==set(m['after'])==KEYS,'scope')
-        for k in sorted(KEYS):
+        m=layout(z,build)
+        extra=m.get('compatible',{})
+        restore=restore or {}
+        require(not restore or (return_from and set(restore)==set(return_from.get('introduced',[]))
+                and not (set(restore)&set(m['after']))),'return scope')
+        result={**m['after'],**{k:digest(v) for k,v in restore.items()}}
+        for k in sorted(result):
             orig=read(k); entry=inventory['files'][k]
             require(entry[:2]==[digest(orig),len(orig)] and entry[2] in (0o400,0o600,0o644,0o755) and entry[3:]==[0,0,1],'inventory drift '+k)
             old,local=normalize(k,orig)
             actual[k]=digest(old)
-            new=z.read('program/'+k)
-            require(digest(new)==m['after'][k],'payload')
+            new=restore[k] if k in restore else z.read('program/'+k)
+            require(digest(new)==result[k],'payload')
             if k in ORIGINS:
                 sites.add(local)
                 require(new.count(SITE)==ORIGINS[k][1],'unresolved origin')
@@ -127,7 +167,7 @@ def for_device(raw,build,inventory,read,*,return_from=None):
         # Only the exact stable base of the authenticated installed beta.
         require(is_beta(return_from['build']) and not is_beta(build)
                 and version(build)<version(return_from['build'])
-                and actual==return_from['after'] and m['after']==return_from['before'],'incompatible return')
+                and actual==return_from['after'] and result==return_from['before'],'incompatible return')
     elif digest(encode(actual)) not in extra.values():
         check_baseline(build,actual,m['before'])
     require(len(sites)==1,'inconsistent local origins')
@@ -146,24 +186,41 @@ def signed_manifest(raw,signature,pinned,tag=None):
     require(len(raw)<=4*1024*1024,'archive size')
     Ed25519PublicKey.from_public_bytes(pinned).verify(signature,KEY+raw)
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
-        require(z.getinfo('manifest.json').file_size<=65536,'manifest size')
-        m=json.loads(z.read('manifest.json'))
-    version(m['build'])
-    require(m['product']=='TID-Guard' and m['schema'] in (1,2) and
-            (tag is None or tag==m['build']),'signed source')
-    require(set(m['after'])==set(m['before'])==KEYS,'source scope')
-    for table in (m['after'],m['before']):
-        require(all(re.fullmatch('[a-f0-9]{64}',s) for s in table.values()),'source hashes')
-    return m
+        return layout(z,tag)
 
 def verified_return(target,source,pinned,build,current,inventory,read):
     previous=signed_manifest(*source,pinned,current)
     signed_manifest(*target,pinned,build)
-    return for_device(target[0],build,inventory,read,return_from=previous)
+    with zipfile.ZipFile(io.BytesIO(source[0])) as z:
+        restore={k:z.read('return/'+k) for k in previous.get('introduced',[])}
+    return for_device(target[0],build,inventory,read,return_from=previous,restore=restore)
+
+def include_engine(data,raw,installed,inv):
+    """Call only after verified(). Bind the extra target to the installed updater.
+    Never import the incoming ZIP during verification. The running verifier,
+    transaction, rollback and publisher key stay independent of this payload.
+    """
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        m=layout(z,None)
+        if 'engine' not in m:return data
+        incoming=z.read('support/updater.pyz')
+    row=inv['files'][ENGINE]
+    require(row[:2]==[digest(installed),len(installed)] and row[3:]==[0,0,1] and
+            row[2] in (0o400,0o600,0o644,0o755),'engine inventory')
+    with zipfile.ZipFile(io.BytesIO(installed)) as a,zipfile.ZipFile(io.BytesIO(incoming)) as b:
+        names=b.namelist()
+        require(len(names)==len(set(names)) and len(names)<=32 and
+                {'__main__.py','release_manager.py','inventory.py','transaction.py','release_public.py'}<=set(names)
+                and all(re.fullmatch(r'[a-z_]+\.py',x) for x in names)
+                and sum(info.file_size for info in b.infolist())<=1024**2,'engine modules')
+        require(a.read('release_public.py')==b.read('release_public.py'),'publisher changed')
+        for n in names:compile(b.read(n),n,'exec')
+    if incoming==installed:return data
+    return {**data,ENGINE:incoming}
 
 def specialize(data,inventory,template,collector,tag):
     """Private transaction bound to this installation. Only trusted, local updater code is executable."""
-    require(set(data)==KEYS and template.count(b'PRODUCT_PLAN=None')==1,'updater template')
+    require(scope(set(data)-{ENGINE}) and template.count(b'PRODUCT_PLAN=None')==1,'updater template')
     plan=dict(schema=1,tag=tag,base=inventory,targets={k:digest(v) for k,v in data.items()})
     raw=encode(plan)
     transaction=template.replace(b'PRODUCT_PLAN=None',b'PRODUCT_PLAN='+repr(digest(raw)).encode())

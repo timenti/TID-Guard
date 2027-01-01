@@ -68,20 +68,25 @@ def local_target(ticket,current,requested,inv,read):
     with zipfile.ZipFile(io.BytesIO(tool)) as z:
         require(z.getinfo('plan.json').file_size<=1048576,'backup plan')
         plan=json.loads(z.read('plan.json'))
-    require(set(plan['targets'])==data.KEYS and not inv['links'],'backup scope')
+    require(data.scope(set(plan['targets'])-{data.ENGINE}) and not inv['links'],'backup scope')
     old={}
     for key,h in plan['targets'].items():
         b=plan['base']['files'][key]
         require(inv['files'][key][0]==h and inv['files'][key][2:]==b[2:],'updated program changed')
-        old[key]=read(key) if b[0]==h else checked(directory/'before'/key,1048576)
+        old[key]=read(key) if b[0]==h else checked(directory/'before'/key,2097152)
     require(installed(old['panel/preferences.py'])==requested,'backup version')
     # The publisher pinned the entirety of the old version and its result.
     # Applying that proof to the backups must reproduce the live installation.
     raw=checked(directory/'signed.zip',4*1024*1024)
     sig=checked(directory/'signed.zip.sig',64)
     expected=data.verified(raw,sig,PUBLIC,current,plan['base'],old.__getitem__)
-    require(all(data.digest(expected[k])==plan['targets'][k] and expected[k]==read(k) for k in data.KEYS),
+    if data.ENGINE in old:
+        expected=data.include_engine(expected,raw,old[data.ENGINE],plan['base'])
+    require(set(expected)==set(old) and all(data.digest(expected[k])==plan['targets'][k] and expected[k]==read(k) for k in expected),
             'installed version differs')
+    # A deliberate downgrade keeps the confirmed, backward-compatible verifier.
+    # The independent recovery timer restores it on an unconfirmed upgrade.
+    old.pop(data.ENGINE,None)
     return old
 
 def remember(tool,current,tag,raw,signature):
@@ -96,21 +101,47 @@ def held(current,tag):
     except FileNotFoundError:return False
     except (ValueError,OSError):return True
 
-def stage(raw,signature,tag,manager,*,previous=None,ticket=None):
+# One-time local handoff. Release 0.9.9 cannot parse a schema 3 ZIP.
+# It remains installed until the *same* watched transaction replaces it.
+LEGACY_ENGINE='6f891a57fe964a01175d068e6ec0e61a8be817b8620a0eeecdf097c0579829f8'
+HANDOFF_TAG='v0.9.10-beta.1'
+
+def handoff_gate(current,tag,manager,previous,incoming):
+    import stat
+    require(current=='v0.9.9' and tag==HANDOFF_TAG and beta_enabled(STATE),'handoff policy')
+    require(data.digest(previous)==LEGACY_ENGINE,'unrecognised 0.9.9 verifier')
+    require(manager==tx.STORE/'incoming'/'TID-Release.pyz' and manager.resolve()==manager,'handoff location')
+    info=manager.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and info.st_uid==0
+            and not info.st_mode&0o077 and 0<info.st_size<=1048576,'handoff permissions')
+    require(incoming and manager.read_bytes()==incoming,'handoff support mismatch')
+
+def stage(raw,signature,tag,manager,*,previous=None,ticket=None,handoff=False):
+    require(not handoff or (previous is None and ticket is None),'unexpected handoff')
     paths=dict(inventory.directory_paths())
     inv=inventory.collect()
     def read_old(k):
         p=paths[k]
-        require(p.is_file() and p.resolve()==p and p.stat().st_size<=1048576,'invalid program path')
+        require(p.is_file() and p.resolve()==p and p.stat().st_size<=2097152,'invalid program path')
         return p.read_bytes()
     if ticket is not None:
         proposed=local_target(ticket,installed(),tag,inv,read_old)
     elif previous is None:
         proposed=data.verified(raw,signature,PUBLIC,tag,inv,read_old)
+        installed_engine=read_old(data.ENGINE)
+        proposed=data.include_engine(proposed,raw,installed_engine,inv)
+        if handoff:
+            handoff_gate(installed(),tag,manager,installed_engine,proposed.get(data.ENGINE))
+        else:
+            require(manager==paths[data.ENGINE],'unexpected verifier path')
     else:
         proposed=data.verified_return((raw,signature),previous,PUBLIC,tag,installed(),inv,read_old)
     name=('release-' if len(tag)<=24 else 'upd-')+tag+'-'+secrets.token_hex(4)
     require(len(name)<=41,'release identifier')
+    if handoff:
+        # Use the exact bytes authenticated above for the recovery runner.
+        import io
+        manager=io.BytesIO(proposed[data.ENGINE])
     with zipfile.ZipFile(manager) as z:
         blob=data.specialize(proposed,inv,z.read('transaction.py'),z.read('inventory.py'),name)
     work=tx.STORE/('stage-'+name)
@@ -149,6 +180,7 @@ def local_release(current):
 
 def run(action,requested,manager):
     tx.usr_open()
+    handoff=action in ('handoff-check','handoff')
     auto=action=='auto'
     if auto and not inactive():return
     current='v0.0.0' if action in ('preview','first') else installed()
@@ -166,7 +198,10 @@ def run(action,requested,manager):
         if returning:require(not beta and data.is_beta(current),'manual return only')
     check_policy()
     report('checking')
-    local=local_release(current) if action in ('check','install') else None
+    local=local_release(current) if handoff or action in ('check','install') else None
+    if handoff:
+        require(local and current=='v0.9.9' and beta and requested==local[0]==HANDOFF_TAG,'signed handoff not available')
+        require(not tx.pending(None),'another update pending')
     if undo:
         tag=requested
     elif returning:
@@ -203,10 +238,10 @@ def run(action,requested,manager):
         raw,signature=local[1:] if local else client.download(current,tag,tx.usr_open,beta=beta)
     tx.usr_open()
     check_policy()
-    item,tool=stage(raw,signature,tag,manager,**({'previous':previous} if returning else {'ticket':ticket} if undo else {}))
+    item,tool=stage(raw,signature,tag,manager,**({'previous':previous} if returning else {'ticket':ticket} if undo else {'handoff':True} if handoff else {}))
     try:
         runner(item,'preview')
-        if action=='preview':
+        if action in ('preview','handoff-check'):
             print('PREVIEW OK',tag)
             report('available',tag)
             return
@@ -242,6 +277,9 @@ def run(action,requested,manager):
     report('applying',tag)
     runner(tool,'apply',230)
     report('verifying',tag)
+    # Check imports from the installed copy in a fresh interpreter while the
+    # independent recovery job is still armed.
+    if not backwards:runner(inventory.SINGLE[data.ENGINE] if handoff else manager,'selftest',15)
     # Reserve 45 s for the confirm subprocess, plus its 30 s safety margin.
     deadline=min(time.monotonic()+102,float((tool.parent/'armed').read_bytes())-75)
     if not stable(tool,deadline,tag) or installed()!=tag:
@@ -273,7 +311,10 @@ def notice():
 def main():
     require(sys.flags.isolated and os.geteuid()==0 and platform.machine() in ('aarch64','arm64'),'device only')
     cmd,*args=sys.argv[1:]
-    require(cmd in ('check','install','preview','first','auto','notice','restore','undo') and len(args)==int(cmd in ('install','preview','first','restore','undo')),'argument')
+    if cmd=='selftest' and not args:
+        require(Path(sys.argv[0]).resolve()==inventory.SINGLE[data.ENGINE],'verifier path')
+        return
+    require(cmd in ('check','install','preview','first','auto','notice','restore','undo','handoff-check','handoff') and len(args)==int(cmd in ('install','preview','first','restore','undo','handoff-check','handoff')),'argument')
     os.umask(0o077)
     for p in (STATE,tx.STORE):
         require(p.resolve()==p and p.is_dir() and not p.stat().st_uid and not p.stat().st_mode&0o022,'unsafe state')

@@ -4,6 +4,56 @@
 
 # Изменения по версиям
 
+## 0.9.10-beta.1 · Первый запуск и Wi-Fi / First start and Wi-Fi
+
+![Выход с экрана часов и запуск TID / Leaving the clock and starting TID](../assets/releases/0.9.10-beta.1-reentry.gif)
+
+### Русский
+
+**Бета для NanoKVM Pro Desk.** В этом выпуске проверяем первый запуск с выключенным Wi-Fi. Стабильная версия остаётся 0.9.9.
+
+#### Первая настройка через TID Loader
+
+1. В совместимой версии Loader для Windows выберите «Установить TID». В списке версий включите «Бета-версии», выберите **0.9.10 Beta 1** и нажмите «Установить».
+2. После перезапуска на вопросы NanoKVM о SSH, mDNS и Wi-Fi ответьте **No**. На экране Welcome нажмите **Skip**.
+3. Откройте **User App → TID**. Коснитесь часов, выберите **Настройки → Wi-Fi**, включите Wi-Fi и выберите сеть. Продолжите настройку в Loader.
+
+Если на КВМ установлена 0.9.9 и вы ещё не настроили Guard, совместимый Loader может предложить «Завершить установку TID». Он проверит исходные файлы и сохранит копию изменений на ПК. При ошибке проверки записи он попытается отменить изменения. Не отключайте USB до завершения операции.
+
+#### Если КВМ уже настроена
+
+На совместимой системе при повторном входе из User App управление экраном возвращается службе TID. Если знакомая сеть временно недоступна, TID сохраняет её профиль. Можно повторить подключение без повторного ввода пароля.
+
+Старый модуль обновлений 0.9.9 не принимает новый формат пакета. Для него нужен отдельный переход на совместимый модуль. Не сбрасывайте рабочую КВМ ради этой беты. Отключение бета-канала меняет выбор будущих выпусков. Возврат на совместимую стабильную версию нужно подтвердить отдельно.
+
+![Выбор бета-канала и подтверждение установки / Opting into beta and confirming the update](../assets/releases/0.9.10-beta.1-update.gif)
+
+#### Что проверили
+
+На виртуальном устройстве ARM64 проверены установка, восстановление после ошибки и переход с незавершённой 0.9.9. Радиомодуль моделировался. Проверка на физической КВМ продолжается. Анимации собраны из кадров интерфейса. Штатное меню между выходом и входом опущено.
+
+### English
+
+**NanoKVM Pro Desk beta.** This release focuses on first startup with Wi-Fi turned off. The stable release remains 0.9.9.
+
+#### First setup with TID Loader
+
+1. In a compatible Windows Loader, choose **Install TID**. Open the version list, enable **Beta versions**, select **0.9.10 Beta 1** and click **Install**.
+2. On restart, choose **No** for SSH, mDNS and Wi-Fi in the NanoKVM setup. Select **Skip** on the Welcome screen.
+3. Open **User App → TID**. Tap the clock, go to **Настройки → Wi-Fi** (Settings), enable Wi-Fi and select your network. Continue in Loader.
+
+If you installed 0.9.9 and have yet to configure Guard, Loader may offer **Finish installing TID**. It checks the original files and backs up the affected blocks on your PC. If write verification fails, Loader will attempt to undo the changes. Keep USB connected until the operation finishes.
+
+#### Already set up
+
+On compatible systems, opening TID again from User App hands the display back to the TID panel service. TID keeps saved Wi-Fi profiles when a network is temporarily unavailable. You can retry without retyping the password.
+
+The original 0.9.9 updater requires a separate migration before it can read this package format. Keep your configured KVM intact. Turning off beta updates changes future release selection. Returning to a compatible stable build requires separate confirmation.
+
+#### Test coverage
+
+Installation, recovery after a failed check and completion of an unfinished 0.9.9 installation passed on a virtual ARM64 device with simulated Wi-Fi. Physical testing is in progress. The previews use rendered UI frames and omit the stock menu between exit and restart.
+
 ## 0.9.9 · Обновления и часы / Updates and clock
 
 ![Часы, сеансы, устройства и предупреждения / Clock, sessions, devices and alerts](../assets/releases/0.9.9-clock.gif)

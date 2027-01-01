@@ -8,7 +8,8 @@ GUARD = PREFIX/'timenti-session-guard'
 ROOTS = {'guard': GUARD/'current','panel': Path('/userapp/TID'),
          'mcp': PREFIX/'timenti-nanokvm','storage': PREFIX/'timenti-exchange',
          'usr': PREFIX/'tid-usr', 'portable': Path('/usr/local/lib/tid-portable')}
-SINGLE = {'host/TID-Host.img': Path('/var/lib/tid-host-media/TID-Host.img'),
+SINGLE = {'manager/tid-release.pyz': PREFIX/'tid-release.pyz',
+          'host/TID-Host.img': Path('/var/lib/tid-host-media/TID-Host.img'),
           'host/tid-host-media.py': PREFIX/'tid-host-media.py'}
 SERVICE = Path('/etc/systemd/system')
 SUFFIXES={'.py','.js','.css','.html','.svg','.ico','.woff2','.woff','.png','.cs','.ps1','.wasm','.ttf','.jpg','.webp','.mp4'}

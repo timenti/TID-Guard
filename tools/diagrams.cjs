@@ -3,7 +3,7 @@ const {chromium} = require("playwright");
 const fs = require("fs"), path = require("path");
 const docs = path.resolve(__dirname, "../docs");
 const text = fs.readFileSync(path.join(docs, "ARCHITECTURE.md"), "utf8");
-const version = text.match(/\*\*Ревизия (\d+\.\d+\.\d+)\./)[1];
+const version = fs.readFileSync(path.join(docs,"RELEASES.md"),"utf8").match(/^## (\d+\.\d+\.\d+(?:-beta\.[1-9]\d{0,3})?) ·/m)[1];
 const sourceHash = require("node:crypto").createHash("sha256").update(text.replace(/\r\n/g,"\n")).digest("hex");
 const diagrams = [];
 for (const part of text.split(/^## /m).slice(1)) {

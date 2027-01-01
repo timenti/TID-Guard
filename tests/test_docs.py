@@ -84,7 +84,9 @@ class Docs(unittest.TestCase):
         for page in (ROOT / "README.md", DOCS / "ARCHITECTURE.md"):
             self.assertIn(base + "/TID-Architecture.html", read(page))
             self.assertNotRegex(read(page), r"raw[^)]*TID-Architecture\.html")
-        self.assertIn(f" / {version}</small>", read(DOCS / "TID-Architecture.html"))
+        # Download links stay on stable. The viewer bundled with a tag identifies that exact build.
+        current = re.search(r"^## (\d+\.\d+\.\d+(?:-beta\.[1-9]\d{0,3})?) ·", read(DOCS / "RELEASES.md"), re.M)[1]
+        self.assertIn(f" / {current}</small>", read(DOCS / "TID-Architecture.html"))
         for page in (DOCS / "SETUP.md", DOCS / "SUITE.md"):
             text = read(page)
             self.assertIn(f"{base}/tid-guard-{version}.tar.gz", text)

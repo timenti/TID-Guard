@@ -292,30 +292,61 @@ function motion(canvas){
      fn(depth);c.restore();
      line(path,'#0009',1.2)
    }
+   // Back panel of the desktop Pro, viewed from the connector side.
+   const ink='#e1e2e3';
+   function portMark(x,y,kind){
+     c.save();c.translate(x,y);c.lineCap='round';c.lineJoin='round';
+     function trace(pts,w=1.65){
+       const p=new Path2D();p.moveTo(...pts[0]);for(const pt of pts.slice(1))p.lineTo(...pt);
+       line(p,ink,w)
+     }
+     if(kind==='ATX'){
+       trace([[5,-5],[-5,-5],[-5,-1],[4,-1],[5,1],[5,5],[-5,5]],2);
+       trace([[-3,1],[0,3],[3,1]],1.3)
+     }else if(kind==='PWR'){
+       fill(polygon([[-2,-6],[4,-6],[.6,-1],[5,-1],[-3,7],[-.6,1],[-5,1]]),ink)
+     }else if(kind==='HID'){
+       line(rect(0,0,10,12,4),ink,1.65);trace([[0,-5],[0,-1]]);trace([[-4.5,-1],[4.5,-1]])
+     }else if(kind==='GbE'){
+       trace([[0,-2],[0,1],[-5,1],[-5,3]]);trace([[0,1],[5,1],[5,3]]);
+       for(const [a,b] of [[0,-4],[-5,5],[5,5]])line(rect(a,b,4,4,.65),ink,1.4)
+     }else if(kind==='TF'){
+       line(polygon([[-5,-3],[-1,-7],[5,-7],[5,7],[-5,7]]),ink,1.7);
+       for(let i=0;i<4;i+=2)trace([[i,-5],[i,-2]],1)
+     }else{
+       trace([[-1,-5],[-6,-5],[-6,6],[5,6],[5,1]]);
+       trace([[-2,2],[6,-6]]);
+       trace(kind==='OUT'?[[1,-6],[6,-6],[6,-1]]:[[-2,-3],[-2,2],[3,2]]);
+     }
+     c.restore()
+   }
    for(const [x,txt] of [[-56,'ATX'],[111,'PWR'],[280,'HID']]){
      cavity(rounded(x,-52,94,29,12),42,3.8,()=>tongue(x,-52,73,6,9,38,12));
-     line(rect(x,-89,66,21,8),'#aaa',1.8);legend(txt,x,-88,15)
+     line(rect(x,-89,64,21,8),ink,1.75);portMark(x-21,-89,txt);legend(txt,x+7,-88,15,ink)
    }
    for(const [x,txt] of [[27,'USR'],[195,'RST']]){
-     legend(txt,x,-88);const hole=rect(x,-56,33,33,16);
+     legend(txt,x,-88,15,ink);const hole=rect(x,-56,33,33,16);
      socket(hole,x,-56,32,32,depth=>depth(6,()=>{fill(rect(x,-56,25,25,12),'#222326');line(rect(x,-56,24,24,12),'#464649',1)}),1)
    }
-   c.fillStyle='#959599';c.fillRect(-103,-13,446,2.5);
    for(const [x,txt] of [[-2,'OUT'],[241,'IN']]){
      const shape=[[-76,15],[76,15],[81,21],[81,53],[60,74],[-60,74],[-81,53],[-81,21]];
      c.save();c.translate(x,0);
      cavity(shape,68,6,()=>tongue(0,45,119,10,14,60,19),52);
-     legend(txt,-110,49,15);fill(rect(-110,87,23,14,7),'#08090b');line(rect(-110,87,24,15,7),'#48494b',1.5);
+     legend(txt,9,-3,15,ink);portMark(txt==='OUT'?-16:-9,-4,txt);
+     const lens=new Path2D();lens.arc(-110,87,12,0,Math.PI*2);
+     fill(lens,'#08090b');line(lens,'#636466',1.5);
      c.restore()
    }
    ethernet();
-   legend('GbE',-233,96,18);fill(rect(-233,-88,166,35,3),'#08090a');
+   portMark(-252,95,'GbE');legend('GbE',-225,96,16,ink);fill(rect(-233,-88,166,35,3),'#08090a');
+   const pins=['2R','2T','1R','1T','G'];
    for(let j=0;j<5;j++){
      let x=-294+j*30;
+     legend(pins[j],x,-118,15,ink);
      fill(rect(x,-88,28,28,1),'#333438');socket(rect(x,-88,16,16,1),x,-88,16,16,z=>z(9,()=>fill(rect(x,-88,6,6),'#b2a489')),1.3)
    }
    cavity(rounded(244,111,143,17,7),38,2,()=>tongue(244,115,117,5,8,35,8),32);
-   legend('TF CARD',117,111,15);c.restore()
+   portMark(131,115,'TF');legend('TF',151,116,15,ink);c.restore()
  }
  // Aperture lips and the inset perforated heat spreader move independently with the view.
  function vents(){

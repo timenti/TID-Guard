@@ -9,6 +9,53 @@ import home_loop as home
 import main
 import controls
 
+class Reentry(ut.TestCase):
+    def simulate(self,scope,*,installed=True,allowed=True,error=None,first=True,sleeping=True):
+        import subprocess
+        with ExitStack() as st:
+            st.enter_context(patch.object(home,'_first_open',first))
+            st.enter_context(patch.object(sys,'platform','linux'))
+            st.enter_context(patch.object(Path,'read_text',return_value=scope))
+            st.enter_context(patch.object(Path,'is_file',return_value=installed))
+            st.enter_context(patch.object(pref,'_time_allowed',return_value=allowed))
+            self.start=st.enter_context(patch.object(subprocess,'run',side_effect=error))
+            self.fb=st.enter_context(patch.object(home,'Framebuffer',side_effect=StopIteration))
+            try:return home.choose(-1,Mock(),sleeping)
+            except StopIteration:
+                self.fb.assert_called_once()
+                return 'in_place'
+
+    def test_return_uses_normal_service(self):
+        for scope in ('0::/system.slice/kvmcomm.service','1:name=systemd:/system.slice/kvmcomm.service'):
+            self.assertEqual(self.simulate(scope),4)
+            self.fb.assert_not_called()
+            self.start.assert_called_once()
+            self.assertEqual(self.start.call_args.args[0],['/usr/bin/systemctl','--no-block',
+                '--job-mode=fail','--no-ask-password','start','tid-panel.service'])
+            self.assertTrue(self.start.call_args.kwargs['check'])
+            self.assertEqual(main.desktop(Mock(),lambda *args:4),0)
+            self.assertEqual(self.simulate('0::/system.slice/tid-panel.service'),'in_place')
+            self.start.assert_not_called()
+
+    def test_no_reentry_during_normal_use(self):
+        vendor='0::/system.slice/kvmcomm.service'
+        for scope,opts in ((vendor+'-other',{}),(vendor+'/child',{}),('0::/session.slice/kvmcomm.service',{}),
+                           (vendor,dict(first=False)),(vendor,dict(sleeping=False)),(vendor,dict(installed=False))):
+            self.assertEqual(self.simulate(scope,**opts),'in_place')
+            self.start.assert_not_called()
+
+    def test_isolation_hold_and_conflict(self):
+        import subprocess
+        vendor='0::/system.slice/kvmcomm.service'
+        self.assertEqual(self.simulate(vendor,allowed=False),4)
+        self.start.assert_not_called()
+        self.fb.assert_not_called()
+        for error in [OSError(),subprocess.TimeoutExpired('start',2),subprocess.CalledProcessError(1,'start')]:
+            self.assertEqual(self.simulate(vendor,error=error),4)
+            self.start.assert_called_once()
+            self.fb.assert_not_called()
+
+
 class Exit(ut.TestCase):
     def test_anywhere_and_tap(self):
         for point in [(0,0),(319,171),(20,34),(271,108),(106,123)]:

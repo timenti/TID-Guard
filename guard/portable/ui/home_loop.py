@@ -277,10 +277,43 @@ def startup_touch(display):
             if candidate is not None:candidate.close()
     raise ApprovalError('uncertain_touch_state')
 
+def _return_to_service():
+    """Only User APP re-entry hands the LCD back to the managed launcher."""
+    if sys.platform!='linux':return False
+    try:
+        scopes=Path('/proc/self/cgroup').read_text('ascii').splitlines()
+    except (OSError,ValueError):
+        return False
+    if not any(row in ('0::/system.slice/kvmcomm.service',
+                       '1:name=systemd:/system.slice/kvmcomm.service') for row in scopes):
+        return False
+    # A standalone User APP without the TID unit still runs in place.
+    if not Path('/etc/systemd/system/tid-panel.service').is_file():return False
+    import subprocess
+    from preferences import _time_allowed
+    # The first Desk setup is a native User App until the owner finishes
+    # provisioning. Only a verified panel session gets a managed display later.
+    from wifi_link import desk_station
+    if desk_station():
+        if not Path('/etc/tid-suite/desk.active').is_file():return False
+    elif not _time_allowed():return True
+    # screen.ready_display waits for the stock child to exit and free the
+    # desk lock. Queue one normal start, never wait for the LCD or replace
+    # a shutdown job. A rejected or ambiguous request must not open a second UI.
+    try:
+        subprocess.run(['/usr/bin/systemctl','--no-block','--job-mode=fail',
+            '--no-ask-password','start','tid-panel.service'],check=True,timeout=2,
+            stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    except (OSError,subprocess.SubprocessError):
+        print('TID panel start unavailable',flush=True)
+    return True
+
+
 def choose(focus,desk,sleeping=False):
     # A resumed desktop (USR), child app or ReturnHome is not a new launch.
     global _first_open
     launch,_first_open=_first_open and sleeping,False
+    if launch and _return_to_service():return 4
     display=touch=None
     try:
         display=Framebuffer()

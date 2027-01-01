@@ -11,7 +11,7 @@ MARK=Path('/run/tid-panel-disconnected')
 DHCP='/kvmcomm/scripts/udhcpc.script'
 class Unavailable(OSError):pass
 
-def permitted():
+def _usr_permitted():
     return (Path('/run/tid-usr/permit').is_file() and
             Path('/var/lib/tid-usr/isolation').read_bytes()==b'local-open-v1\n')
 
@@ -27,6 +27,57 @@ def valid(ssid):
     except UnicodeError:return False
 
 def strength(db):return 3 if db>=-58 else 2 if db>=-71 else 1
+
+# TID Desk's local panel is separate from the optional Internet connector.
+# Only a provisioned Desk has this loader-installed capability. Never fall
+# back to Desk if a global USR installation is present, even if incomplete.
+DESK_WLAN_VERSION=1
+DESK_PROFILE=Path('/etc/tid-suite/desk.wlan')
+GLOBAL_USR=('/etc/systemd/system/tid-usr.service','/usr/lib/systemd/system/tid-usr.service',
+            '/etc/systemd/system/tid-usr-boot.service','/run/tid-usr','/var/lib/tid-usr',
+            '/etc/systemd/system/timenti-nanokvm-tunnel.service')
+DESK_VENDOR_SHA='c7c1b58075b162d42c711507e3bf1f97a1cdb1a9a3f70146c75c72f8c804a26c'
+
+def _exists(path):
+    try:os.lstat(path)
+    except FileNotFoundError:return False
+    return True
+
+def _desk_ready():
+    import stat
+    if os.geteuid()!=0 or any(_exists(p) for p in GLOBAL_USR):return False
+    for p in (DESK_PROFILE,DESK_PROFILE.with_name('desk.ready'),DESK_PROFILE.with_name('desk.wizard')):
+        info=p.lstat()
+        if (p.resolve()!=p or info.st_uid!=0 or info.st_nlink!=1 or info.st_mode&0o022 or
+            not stat.S_ISREG(info.st_mode) or info.st_size!=3 or p.read_bytes()!=b'v1\n'):return False
+    return True
+
+def _panel_context():
+    # The physical TID process holds the lock for the entire menu lifetime.
+    # A standalone SSH session or a web worker is not a panel.
+    import fcntl,stat
+    groups=Path('/proc/self/cgroup').read_text('ascii').splitlines()
+    units=('kvmcomm','tid-panel','tid-desk-wifi-on','tid-desk-wifi-off')
+    if not any(prefix+'/system.slice/'+unit+'.service' in groups
+               for prefix in ('0::','1:name=systemd:') for unit in units):return False
+    fd=os.open('/run/tid-desk.lock',os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    try:
+        info=os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid or info.st_mode&0o077 or info.st_nlink!=1:return False
+        try:fcntl.flock(fd,fcntl.LOCK_SH|fcntl.LOCK_NB)
+        except BlockingIOError:return True
+        return False
+    finally:os.close(fd)
+
+def desk_station():
+    try:return _exists(DESK_PROFILE) and _desk_ready() and _panel_context()
+    except (OSError,ValueError,AttributeError):return False
+
+def permitted():
+    try:
+        if _exists(DESK_PROFILE):return desk_station()
+        return _usr_permitted()
+    except (OSError,ValueError):return False
 
 @dataclass(frozen=True)
 class Network:
@@ -130,7 +181,7 @@ def native_switch(mode):
     meta=VENDOR.lstat()
     if (not stat.S_ISREG(meta.st_mode) or meta.st_uid or meta.st_mode&0o022 or
         not meta.st_mode&0o100 or meta.st_size>131072 or
-        hashlib.sha256(VENDOR.read_bytes()).hexdigest()!=VENDOR_SHA):
+        hashlib.sha256(VENDOR.read_bytes()).hexdigest() not in ((VENDOR_SHA,DESK_VENDOR_SHA) if desk_station() else (VENDOR_SHA,))):
         raise Unavailable()
     radio=Wifi()
     if mode=='off':
@@ -239,11 +290,12 @@ class Wifi:
     def power(self,on):
         if type(on) is not bool:raise Unavailable()
         check_station()
+        unit='tid-desk-wifi-' if desk_station() else 'tid-wifi-'
         if not on:
-            run([CONTROL,'--job-mode=fail','start','tid-wifi-off.service'],23)
+            run([CONTROL,'--job-mode=fail','start',unit+'off.service'],23)
             if not permitted() or not MARK.is_file() or not self.disconnected():raise Unavailable()
             return
-        run([CONTROL,'--job-mode=fail','reload-or-restart','tid-wifi-on.service'],23)
+        run([CONTROL,'--job-mode=fail','reload-or-restart',unit+'on.service'],23)
         check_station()
         profiles=self.ready()
         saved=MARK.read_bytes() if MARK.is_file() else b''
@@ -258,7 +310,9 @@ class Wifi:
                 self.ok(b'SAVE_CONFIG')
                 self.pin(name)
                 break
-            self.ok(b'RECONNECT')
+            # A fresh Desk has no saved station yet. It should scan without
+            # asking the supplicant to reconnect to a nonexistent profile.
+            if profiles:self.ok(b'RECONNECT')
         if not permitted():raise Unavailable()
         MARK.unlink(missing_ok=True)
         if (not state.get(b'ip_address') and

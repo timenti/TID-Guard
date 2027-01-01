@@ -4,6 +4,16 @@
 
 > On-device updates require a compatible managed installation and a previously verified updater. The [first installation](GUIDE.en.md) has a different service layout. If Updates is missing, do not rerun the installer on a configured board.
 
+## 0.9.10 Beta 1
+
+Open the version list in TID Loader and enable **Beta versions**. A fresh NanoKVM Pro Desk requires a compatible Loader with Wi-Fi support. It can also complete an unfinished 0.9.9 installation if Guard has yet to be set up and the original files match. Loader saves the affected blocks on your PC first.
+
+Select **No** for SSH, mDNS and Wi-Fi on first boot and then select **Skip**. Open **User App → TID → Настройки → Wi-Fi** and join your network. Return to Loader to configure the website and email. The panel service is set to start automatically after setup.
+
+An existing KVM with the original 0.9.9 verifier needs a one-time migration. Stay on stable until that migration is verified. Keep the device intact and signature checks enabled.
+
+This release verifies 36 of the 209 approved program files. It backs up changed files and verifies the updater itself. Updates cannot replace the publisher key. Disk images, the bootloader, user settings and the physical isolation service stay outside the package.
+
 ## When the clock is wrong and sign-in fails
 
 On the display, open **Settings → Date and time**. In 0.9.9, the panel requests a time sample when the network becomes available if the clock is still unsynchronized. Select **Synchronize** to retry manually. No browser sign-in is required. Leave the page open to see the status refresh automatically. USR isolation blocks these requests.

@@ -127,7 +127,7 @@ SECURITY=[('guests','Вход и права гостей','people'),
           ('storage','Доступ к дискам','devices'),
           ('sessions','Активные сеансы','sessions')]
 
-RELEASE='v0.9.9'
+RELEASE='v0.9.10-beta.1'
 UPDATER=Path('/usr/local/libexec/tid-release.pyz')
 def updates_module():
     if not UPDATER.is_file() or UPDATER.is_symlink():return None
@@ -632,6 +632,8 @@ def zone_menu(nav,display,touch,ui,pos,cfg):
 # The management action stays on the physical panel. Only Chrony's own
 # configured sources are used. No new server, clock step or network route.
 def _time_allowed():
+    from wifi_link import DESK_PROFILE,desk_station
+    if os.path.lexists(DESK_PROFILE):return desk_station()
     permit=Path('/run/tid-usr/permit')
     state=Path('/var/lib/tid-usr/isolation')
     try:
